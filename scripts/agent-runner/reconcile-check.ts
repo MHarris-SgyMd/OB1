@@ -22,7 +22,7 @@ import { loadPackagedForCheck, startedAgainWithFlags } from "./install.ts";
 import { FOLD_MAX_EVENTS, besideClassify, impliedEvents, type Fold } from "./run-events.ts";
 import { isPublished } from "./rework-reads.ts";
 import { readReading } from "./reading.ts";
-import { SESSION_UNENDED, clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, roundPushOf, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import { SESSION_UNENDED, clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, readRounds, roundPushOf, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { keepReading, type ReportGitHub } from "./report.ts";
 
 const READY = "label-ready";
@@ -972,7 +972,7 @@ export async function selfCheck(): Promise<number> {
       ok(!existsSync(clonePath(w.rdir)), "its clone is deleted, its leftovers known to be ended (review pass 1)");
       const round = readRecord(w.rdir);
       const pub = readRecord(w.dir);
-      ok(round.outcome === "work-failure" && round.died?.step === "gate" && round.owed.length === 0 && round.claimId === null && round.pr === null, "the round's own record settles a work failure, found dead at its step, owing nothing");
+      ok(round.outcome === "published" && round.died?.step === "gate" && round.owed.length === 0 && round.claimId === null && round.pr === null && round.notes.some((t) => t.includes("where it had settled work-failure")), "the round's own record settles found dead at its step, owing nothing: a work failure, made a round that pushed once its push is read as landed in the same tick (SMD-5327 PR 2c-3a review pass 1)");
       ok(!x.fetchCalls.some((c) => c.url.includes("/release")) && hasToken(claimsDir(w.runnerDir), "claim-1") && pub.outcome === null && pub.claimEnd === undefined, "nothing is released: the published run's record keeps the claim and its token, still published");
       ok(!x.seq.includes("gh:prsFrom") && comments(x.gqlCalls) === 0 && updates(x.seq).length === 0, "no publish is looked for or retried, and nothing is written to Linear");
       const e = pub.rounds?.[0];
@@ -980,7 +980,7 @@ export async function selfCheck(): Promise<number> {
       ok(res.reports.find((rp) => rp.run === `${w.run}r1`)?.kind === "round" && res.reports.find((rp) => rp.run === w.run)?.did.some((t) => t.includes("rework round 1's push landed")) === true, "the tick's log names the round, and the published run's settling of its push");
       const again = pubDeps(w, {}, {}, { pr: "open", head: X });
       await reconcile(again.d);
-      ok(readRecord(w.rdir).outcome === "work-failure" && readRecord(w.dir).rounds?.length === 1 && !again.fetchCalls.some((c) => c.url.includes("/release")), "the next tick finds the round finished: nothing written twice, nothing released");
+      ok(readRecord(w.rdir).outcome === "published" && readRecord(w.dir).rounds?.length === 1 && !again.fetchCalls.some((c) => c.url.includes("/release")), "the next tick finds the round finished: nothing written twice, nothing released");
 
       // Ended before its worker session: an environment failure, its entry not counted; a head never written stays no push.
       const early = roundWorld({ pushedHead: null }, { step: "prepare", worker: false });
@@ -992,6 +992,37 @@ export async function selfCheck(): Promise<number> {
       const gap = roundWorld({ pushedHead: null }, { step: "work", worker: false });
       await reconcile(pubDeps(gap, {}, {}, { pr: "open" }).d);
       ok(readRecord(gap.rdir).outcome === "env-failure" && readRecord(gap.dir).rounds?.[0]?.sessionStarted === false, "a round at step work with no worker session written: an environment failure, uncounted, as the day counts it");
+      // Killed between run.ts marking its entry started and writing its session's entry: the mark is cleared, as the
+      // day's count reads the round (SMD-5327 PR 2c-1 review pass 1).
+      const marked = roundWorld({ pushedHead: null, sessionStarted: true }, { step: "work", worker: false });
+      await reconcile(pubDeps(marked, {}, {}, { pr: "open" }).d);
+      ok(readRecord(marked.rdir).outcome === "env-failure" && readRecord(marked.dir).rounds?.[0]?.sessionStarted === false && readRecord(marked.dir).rounds?.[0]?.endedAt !== undefined, "a round killed after its entry was marked started but before its worker session's entry: an environment failure, its entry's mark cleared, uncounted (review pass 1)");
+      // Its only worker session left unanswered by the API before its first tool call: no start (record.ts `roundWorkerBegan`).
+      const outage = roundWorld({ pushedHead: null, sessionStarted: true }, { step: "work" });
+      updateRecord(outage.rdir, (r) => { r.sessions = [{ role: "worker", turns: 0, costUsd: 0, ended: "api-error", unansweredBeforeCall: true }]; });
+      await reconcile(pubDeps(outage, {}, {}, { pr: "open" }).d);
+      ok(readRecord(outage.rdir).outcome === "env-failure" && readRecord(outage.dir).rounds?.[0]?.sessionStarted === false, "a round whose only worker session the API left unanswered before its first tool call: an environment failure, its entry uncounted (review pass 1)");
+      // Stopped between run.ts ending its entry, with the outcome it meant, and writing its record's outcome: settled with
+      // that outcome and the entry's words, its entry as run.ts left it, never as a round that died (review pass 2).
+      const meant = async (what: string, outcome: "work-failure" | "env-failure" | "no-op" | "published" | "handed-over", step: RunRecord["step"], worker: boolean, more: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}) => {
+        const ended = `${what}, in run.ts's words`;
+        const wm = roundWorld({ pushedHead: null, sessionStarted: worker, endedAt: "2026-12-01T03:00:00.000Z", ended, outcome, ...more }, { step, worker });
+        await reconcile(pubDeps(wm, {}, {}, { pr: "open" }).d);
+        const own = readRecord(wm.rdir);
+        const e = readRecord(wm.dir).rounds?.[0];
+        ok(own.outcome === outcome && own.died === undefined && own.endedAt === "2026-12-01T03:00:00.000Z" && own.workEndedAt === "2026-12-01T03:00:00.000Z" && own.notes.includes(ended) && e?.ended === ended && e.sessionStarted === worker && e.outcome === outcome && e.endedAt === "2026-12-01T03:00:00.000Z", `${what}, stopped before its record's outcome: settled ${outcome} as its entry says, its work ended then too, not found dead (${own.outcome}, died ${JSON.stringify(own.died)}, work ended ${own.workEndedAt})`);
+      };
+      await meant("a step 7 end for main unread", "env-failure", "gate", true, { step7End: true });
+      await meant("a merge conflict", "work-failure", "prepare", false);
+      await meant("a no-op", "no-op", "review", true);
+      // A round's push (SMD-5327 PR 2c-3a, round-push.ts `roundPush`): its entry ended with the push's outcome in one
+      // write, its record's outcome not yet written. Its head is the PR's, so the push read settles nothing over it.
+      await meant("a push that landed", "published", "publish", true, { pushedHead: X, pushed: "yes" });
+      await meant("a hand-over at step 8", "handed-over", "gate", true);
+      // An entry naming no outcome a round can end with is read as none: the round settles as one that died.
+      const odd2 = roundWorld({ pushedHead: null, sessionStarted: true, endedAt: "2026-12-01T03:00:00.000Z", ended: "x", outcome: "passed" }, { step: "gate" });
+      await reconcile(pubDeps(odd2, {}, {}, { pr: "open" }).d);
+      ok(readRecord(odd2.rdir).outcome === "work-failure" && readRecord(odd2.rdir).died?.step === "gate", "an ended entry naming an outcome no round ends with (`passed`) is no outcome: settled as a round that died");
 
       // Settled with steps still owed (no round writes any yet: they are SMD-5328's): left as they are, never retried
       // as a first run's (review pass 1).
@@ -1026,7 +1057,7 @@ export async function selfCheck(): Promise<number> {
           chmodSync(locked.dir, 0o700);
         }
         await reconcile(pubDeps(locked, {}, {}, { pr: "open", head: X }).d);
-        ok(readRecord(locked.rdir).outcome === "work-failure" && readRecord(locked.dir).rounds?.[0]?.sessionStarted === true, "writable again: the next tick settles the round and ends its entry");
+        ok(readRecord(locked.rdir).outcome === "published" && readRecord(locked.dir).rounds?.[0]?.sessionStarted === true, "writable again: the next tick settles the round and ends its entry, a round that pushed, as its head is the PR's");
       }
       const torn = roundWorld();
       writeFileSync(recordFile(torn.dir), "{ torn", { mode: 0o600 });
@@ -1067,6 +1098,150 @@ export async function selfCheck(): Promise<number> {
       ok(readRecord(other.rdir).notes.some((t) => t.includes("is of SMD-9, not SMD-10")) && readRecord(other.dir).rounds?.[0]?.endedAt === undefined, "a published record of another ticket: no round entry ended there");
     });
 
+    await section("a round's own record that can't be looked at, read or written for now, or made published before a stop: its push read again, its published run renewing meanwhile (SMD-5327 PR 2c-3a review pass 2)", async () => {
+      const X = "d".repeat(40);
+      /** A published run whose round 1 entry ended with its push `maybe` (round-push.ts `roundPush`'s branch unread), its round's own record settled an environment end; `own` shapes the round's record, `entry` the entry. */
+      const roundWorld = (entry: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}, own: (r: RunRecord) => void = () => {}) => {
+        const w = pubWorld((r) => { r.rounds = [{ n: 1, run: `${r.run}r1`, readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "maybe", outcome: "env-failure", step8End: true, endedAt: "2026-12-01T01:00:00.000Z", ended: "unread", ...entry }]; });
+        const rr = startRecord(w.state, { run: `${w.run}r1`, ticket: "SMD-9", base: H, branch: "agent/smd-9-fix-it" });
+        const rdir = runDir(w.state, rr.run);
+        updateRecord(rdir, (r) => {
+          r.step = "publish";
+          r.gate = { pass: true, failed: [], ciCheckFiles: [] };
+          r.round = { n: 1, published: w.run, pr: 12, claimId: "claim-1", startHead: H, main: null, merged: null };
+          r.sessions = [{ role: "worker", turns: 3, costUsd: 1, ended: "finished" }];
+          r.outcome = "env-failure";
+          r.endedAt = "2026-12-01T01:00:00.000Z";
+          r.workEndedAt = "2026-12-01T00:30:00.000Z";
+          own(r);
+        });
+        return { ...w, rdir };
+      };
+      const entryOf = (w: { dir: string }) => readRecord(w.dir).rounds?.[0];
+      const renewed = (seq: string[]): boolean => seq.includes("renew");
+      if (process.getuid?.() !== 0) {
+        // The round's directory unreadable (EACCES), the PR open: the push left `maybe`, the claim renewed all the same.
+        const a = roundWorld();
+        chmodSync(a.rdir, 0o000);
+        let ax;
+        let ares;
+        try {
+          ax = pubDeps(a, {}, {}, { pr: "open", head: X });
+          ares = await reconcile(ax.d);
+        } finally {
+          chmodSync(a.rdir, 0o700);
+        }
+        ok(entryOf(a)?.pushed === "maybe" && readRecord(a.rdir).outcome === "env-failure" && renewed(ax.seq) && reconcileLines(ares).some((l) => l.includes("couldn't be read (") && l.includes("settled again next tick")) && !reconcileLines(ares).some((l) => l.includes("stopped on an error")), "a round's own record unreadable for now, its PR open: its push left unsettled, said, the published run's claim renewed, never stopped on an error");
+        const ax2 = pubDeps(a, {}, {}, { pr: "open", head: X });
+        await reconcile(ax2.d);
+        ok(entryOf(a)?.pushed === "yes" && readRecord(a.rdir).outcome === "published" && readReading(a.rdir)?.report.fate === "round pushed", "... and once it can be read: the push settled landed, the round made published, its report kept again");
+        // The same, the PR merged within the wait: its end waits a tick; past the wait: settled published, released,
+        // its branch deleted, the push left unknown.
+        const b = roundWorld();
+        chmodSync(b.rdir, 0o000);
+        let bx;
+        try {
+          bx = pubDeps(b, {}, {}, { pr: "merged", head: X });
+          await reconcile(bx.d);
+        } finally {
+          chmodSync(b.rdir, 0o700);
+        }
+        ok(readRecord(b.dir).outcome === null && entryOf(b)?.pushed === "maybe" && !bx.fetchCalls.some((c) => c.url.includes("/release")) && bx.deletes.length === 0, "unreadable for now, its PR merged within the wait: nothing settled or released, its end left for the next tick");
+        const c = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        chmodSync(c.rdir, 0o000);
+        let cx;
+        let cres;
+        try {
+          cx = pubDeps(c, {}, {}, { pr: "merged", head: X });
+          cres = await reconcile(cx.d);
+        } finally {
+          chmodSync(c.rdir, 0o700);
+        }
+        ok(readRecord(c.dir).outcome === "published" && readRecord(c.dir).prEnd?.state === "merged" && cx.fetchCalls.some((q) => q.url.includes("/release")) && cx.deletes.length === 1, "unreadable, its PR merged past the wait: settled published, released, its branch deleted");
+        // Past the wait, the PR showing the push landed: the entry written `yes` all the same, its outcome with it, and the
+        // record saying why the round's own record wasn't made one that pushed (review pass 3).
+        const cpub = readRecord(c.dir);
+        ok(entryOf(c)?.pushed === "yes" && entryOf(c)?.outcome === "published" && readRounds(cpub).unsettled === null && readRounds(cpub).pushedHead === X && cpub.notes.some((t) => t.includes("own record couldn't be made a round that pushed (") && t.includes("the wait for it over")) && readRecord(c.rdir).outcome === "env-failure" && reconcileLines(cres).some((l) => l.includes("its entry written landed all the same")), `... its entry's push written landed as the PR shows, its outcome too, the rounds settled, the record saying its own record couldn't be made published and why, that record left as it was (review pass 3; ${entryOf(c)?.pushed}, ${readRecord(c.rdir).outcome})`);
+        // Not landed, past the wait, its own record unreadable: the entry `no`, as before, nothing of its own record read.
+        const cn = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        chmodSync(cn.rdir, 0o000);
+        try {
+          await reconcile(pubDeps(cn, {}, {}, { pr: "merged", head: "f".repeat(40), commits: { shas: [H, "f".repeat(40)] } }).d);
+        } finally {
+          chmodSync(cn.rdir, 0o700);
+        }
+        ok(entryOf(cn)?.pushed === "no" && readRounds(readRecord(cn.dir)).unsettled === null && readRecord(cn.dir).outcome === "published" && readRecord(cn.rdir).outcome === "env-failure", `not landed, past the wait, its own record unreadable: the entry \`no\`, settled, its PR's end settled (${entryOf(cn)?.pushed})`);
+        // The same past the wait with the PR still open: the entry written landed, the record saying why, the run going on.
+        const co = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        chmodSync(co.rdir, 0o000);
+        let cox;
+        try {
+          cox = pubDeps(co, {}, {}, { pr: "open", head: X });
+          await reconcile(cox.d);
+        } finally {
+          chmodSync(co.rdir, 0o700);
+        }
+        const copub = readRecord(co.dir);
+        ok(entryOf(co)?.pushed === "yes" && entryOf(co)?.outcome === "published" && readRounds(copub).unsettled === null && copub.notes.some((t) => t.includes("own record couldn't be made a round that pushed (") && t.includes("the wait for it over")) && copub.outcome === null && renewed(cox.seq) && readRecord(co.rdir).outcome === "env-failure", `past the wait, its own record unreadable, its PR open: the entry written landed, the record saying why, the run open, its claim renewed (the tidy; ${entryOf(co)?.pushed}, ${copub.outcome})`);
+        // Unknown past the wait (its commits unread): said once in the record, at the first tick and not again.
+        const cu = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        await reconcile(pubDeps(cu, {}, {}, { pr: "open", head: "f".repeat(40), commits: "fail" }).d);
+        await reconcile(pubDeps(cu, {}, {}, { pr: "open", head: "f".repeat(40), commits: "fail" }).d);
+        const unknownNotes = readRecord(cu.dir).notes.filter((t) => t.startsWith("step 0: whether rework round 1's push landed is left unknown"));
+        ok(entryOf(cu)?.pushed === "maybe" && unknownNotes.length === 1 && unknownNotes[0].includes("couldn't be read (GitHub answered 502)"), `its commits unread past the wait: the push left unknown, said once in the record over two ticks (${unknownNotes.length})`);
+        // The round's record readable but not writable: the same as unreadable.
+        const d = roundWorld();
+        chmodSync(d.rdir, 0o500);
+        let dx;
+        let dres;
+        try {
+          dx = pubDeps(d, {}, {}, { pr: "open", head: X });
+          dres = await reconcile(dx.d);
+        } finally {
+          chmodSync(d.rdir, 0o700);
+        }
+        ok(entryOf(d)?.pushed === "maybe" && readRecord(d.rdir).outcome === "env-failure" && renewed(dx.seq) && reconcileLines(dres).some((l) => l.includes("couldn't be written (")) && !reconcileLines(dres).some((l) => l.includes("stopped on an error")), "a round's own record that can't be written for now: its push left unsettled, said, the claim renewed");
+        // Its directory can't be looked at (the runs directory unsearchable as the push is settled, searchable again by
+        // the ticket's read): the same.
+        const e = roundWorld();
+        const ex = pubDeps(e, {}, {}, { pr: "open", head: "f".repeat(40), commits: { shas: [H, X] } });
+        const gh0 = ex.d.github!;
+        ex.d.github = { ...gh0, commits: async (k) => { const got = await gh0.commits(k); chmodSync(runsDir(e.state), 0o600); return got; } };
+        const gql0 = ex.d.gql;
+        ex.d.gql = async (q, v) => { chmodSync(runsDir(e.state), 0o700); return gql0(q, v); };
+        let eres;
+        try {
+          eres = await reconcile(ex.d);
+        } finally {
+          chmodSync(runsDir(e.state), 0o700);
+        }
+        ok(entryOf(e)?.pushed === "maybe" && readRecord(e.rdir).outcome === "env-failure" && renewed(ex.seq) && reconcileLines(eres).some((l) => l.includes("couldn't be looked at (")) && !reconcileLines(eres).some((l) => l.includes("stopped on an error")), "a round's own directory that can't be looked at for now: its push left unsettled, said, the claim renewed");
+        // A stop between the round's record made published and its entry's push: the next tick keeps its report again.
+        const f = roundWorld();
+        await reconcile(pubDeps(f, {}, {}, { pr: "open", head: "f".repeat(40), commits: "fail" }).d);
+        const staleFate = readReading(f.rdir)?.report.fate;
+        chmodSync(f.dir, 0o500);
+        try {
+          await reconcile(pubDeps(f, {}, {}, { pr: "open", head: X }).d);
+        } finally {
+          chmodSync(f.dir, 0o700);
+        }
+        const stopped = readRecord(f.rdir).outcome === "published" && entryOf(f)?.pushed === "maybe";
+        await reconcile(pubDeps(f, {}, {}, { pr: "open", head: X }).d);
+        ok(staleFate === "round environment end" && stopped && entryOf(f)?.pushed === "yes" && readReading(f.rdir)?.report.fate === "round pushed", `stopped between its own record made published and its entry's push: the next tick settles the push and keeps its report again (${staleFate}, ${stopped}, ${readReading(f.rdir)?.report.fate})`);
+      }
+      // A round's own record that isn't this run's round: left as it is, said (one row per guard).
+      for (const [what, shape] of [
+        ["of another published run", (r: RunRecord) => { if (r.round) r.round.published = "run-elsewhere"; }],
+        ["of another ticket", (r: RunRecord) => { r.ticket = "SMD-8"; }],
+        ["of another round's number", (r: RunRecord) => { if (r.round) r.round.n = 2; }],
+      ] as const) {
+        const g = roundWorld({}, shape);
+        const gres = await reconcile(pubDeps(g, {}, {}, { pr: "open", head: X }).d);
+        ok(readRecord(g.rdir).outcome === "env-failure" && entryOf(g)?.pushed === "yes" && reconcileLines(gres).some((l) => l.includes("isn't this run's round 1")), `a round's own record ${what}, its push landed: left an environment end, said, the entry settled landed`);
+      }
+    });
+
     await section("a round's push that may or may not have landed is settled from the PR: its head, then its commits (SMD-5327 PR 2a)", async () => {
       const X = "d".repeat(40);
       const Y = "e".repeat(40);
@@ -1083,6 +1258,13 @@ export async function selfCheck(): Promise<number> {
       ok((await settled({ head: H, commits: { shas: [H] } })).pushed === "no", "neither the head nor among the commits: it didn't land");
       ok((await settled({ head: H, commits: "fail" })).pushed === "maybe", "the commits can't be read: left a maybe, read again next tick");
       ok((await settled({ head: H, commits: { shas: [H], more: true } })).pushed === "maybe", "as many commits as GitHub lists, the head not among them: left a maybe");
+      const unknownNote = (w: { dir: string }): string[] => readRecord(w.dir).notes.filter((t) => t.startsWith("step 0: whether rework round 1's push landed is left unknown"));
+      const within = maybe();
+      await reconcile(pubDeps(within, {}, {}, { pr: "open", head: H, commits: "fail" }).d);
+      ok(readRecord(within.dir).rounds?.[0]?.pushed === "maybe" && unknownNote(within).length === 0, `the commits unread within the wait: no "left unknown" note, as it is read again (the tidy; ${unknownNote(within).length})`);
+      const listed = maybe();
+      await reconcile(pubDeps(listed, {}, {}, { pr: "open", head: H, commits: { shas: [H], more: true } }).d);
+      ok(unknownNote(listed).length === 1 && unknownNote(listed)[0].endsWith("PR #12 has as many commits as GitHub lists"), `as many commits as GitHub lists: the push left unknown, said in the record (the tidy; ${unknownNote(listed).length})`);
       ok((await settled({ head: X }, { pushed: undefined, endedAt: undefined })).pushed === "yes", "a head written with no outcome and no end (killed mid-push) is settled the same way");
       ok((await settled({ pr: "merged", head: X })).pushed === "yes" && (await settled({ pr: "closed", head: H, commits: { shas: [H] } })).pushed === "no", "the PR merged or closed meanwhile: settled all the same, before its end is settled, landed or not (review pass 1)");
       // Merged with its commits unread: the PR's end waits a tick, since it is settled once and a read again may settle the

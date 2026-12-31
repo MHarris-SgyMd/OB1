@@ -60,11 +60,15 @@
  *   the key n8n will hold, one per plugin (SMD-5535), which alone will grant
  *   nothing and with an open run's id will be that run's bounded caller; and
  *   `coordinate`, the coordinator's, which will open runs of declared tasks and
- *   report a run's end. Nothing reads either yet: no server admits them, so
- *   each is refused like an unknown key everywhere, and the registry, asked
- *   only of an admitted key, holds no row for either. Once the run path admits
- *   one, recordedScope sends its scope as none, as a forwarder's.
- *   SERVICE_SCOPES names the three.
+ *   report a run's end. Neither is a caller's key anywhere. The REST core reads
+ *   a `run` key in two places alone (SMD-5501, rest/app.ts): beside an open
+ *   run's id in `x-brain-run`, where the pair is that run's bounded caller, and
+ *   at the fetch of a run's input. The plugin a `run` key serves is its agent's
+ *   in the registry (`ob1_agents.metadata.plugin`). It reads a `coordinate`
+ *   key at one route, the coordinator's report of a run's end (SMD-5501,
+ *   rest/app.ts RUN_END_PATH); opening a task's run and asking for a retry's
+ *   handle with it are SMD-5504's. The registry records each with no scope
+ *   (recordedScope), as a forwarder's. SERVICE_SCOPES names the three.
  *
  *   Named keys, revocable independently. One per client, so retiring the key you
  *   pasted into a laptop does not break the rest.
@@ -123,9 +127,10 @@ export const SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture
  */
 export const CLIENT_SCOPES: readonly ClientScope[] = Object.freeze(["read", "write", "capture"]);
 /**
- * The scopes no caller holds: `forward`, read in the REST core's forwarder
- * slot alone (SMD-2284), and `run` and `coordinate`, which nothing reads yet
- * (SMD-5499). The registry records each it is asked of with no scope (agents.ts, recordedScope).
+ * The scopes no caller holds (SMD-5499), each read by the REST core alone:
+ * `forward` in its forwarder slot (SMD-2284), `run` beside a run's id and at
+ * the fetch of a run's input, and `coordinate` at the report of a run's end
+ * (SMD-5501). The registry records each it is asked of with no scope (agents.ts, recordedScope).
  */
 export const SERVICE_SCOPES: readonly ServiceScope[] = Object.freeze(["forward", "run", "coordinate"]);
 /** True for a scope a caller may hold, false for a service's. */
@@ -169,6 +174,13 @@ export type Principal = {
    * grants nothing and decides nothing, it is recorded.
    */
   act?: { name: string; agentId?: string };
+  /**
+   * The run the request was made through (SMD-5501): the sha256 of the run's
+   * id, in hex, never the id. Set by the REST core alone, for a `run` key
+   * presented with an open run's id; the subject is then the run's caller,
+   * `scope` the run's bound and `act` the `run` key. Recorded, as `act` is.
+   */
+  run?: string;
 };
 
 export type KeyRecord = { name: string; scope: Scope; sha256: string };

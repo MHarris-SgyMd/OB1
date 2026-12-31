@@ -11,6 +11,7 @@
  */
 
 import type { PartPage, PartsQuery, PartStatus } from "./part-listing.ts";
+import type { EditedWindow, StatedEnds, StatedWindow } from "./core/windows.ts";
 import type { PartReviewResult } from "./part-review.ts";
 import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
@@ -34,6 +35,7 @@ import type { ApprovalsRead, ApproveAnswer, TextSource, WithdrawAnswer } from ".
 import type { ProvenanceRead, RecordTextAnswer, WithdrawTextAnswer } from "./text-provenance.ts";
 import type { ValidityAnswer } from "./validity.ts";
 import type { SupportDependent, SupportRead, SupportRecordInput, SupportWrite } from "./support.ts";
+import type { UpstreamInput, UpstreamsRead, UpstreamsWrite, WithdrawUpstreamAnswer } from "./upstreams.ts";
 import type { ImpactRead } from "./impact.ts";
 
 export type ThoughtMatch = {
@@ -121,7 +123,7 @@ export type ThoughtHybridMatch = {
   score: number;
   /** The hybrid's fused score before any weight; equal to `score` when nothing demoted the row. */
   fused: number;
-  /** Why prefer_current weighted the row: its ticket's status_type (completed, canceled, duplicate) and/or "superseded". Empty when it did not (and always without the flag). */
+  /** Why prefer_current weighted the row: its ticket's status_type (completed, canceled, duplicate), "superseded", "expired" or "not started yet" (189), "references settled work (…)" (077). Empty when it did not (and always without the flag). */
   demoted: string[];
   /**
    * Under prefer_current only (059, SMD-2255): the window the function re-ranked
@@ -331,7 +333,16 @@ export type VersionsRead = { versions: Record<string, { fingerprint: string; seq
  * open; `closedBy`, the earliest-starting thought whose supersedes names it (the one the close was taken from, not
  * 068's newest), null while open. It lags its pointer until sleep's window pass runs (179).
  */
-export type ThoughtWindow = { from: string | null; until: string | null; closedBy: string | null };
+export type ThoughtWindow = {
+  from: string | null; until: string | null; closedBy: string | null;
+  /**
+   * Whether a writer stated the start (SMD-2011 PR 3): false where `from` is the capture's time, or null because the
+   * fact ended before the capture and no start was stated. Absent from a read of a brain before 187.
+   */
+  fromStated?: boolean;
+  /** Whether the window closed at the end a writer stated, no superseder having started before it. Absent as above. */
+  untilStated?: boolean;
+};
 
 /**
  * list_thoughts' order (SMD-2995): by `created_at`, ties by id, in
@@ -767,6 +778,8 @@ export type CaptureResult = {
    * update_thought's). Absent when the database is from before 035.
    */
   existed?: boolean;
+  /** 187 (SMD-2011): whether the window the capture stated is the row's. Absent when it stated none, and from a database before 187. */
+  window?: { written: boolean } & StatedEnds;
   /**
    * Beside `existed` (migration 035): the row's `supersedes` pointer after the
    * write — the fresh row's, or the one the existing row keeps — so a caller
@@ -1475,7 +1488,7 @@ export function normaliseChange(r: Record<string, unknown>): AuditChange {
  * the caller did not ask to detach them — `citedBy` counts them, `citations`
  * is up to ten of the citing rows, newest first.
  */
-export type MutationError = "NOT_FOUND" | "STALE_READ" | "DUPLICATE_CONTENT" | "SUPERSEDES_NOT_FOUND" | "WOULD_CYCLE" | "CITED";
+export type MutationError = "NOT_FOUND" | "STALE_READ" | "DUPLICATE_CONTENT" | "SUPERSEDES_NOT_FOUND" | "WOULD_CYCLE" | "CITED" | "WINDOW_ORDER";
 /** One citing row of a CITED refusal: the facet, the thought it is on, its stance and text (migration 042). */
 export type Citation = { id: string; thoughtId: string; stance: string; text: string; createdAt?: string };
 export type MutationResult =
@@ -1562,8 +1575,8 @@ export type ResetStampResult =
  * UpdateResult and DeleteResult each narrow, so a refusal looks one way.
  */
 export type MutationEnvelope =
-  | { ok: true; id: string; updatedAt?: string; duplicateOf?: string; fingerprintHeldBy?: string; detached?: number; inactive?: number; stamp?: Record<string, unknown>; sameText?: boolean; metadataMerged?: boolean; patchDropped?: boolean }
-  | { ok: false; error: MutationError; currentUpdatedAt?: string; citedBy?: number; citations?: Citation[] };
+  | { ok: true; id: string; updatedAt?: string; duplicateOf?: string; fingerprintHeldBy?: string; detached?: number; inactive?: number; stamp?: Record<string, unknown>; sameText?: boolean; metadataMerged?: boolean; patchDropped?: boolean; window?: EditedWindow }
+  | { ok: false; error: MutationError; currentUpdatedAt?: string; citedBy?: number; citations?: Citation[]; validFrom?: string; validUntil?: string };
 /**
  * `duplicateOf` (migration 018): the edit's text normalises to what the row
  * already held AND another thought carries that fingerprint — a pair from
@@ -1576,7 +1589,37 @@ export type UpdateResult = MutationResult & {
   stamp?: Record<string, unknown>; sameText?: boolean; metadataMerged?: boolean;
   /** 088: the row's metadata is SQL NULL (a raw writer's), which merges no patch, and the patch named a key the server does not set. */
   patchDropped?: boolean;
+  /** 187 (SMD-2011): the window as the edit left it, when the edit stated or cleared an end. Absent from a database before 187. */
+  window?: EditedWindow;
 };
+
+/**
+ * A window's bound rounded up to the next whole millisecond, as windowsAmong reads one in SQL (SMD-2011 PR 2b): the
+ * edit's reply and the page then give one time, and a `valid_at` copied from either is judged alike (review pass 1).
+ */
+export function msUp(v: unknown): string | null {
+  const iso = isoTimestampOrNull(v), at = iso === null ? NaN : Date.parse(iso);
+  return typeof v === "string" && !Number.isNaN(at) && /\.\d{3}\d*[1-9]/.test(v) ? new Date(at + 1).toISOString() : iso;
+}
+
+/**
+ * update_thought's `window` (187) as the store gives it: absent where the edit named no end or the body is older; a
+ * shape this server cannot read is a fault, as the edit's own window would be reported wrong. The write has just taken
+ * the pointers standing, so where an end is stated and no thought is named, the
+ * stated end is what closed it.
+ */
+function editedWindowOf(v: unknown): EditedWindow | undefined {
+  if (v === undefined || v === null) return undefined;
+  const time = (x: unknown) => x === null || typeof x === "string";
+  if (!isRecord(v) || !time(v.from) || !time(v.until) || !time(v.stated_until) || !time(v.end_dropped ?? null) || !(v.closed_by === null || typeof v.closed_by === "string") || typeof v.from_stated !== "boolean" || typeof v.end_moved !== "boolean") {
+    throw new Error(`update_thought answered a valid window this server cannot read: ${JSON.stringify(v).slice(0, 160)}`);
+  }
+  return {
+    from: msUp(v.from), until: msUp(v.until), closedBy: v.closed_by as string | null,
+    fromStated: v.from_stated, untilStated: v.stated_until !== null && v.closed_by === null,
+    statedUntil: msUp(v.stated_until), endMoved: v.end_moved, endDropped: msUp(v.end_dropped ?? null),
+  };
+}
 
 /**
  * Both SQL functions return the same {ok, id|error} envelope; this turns it into
@@ -1607,12 +1650,16 @@ export function normaliseMutation(r: Record<string, unknown> | undefined): Mutat
       sameText: typeof r.same_text === "boolean" ? r.same_text : undefined,
       metadataMerged: typeof r.metadata_merged === "boolean" ? r.metadata_merged : undefined,
       patchDropped: r.patch_dropped === true ? true : undefined,
+      window: editedWindowOf(r.window),
     };
   }
   return {
     ok: false,
     error: (r.error as MutationError) ?? "NOT_FOUND",
     currentUpdatedAt: isoTimestampOpt(r.current_updated_at),
+    // 187's WINDOW_ORDER: the start the row states, and the end the edit gave.
+    validFrom: isoTimestampOpt(r.valid_from),
+    validUntil: isoTimestampOpt(r.valid_until),
     // 042's CITED refusal: the count, and the citing rows the function sampled.
     // A number, or a string of digits (a proxy, a hand-made envelope) — and
     // nothing else: Number() alone took `true`, `""` and `[5]` for counts
@@ -3197,6 +3244,12 @@ export type Actor = {
    */
   act?: { name: string; agentId?: string };
   /**
+   * The run a write was made through (SMD-5501): the sha256 of its id, in hex, never the id, which is a bearer
+   * secret while the run is open (docs/brain-coordinator.md, "Identity"). The actor stays the run's caller, and
+   * `act` the `run` key that carried it. Lands in thought_audit.actor_context as `run`, no column of its own.
+   */
+  run?: string;
+  /**
    * "capture" on a write by a key that cannot read (SMD-2638). Lands in
    * thought_audit.actor_context as `scope`, where migration 082's lapse reads
    * it: a pointer such a key wrote onto its own thought is cleared when
@@ -3241,6 +3294,7 @@ export function actorPayload(actor: Actor | undefined): Record<string, unknown> 
     ...(actor.egress !== undefined ? { egress: actor.egress } : {}),
     // agent_id, not agentId — the trigger's spelling, as for the actor itself.
     ...(actor.act !== undefined ? { act: { name: actor.act.name, ...(actor.act.agentId !== undefined ? { agent_id: actor.act.agentId } : {}) } } : {}),
+    ...(actor.run !== undefined ? { run: actor.run } : {}),
     ...(actor.scope !== undefined ? { scope: actor.scope } : {}),
     ...(actor.vectorFailed !== undefined ? { vector_failed: actor.vectorFailed } : {}),
     ...(actor.background !== undefined ? { background: actor.background } : {}),
@@ -3301,9 +3355,11 @@ export function captureEnvelope(
 /**
  * What a write declares about itself (046's event): the content's trust (SMD-1724) and, since 184 (SMD-1733), its
  * stance, the thoughts it rests on (cites: the call's cites, derived_from and non-contradicting support sources,
- * folded by the core) and the override the grounding rule reads.
+ * folded by the core) and the override the grounding rule reads. Since 187 (SMD-2011) its valid_from and valid_until
+ * are the row's window too: null clears one on an edit, and states nothing on a capture. Since 188 (SMD-3895), how its
+ * content was obtained.
  */
-export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean };
+export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; acquisition?: "observed" | "reported" | "copied" | "inferred" | "unknown"; cites?: string[]; allow_ungrounded?: boolean } & StatedWindow;
 
 /** The event's keys the write names, or undefined for none: absent keys stay absent, so a write declaring nothing sends no event. */
 export function writeEventOf(event: WriteEvent | undefined): Record<string, unknown> | undefined {
@@ -3311,8 +3367,11 @@ export function writeEventOf(event: WriteEvent | undefined): Record<string, unkn
   const out: Record<string, unknown> = {};
   if (event.trust !== undefined) out.trust = event.trust;
   if (event.stance !== undefined) out.stance = event.stance;
+  if (event.acquisition !== undefined) out.acquisition = event.acquisition;
   if (event.cites !== undefined && event.cites.length) out.cites = event.cites;
   if (event.allow_ungrounded === true) out.allow_ungrounded = true;
+  if (event.valid_from !== undefined) out.valid_from = event.valid_from;
+  if (event.valid_until !== undefined) out.valid_until = event.valid_until;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -3531,8 +3590,8 @@ export interface ThoughtStore {
     filter: Record<string, unknown>;
     /**
      * search_thoughts' opt-in prefer_current (SMD-2255): call 059's
-     * search_thoughts_current, which ranks settled and superseded thoughts
-     * below current ones, instead of search_thoughts_hybrid. Off (absent or
+     * search_thoughts_current, which ranks settled and superseded thoughts,
+     * and facts that ended or haven't started yet (189), below current ones, instead of search_thoughts_hybrid. Off (absent or
      * false) is today's function, and today's order.
      */
     preferCurrent?: boolean;
@@ -3571,9 +3630,9 @@ export interface ThoughtStore {
   listVectorless(opts: { limit: number; after: string | null }): Promise<VectorlessRow[]>;
 
   /**
-   * The vector mender's leader lock (SMD-2889): both servers run a mender, and
+   * The vector mender's leader lock (SMD-2889; on the connection the run sweep's lock and work share, SMD-5501): both servers run a mender, and
    * a tick acts only while it holds this — a session advisory lock on a
-   * connection of its own, so one mender acts at a time across processes and
+   * connection apart from the pool's, so one mender acts at a time across processes and
    * replicas, and a process that dies lets it go with its connection. The
    * release — true when it let the lock go, false when the session that
    * took it was not the one asked (a pooler between) — or null when another
@@ -4078,8 +4137,12 @@ export interface ThoughtStore {
    */
   approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer>;
   withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer>;
-  /** One ticket's approvals (with `ticket`), or a page of every ticket's open ones (without; `beforeSeq` the cursor). */
-  ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead>;
+  /**
+   * One ticket's approvals (with `ticket`), or a page of every ticket's open ones (without; `beforeSeq` the cursor).
+   * `includeText` (with `ticket`, SMD-5658): the copy carries the title and description its hashes are of, read in the
+   * same statement and checked against them.
+   */
+  ticketApprovals(opts: { ticket?: string; beforeSeq?: number; includeText?: boolean }): Promise<ApprovalsRead>;
   /**
    * Ticket text provenance (SMD-5001 PR 2, migration 176): record_ticket_text and withdraw_ticket_text, one statement
    * each, the actor as the writer's envelope with the write scope stated (176 reads the key through 174's
@@ -4125,6 +4188,17 @@ export interface ThoughtStore {
   thoughtVersion(id: string): Promise<{ at: string | null; fingerprint: string } | null>;
   supportOf(thought: string): Promise<SupportRead>;
   supportDependents(source: string, limit: number): Promise<SupportDependent[]>;
+  /**
+   * Upstream entries (SMD-3895 PR 2, migration 190). recordUpstreams: record_thought_upstreams in a short transaction
+   * of its own, after the thought's write, as recordSupport is: ob1.actor set to the key's envelope with its scope, so
+   * the entries' writer is stamped from the key (and the key's set is the one replaced), then the call. Its refusals are
+   * values; it raises on a fault, an answer it does not read among them (upstreams.ts's upstreamsFault names which).
+   * withdrawUpstream: withdraw_thought_upstream, one statement, the actor as the envelope with the write scope stated.
+   * upstreamsOf: thought_upstreams, one statement. A brain before 190 throws.
+   */
+  recordUpstreams(opts: { thought: string; entries: UpstreamInput[]; actor?: Actor; scope: "write" | "capture" | undefined }): Promise<UpstreamsWrite>;
+  withdrawUpstream(opts: { id: string; reason: "withdrawn" | "unavailable"; actor?: Actor }): Promise<WithdrawUpstreamAnswer>;
+  upstreamsOf(thought: string): Promise<UpstreamsRead>;
   /**
    * What correcting a thought touches (SMD-3897 PR 2, migration 177): thought_impact, one statement, with the version
    * asked about, the bounds, 177's key to continue after (null for the first page) and the page's size, its answer
@@ -4473,8 +4547,193 @@ export interface ThoughtStore {
    */
   registryKind?(agentId: string): Promise<string | null>;
 
+  /**
+   * Opens a run (SMD-5501; migration 180): its row in coordinator_runs and its input, with the first handle's digest,
+   * in coordinator_run_inputs, in one transaction, so no run is open without its input. The id and the handle are
+   * the caller's to mint (core/runs.ts); the store keeps the id's digest in the run's row and the id itself in the
+   * input's row until the run closes (row 16), and the handle's digest alone. Migration 180's triggers refuse what
+   * the database can say is wrong (a deadline not ahead, a bound past the caller's scope); a throw is the refusal.
+   * Optional for a test's fake.
+   */
+  openRun?(run: RunOpen): Promise<RunOpened>;
+
+  /**
+   * The fetch of a run's input by its handle (SMD-5501; row 15): answered once per handle, the handle spent in the
+   * same transaction as the read, so a second fetch with it finds it spent. Refused, and nothing spent, for a handle
+   * no open run holds (none, replaced, or its run closed and its input gone), a `run` key whose agent names no plugin
+   * or another plugin than the run's, a run past its deadline, or a run whose caller's key the registry has revoked or
+   * `callerStands` (the REST core's reading of the key list) no longer stands by. Optional for a test's fake.
+   */
+  fetchRunInput?(handle: string, runKeyHash: string, callerStands?: (caller: RunCaller) => boolean): Promise<RunFetch>;
+
+  /**
+   * What a run is now, for its pair's next call (SMD-5501): its caller, declaration and bound, whether it is open
+   * and inside its deadline, how many handles it has had, whether its caller's key is revoked, and which plugin the
+   * presenting `run` key's agent names. Null for an id that names no run. A read, nothing locked.
+   */
+  runStanding?(runId: string, runKeyHash: string): Promise<RunStanding | null>;
+
+  /**
+   * `fn` with the run's row held (SMD-5501; row 16, "nothing the REST core accepted for a run commits after the run
+   * closes"): the row taken FOR SHARE in a transaction of its own, on a pool apart from the store's, and its standing
+   * read under that lock and handed to `fn`, which decides whether to make the call. The lock is held until `fn`
+   * settles, so a close, an UPDATE of the row, waits for every call accepted before it, and each later call reads
+   * the run closed, while the hold's session lives. On a pool of its own, so held calls and the writes they make
+   * never wait on each other in a cycle. Optional for a test's fake.
+   */
+  withRunHeld?<T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T>;
+
+  /**
+   * Closes a run (SMD-5501 PR 2; row 16): its state, when it closed and, on a close that did not succeed, a code and
+   * the failing node's name; migration 180's trigger deletes its input's row in the same statement. `runDigest` is
+   * the sha256 of the run's id, in hex: a close needs no bearer secret. The close takes the input's row and then the
+   * run's (180's lock order), so it waits for every call held on the run (withRunHeld) and for a fetch in flight:
+   * `waitMs` for the two locks together, counted from the call; past that nothing is changed and it answers `held`.
+   * It stamps `closed_at` after that wait. A close asked `unavailable` (nothing ran) for a run whose handle was spent
+   * closes it `outcome_unknown`: the answer's `state` is what the run closed as. With `pastDeadline`, a run still
+   * inside its deadline is left open (`not_due`): the sweep's close, made on the leader locks' connection. Any other
+   * is on a pool apart from the store's and the hold's, so a waiting close never keeps a connection a held call
+   * writes through or queues behind one; its wait counts the time it queued for that pool. Optional for a test's fake.
+   */
+  closeRun?(runDigest: string, close: RunClose): Promise<RunClosed>;
+
+  /**
+   * A new handle for a run's next execution, a retry's (SMD-5501 PR 2; row 16's second invariant): the handle's
+   * digest replaces the last one and the run's count of handles goes up by one, so every call of an earlier
+   * execution is refused from then on (RUN_SUPERSEDED). It takes the run's row as a close does, so it waits for the
+   * calls of an earlier execution already begun, at most `waitMs` (`held`, and nothing changed): once it answers, no
+   * call of an earlier execution is in flight and none begins. Refused for a run that is not there, closed or past
+   * its deadline, and, with `whenSpent: "refuse"`, for a run whose current handle was spent (something ran, which a
+   * retry of a declaration that is not idempotent must not repeat). Optional for a test's fake.
+   */
+  newRunHandle?(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade>;
+
+  /**
+   * Records the coordinator's report of n8n's end of an execution of a run (SMD-5501 PR 2): `ended_at`, by the
+   * database's clock, and on a run closed `failed` or `outcome_unknown` the failing node's name, once. A report on a
+   * closed run adds that detail and changes nothing else. A report on an open run past its deadline goes in the
+   * close: the run is closed as the sweep would close it (closeRun's `pastDeadline`), with the end and, where its
+   * state takes one, the node. Waits for the calls held on the run as a close does, at most `waitMs` (`held`).
+   * Optional for a test's fake.
+   */
+  recordRunEnd?(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded>;
+
+  /**
+   * What this role holds of what the sweep's work needs on migration 180's two tables (SMD-5501 PR 2):
+   * `absent` where either table is not there; `close`, every privilege closing a run takes (SELECT
+   * and UPDATE on the run's row, SELECT, UPDATE and DELETE on its input's, which the close's trigger deletes as the
+   * invoker); `prune`, SELECT and DELETE on the runs' table, for the deletion past retention. Asked of the
+   * catalogue, which refuses no role, so a server that lacks one sends no statement the database would refuse.
+   * Optional for a test's fake.
+   */
+  runsGrants?(): Promise<{ absent: boolean; close: boolean; prune: boolean }>;
+
+  /**
+   * The open runs past their deadline, oldest deadline first, at most `limit`: each one's digest, for the sweep to
+   * close (closeRun's `pastDeadline`). A read, nothing locked. Optional for a test's fake.
+   */
+  runsPastDeadline?(limit: number): Promise<string[]>;
+
+  /** Retention (migration 180's prune_coordinator_runs): deletes the runs closed more than `days` ago, and answers how many. Optional for a test's fake. */
+  pruneRuns?(days: number): Promise<number>;
+
+  /**
+   * The run sweep's leader lock (SMD-5501 PR 2), as the vector mender's (mendLock): held for a tick, so of several
+   * REST cores over one database one sweeps at a time. Null when another holds it; else the release, which answers
+   * whether the session that took it let it go. Optional for a test's fake.
+   */
+  sweepLock?(): Promise<(() => Promise<boolean>) | null>;
+
   close(): Promise<void>;
 }
+
+/** A state a run closes as (migration 180's CHECK): every state but `open`. */
+export type RunEndState = "succeeded" | "refused" | "failed" | "unavailable" | "outcome_unknown";
+
+/** A close, as closeRun takes it. */
+export type RunClose = {
+  state: RunEndState;
+  /** A refusal's code, or a failure's: a code's shape alone, never on a close that succeeded. */
+  failureCode?: string | null;
+  /** The failing node's name, kept only where the run closes `failed` or `outcome_unknown`. */
+  failureNode?: string | null;
+  /** Whether the close also records the coordinator's report of n8n's end, at the close's time. */
+  ended?: boolean;
+  /** Close only a run past its deadline: the sweep's close. */
+  pastDeadline?: boolean;
+  /** The longest the close waits for the run's two rows together, and so for the calls held on the run, in milliseconds, at least 1. */
+  waitMs: number;
+};
+
+/** What a close did: the run closed (as which state, and whether a handle of it was ever spent), or why nothing changed. */
+export type RunClosed =
+  | { status: "closed"; state: RunEndState; closedAt: string; fetched: boolean }
+  | { status: "already"; state: RunEndState }
+  | { status: "no_run" | "held" | "not_due" };
+
+/** A new handle made: the execution it begins, and whether the handle it replaced had been spent; or why none was made. */
+export type RunHandleMade =
+  | { status: "ok"; execution: number; spentBefore: boolean }
+  | { status: "no_run" | "closed" | "past_deadline" | "spent" | "held" };
+
+/** A reported end recorded: the run's state after it, whether the report closed the run, and whether the node's name was kept; or why nothing was. */
+export type RunEndRecorded =
+  | { status: "recorded"; state: "open" | RunEndState; closed: boolean; nodeKept: boolean }
+  | { status: "no_run" | "held" };
+
+/** A scope a run's caller and bound may be (migration 180's CHECKs): a caller's, never a service's. */
+export type RunScope = "read" | "capture" | "write";
+
+/** A run as the REST core opens it (SMD-5501): openRun's argument. */
+export type RunOpen = {
+  /** The run's id, 128 random bits as 32 lower-case hex digits: a bearer secret while the run is open. */
+  runId: string;
+  /** The first handle, 128 random bits as 32 lower-case hex digits: kept only as its digest. */
+  handle: string;
+  /** The caller, as the REST core checked it: a key's name, scope, digest and agent, and who carried it; a hook's or a task's service principal holds no key. */
+  caller: { name: string; scope: RunScope; keyHash: string | null; agentId: string | null; actName: string | null; actAgentId: string | null };
+  plugin: string;
+  declarationKind: "operation" | "hook" | "task";
+  declaration: string;
+  bound: RunScope;
+  class: "live" | "background";
+  /** Seconds from the database's clock to the deadline. */
+  deadlineSeconds: number;
+  /** The run's input: any JSON value. */
+  input: unknown;
+};
+
+/** An opened run's deadline, by the database's clock. */
+export type RunOpened = { deadline: string };
+
+/** A fetch's answer: the input, the run's id and the execution its handle began; or why it was refused, nothing spent. */
+export type RunFetch =
+  | { status: "ok"; runId: string; execution: number; input: unknown }
+  | { status: "no_handle" | "spent" | "key_no_plugin" | "wrong_plugin" | "past_deadline" | "caller_revoked" };
+
+/** Who a run's caller is, as the REST core asks whether the key list still stands by it. */
+export type RunCaller = { callerName: string; callerKeyHash: string | null; bound: RunScope };
+
+/** A run as its next call finds it (runStanding, withRunHeld). */
+export type RunStanding = {
+  plugin: string;
+  declarationKind: "operation" | "hook" | "task";
+  declaration: string;
+  callerName: string;
+  callerScope: RunScope;
+  callerKeyHash: string | null;
+  callerAgentId: string | null;
+  actName: string | null;
+  actAgentId: string | null;
+  bound: RunScope;
+  open: boolean;
+  withinDeadline: boolean;
+  /** How many handles the run has had: the execution a call must carry. Null once the input's row is gone (the run closed). */
+  handlesMade: number | null;
+  callerRevoked: boolean;
+  /** The plugin the presenting `run` key's agent names in the registry's metadata (`ob1_agents.metadata.plugin`), or null. */
+  keyPlugin: string | null;
+};
 
 /** A plugin's SQL (SMD-2310): a tagged template whose values are bound parameters, answered as rows. */
 export type PluginSql = <R = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<R[]>;
@@ -4550,9 +4809,12 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, recordTicketText: true, withdrawTicketText: true, ticketTextProvenance: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, thoughtImpact: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, recordTicketText: true, withdrawTicketText: true, ticketTextProvenance: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, recordUpstreams: true, withdrawUpstream: true, upstreamsOf: true, thoughtImpact: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, windowsAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
+  openRun: true, fetchRunInput: true, runStanding: true, withRunHeld: true,
+  // The sweep's look, its read and its lock are every few seconds on every brain: not spanned, or an idle brain would send a span and a point a tick.
+  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: false, runsGrants: false, pruneRuns: true, sweepLock: false,
 };
 
 /**

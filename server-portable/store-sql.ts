@@ -39,13 +39,25 @@ import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normali
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { normaliseImpact, type ImpactRead } from "./impact.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
+import { normaliseUpstreamsRead, normaliseUpstreamsWrite, normaliseWithdrawUpstream, type UpstreamInput, type UpstreamsRead, type UpstreamsWrite, type WithdrawUpstreamAnswer } from "./upstreams.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, writeEventOf, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normalisePendingMarks, type PendingMarks, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, msUp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, writeEventOf, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normalisePendingMarks, type PendingMarks, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
+  RunFetch,
+  RunCaller,
+  RunClose,
+  RunClosed,
+  RunEndRecorded,
+  RunEndState,
+  RunHandleMade,
+  RunOpen,
+  RunOpened,
+  RunScope,
+  RunStanding,
   VersionAsk,
   VersionsRead,
   ThoughtWindow,
@@ -269,6 +281,25 @@ export async function recordSupportOn(sql: SQL, opts: SupportWriteOpts): Promise
   return normaliseSupportWrite(rows[0]?.r, "record_support");
 }
 
+/** What an upstream write takes: the thought, the entries, the key's actor and its scope. */
+export type UpstreamsWriteOpts = { thought: string; entries: UpstreamInput[]; actor?: Actor; scope: "write" | "capture" | undefined };
+
+/**
+ * 190's writer after the thought's write, in a short transaction of its own (SMD-3895 PR 2; the maintainer,
+ * 2026-12-29), as recordSupportOn is: record_thought_upstreams stamps the writer from ob1.actor alone, and replaces that
+ * writer's set, so the key's envelope, its scope stated, is set for the transaction first; without it the entries name
+ * no writer and read unknown. The store's recordUpstreams; the importers call 190's record_import_upstream instead, on
+ * their own transaction, the actor theirs (ingest-structure.ts).
+ */
+export async function recordUpstreamsOn(sql: SQL, opts: UpstreamsWriteOpts): Promise<UpstreamsWrite> {
+  const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
+  const rows = await sql.begin(async (tx) => {
+    if (envelope) await tx`SELECT set_config('ob1.actor', ${JSON.stringify(envelope)}::text, true)`;
+    return await tx`SELECT record_thought_upstreams(${opts.thought}::uuid, (${JSON.stringify(opts.entries)}::text)::jsonb) AS r`;
+  });
+  return normaliseUpstreamsWrite(rows[0]?.r, "record_thought_upstreams");
+}
+
 /** A raise 117 means as a refused argument: its 22023, or a uuid Postgres could not cast (22P02); any other, the store's fault. */
 function itemRefusedOr(e: unknown): unknown {
   const errno = sqlState(e);
@@ -336,6 +367,75 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
+
+/**
+ * Connections in the pool a run's close, its next handle and a reported end use (SMD-5501 PR 2). Each keeps one for
+ * as long as it waits for its run's rows, so two waiting on held runs keep every other one queued for up to their
+ * waits; the wait of one that queued counts its time there (withRunLocked). The sweep is not among them: it works
+ * through the leader locks' connection (sweepClient), so no close a request makes holds it back (review pass 1).
+ */
+const RUN_END_POOL_SIZE = 2;
+
+/**
+ * The least a lock on one of a run's rows is given, in milliseconds, when the wait's budget is nearly spent, or the
+ * whole wait where that is less: room for a lock nothing holds to be granted on a loaded server, and for the
+ * setting's own statement beside it. So the two locks may carry a call up to twice this past its wait, or past its
+ * time in the queue where that was longer.
+ */
+const RUN_LOCK_FLOOR_MS = 100;
+
+/**
+ * Whether an error is migration 180's refusal of a write the clock carried past its run's deadline: the run's guard
+ * (an open run past its deadline can only be closed) or its input's (written only for an open run within its
+ * deadline). Each reads the clock itself, after the statement that read the run inside its deadline, so a write
+ * begun within a round trip of the deadline can meet it. Asked only where the run is known open, its row locked or
+ * a close of it shut out, so the refusal is the deadline's.
+ */
+const pastDeadlineRefusal = (e: unknown): boolean =>
+  sqlState(e) === "23001" && /past its deadline can only be closed|only for an open run within its deadline/.test(e instanceof Error ? e.message : "");
+
+/**
+ * A run as a close finds it (withRunLocked), read after both of its rows are locked: its state, whether it is inside
+ * its deadline, whether a handle of it was ever spent, the failing node's name it holds, and of its input's row
+ * whether it is there, whether its current handle is spent, and how many the run has had.
+ */
+type LockedRun = { state: "open" | RunEndState; within: boolean; fetched: boolean; failureNode: string | null; hasInput: boolean; spent: boolean; handlesMade: number | null };
+
+/** A transaction as Bun's SQL hands one to `begin`: a tagged template over its one connection. */
+type RunTx = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<Record<string, unknown>[]>;
+
+/**
+ * A run as its pair's next call finds it (SMD-5501): $1 the run's id (32 hex digits), $2 the presenting `run` key's
+ * digest. The caller's revocation and the key's plugin are read here, fresh, not from the registry's cache: a
+ * revocation stops a run at its next call. withRunHeld reads it after taking the run's row FOR SHARE by a statement of
+ * its own; the input's row is read unlocked, which a close takes first, so the hold never waits on it.
+ */
+const RUN_STANDING_SQL = `
+  SELECT r.plugin, r.declaration_kind, r.declaration, r.caller_name, r.caller_scope, r.caller_key_sha256,
+         r.caller_agent_id::text AS caller_agent_id, r.caller_act_name, r.caller_act_agent_id::text AS caller_act_agent_id,
+         r.bound, r.state = 'open' AS open, r.deadline > clock_timestamp() AS within, i.handles_made,
+         (r.caller_key_sha256 IS NOT NULL AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.key_hash = r.caller_key_sha256 AND k.revoked_at IS NOT NULL)) AS caller_revoked,
+         (SELECT a.metadata->>'plugin' FROM ob1_agent_keys k JOIN ob1_agents a ON a.canonical_agent_id = k.canonical_agent_id WHERE k.key_hash = $2::text) AS key_plugin
+    FROM coordinator_runs r LEFT JOIN coordinator_run_inputs i ON i.run_sha256 = r.id_sha256
+   WHERE r.id_sha256 = sha256(decode($1::text, 'hex'))`;
+
+const runStandingOf = (r: Record<string, unknown>): RunStanding => ({
+  plugin: String(r.plugin),
+  declarationKind: r.declaration_kind as RunStanding["declarationKind"],
+  declaration: String(r.declaration),
+  callerName: String(r.caller_name),
+  callerScope: r.caller_scope as RunStanding["callerScope"],
+  callerKeyHash: r.caller_key_sha256 == null ? null : String(r.caller_key_sha256),
+  callerAgentId: r.caller_agent_id == null ? null : String(r.caller_agent_id),
+  actName: r.caller_act_name == null ? null : String(r.caller_act_name),
+  actAgentId: r.caller_act_agent_id == null ? null : String(r.caller_act_agent_id),
+  bound: r.bound as RunStanding["bound"],
+  open: r.open === true,
+  withinDeadline: r.within === true,
+  handlesMade: r.handles_made == null ? null : Number(r.handles_made),
+  callerRevoked: r.caller_revoked === true,
+  keyPlugin: r.key_plugin == null ? null : String(r.key_plugin),
+});
 
 /** The longest the read of an operator's orders may run (SMD-4493 PR 3a): a second, in an answer the MCP server's pass waits ten for. */
 export const LISTEN_ORDERS_READ_TIMEOUT_MS = 1_000;
@@ -446,10 +546,20 @@ export class SqlStore implements ThoughtStore {
   /** The store's own database URL and OB1_PLUGIN_DB_PASSWORD: a plugin's login URL is built from them at its first transaction. */
   private readonly url: string;
   private readonly pluginPassword: string | undefined;
-  /** The vector mender's leader lock's own connection (SMD-2889): opened at the first tick, never one of the pool's. */
+  /** The leader locks' own connection (the vector mender's, SMD-2889, and the run sweep's, whose work goes through it too: sweepClient): opened at the first tick, never one of the pool's. */
   private lockSql: SQL | null = null;
   /** How often that connection has closed: an unlock on a new session after one is no pooler's doing. */
   private lockCloses = 0;
+  /** The pool that holds a run's row through each of its calls (SMD-5501, withRunHeld): opened at the first, never the store's own, and as large. */
+  private runSql: SQL | null = null;
+  /**
+   * The pool a run's close, its next handle and a reported end use (SMD-5501 PR 2): opened at the first. Apart from
+   * the store's own, which a held call writes through, so closes waiting on held calls never keep those calls from a
+   * connection; and apart from the hold's, which held calls can fill, so a close never queues behind them.
+   */
+  private runEndSql: SQL | null = null;
+  /** The store's own pool's size, which the hold's pool takes too. */
+  private readonly poolMax: number;
 
   /**
    * When 158's state of a claim was last found readable here (SMD-4596): remembered a minute, so a brain that can
@@ -466,7 +576,8 @@ export class SqlStore implements ThoughtStore {
     // A bounded pool. PostgREST was stateless HTTP, so nothing upstream limits
     // concurrency for us any more — an unbounded pool would let a burst of
     // captures exhaust the server's connection slots.
-    this.sql = new SQL({ url, max: opts.max ?? poolSizeFrom(process.env.OB1_PG_POOL) });
+    this.poolMax = opts.max ?? poolSizeFrom(process.env.OB1_PG_POOL);
+    this.sql = new SQL({ url, max: this.poolMax });
     // Kept, not turned into the login URL here: a URL that cannot carry the
     // login role (no host) is the plugin's transaction to refuse, not the
     // whole server's start (final review).
@@ -794,24 +905,45 @@ export class SqlStore implements ThoughtStore {
     return rows.map((r: Record<string, unknown>) => normaliseVectorlessRow(r));
   }
 
-  async mendLock(): Promise<(() => Promise<boolean>) | null> {
+  mendLock(): Promise<(() => Promise<boolean>) | null> {
+    return this.leaderLock("ob1:vector-mender");
+  }
+
+  /** The run sweep's leader lock (SMD-5501 PR 2): on the mender's lock's connection, under a name of its own, so neither loop's lock shuts the other out. */
+  sweepLock(): Promise<(() => Promise<boolean>) | null> {
+    return this.leaderLock("ob1:run-sweep");
+  }
+
+  /**
+   * The one connection the leader locks are taken on, and the run sweep works through (SMD-5501 PR 2): its look at
+   * the catalogue (runsGrants), its read of the runs past their deadline, each close it makes and its deletion past
+   * retention. So a tick's work is on the session that holds its lock, and waits behind no close a request makes. The
+   * mender's lock and unlock, on the same connection, queue behind whatever of the sweep's is in flight there: a
+   * close's transaction (its wait for a held run, then its write) or the hourly deletion, which has no bound of its
+   * own. The mender is a background loop, and waits.
+   */
+  private sweepClient(): SQL {
+    return (this.lockSql ??= new SQL({ url: this.url, max: 1, onclose: () => { this.lockCloses++; } }));
+  }
+
+  private async leaderLock(name: string): Promise<(() => Promise<boolean>) | null> {
     // A session-level lock, held for the tick, on a client of one connection
-    // of its own: never a pool connection, so live requests do not wait on a
+    // apart from every pool (the leader locks share it, and the run sweep
+    // works through it: sweepClient): never a pool connection, so live requests do not wait on a
     // tick's provider calls, and a pool of one does not wedge — the tick's
     // own reads and writes went through the pool while its lock held the
     // pool's only connection (review pass 2: OB1_PG_POOL=1 hung the server).
-    this.lockSql ??= new SQL({ url: this.url, max: 1, onclose: () => { this.lockCloses++; } });
-    const lock = this.lockSql;
+    const lock = this.sweepClient();
     const closes = this.lockCloses;
-    const [r] = await lock`SELECT pg_try_advisory_lock(hashtext('ob1:vector-mender')) AS got`;
+    const [r] = await lock`SELECT pg_try_advisory_lock(hashtext(${name}::text)) AS got`;
     if (r.got !== true) return null;
     // False when the session that took it is not the one that lets it go —
     // a pooler in statement or transaction mode between here and Postgres —
-    // and the lock is then left on a backend no tick will reach; the mender
-    // says so. Not when that session closed since (a restart, a dropped
+    // and the lock is then left on a backend no tick will reach; the loop
+    // that took it says so. Not when that session closed since (a restart, a dropped
     // connection): the lock went with it (review pass 3).
     return async () => {
-      const [u] = await lock`SELECT pg_advisory_unlock(hashtext('ob1:vector-mender')) AS released`;
+      const [u] = await lock`SELECT pg_advisory_unlock(hashtext(${name}::text)) AS released`;
       return u.released === true || this.lockCloses !== closes;
     };
   }
@@ -1143,7 +1275,7 @@ export class SqlStore implements ThoughtStore {
             ${opts.embedding ? toVector(opts.embedding) : null}::vector
           ) AS r`;
 
-    const r = rows[0]?.r as { id?: string; fingerprint?: unknown; existed?: unknown; supersedes?: unknown } | undefined;
+    const r = rows[0]?.r as { id?: string; fingerprint?: unknown; existed?: unknown; supersedes?: unknown; window?: { written?: unknown; from?: unknown; until?: unknown } } | undefined;
     const id = r?.id;
     if (!id) throw new Error("upsert_thought returned no id.");
     // 082: a key that can read landed on a row that already held the text —
@@ -1187,7 +1319,7 @@ export class SqlStore implements ThoughtStore {
     // 035: `existed` says the text was already there and the envelope's
     // provenance was not written. Passed on only when the body said (a
     // database before 035 returns none, and a guess would be a lie).
-    return { id, ...(typeof r?.existed === "boolean" ? { existed: r.existed, supersedes: typeof r.supersedes === "string" ? r.supersedes : null } : {}), ...(label ? { label } : {}) };
+    return { id, ...(typeof r?.existed === "boolean" ? { existed: r.existed, supersedes: typeof r.supersedes === "string" ? r.supersedes : null } : {}), ...(label ? { label } : {}), ...(typeof r?.window?.written === "boolean" ? { window: { written: r.window.written, from: msUp(r.window.from ?? null), until: msUp(r.window.until ?? null) } } : {}) };
   }
 
   async updateThought(opts: {
@@ -1210,7 +1342,7 @@ export class SqlStore implements ThoughtStore {
     }));
     // Eleven arguments since migration 061: the model beside the vector (021),
     // the provenance envelope — NULL when the edit named none (032) — the
-    // write event, NULL unless the edit declares a stance or cites (046; SMD-1733),
+    // write event, NULL unless the edit declares a stance, cites (046; SMD-1733), a window (187) or an acquisition (188),
     // and the lineage envelope, the windows' and the tags' recipes (061) —
     // NULL when the edit carries neither.
     const rows = await this.sql`
@@ -2081,7 +2213,25 @@ export class SqlStore implements ThoughtStore {
       SELECT withdraw_ticket_approval(${opts.ticket}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawAnswer, approvalRefused);
   }
 
-  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead> {
+  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number; includeText?: boolean }): Promise<ApprovalsRead> {
+    // SMD-5658: the copy's text, from the row 174's ob1_approval_copy hashed (board-sync's canonical of the issue in
+    // thought_sources, the server group's SELECT since 059), in the same statement, so the same snapshot as the
+    // hashes: ticket_approvals is STABLE and reads the calling statement's. Read only where the read found a copy,
+    // which the CASE settles before the cast is tried, so a copy 174 found not JSON is never cast here. The reader
+    // holds the text to the hashes.
+    if (opts.ticket !== undefined && opts.includeText) {
+      // MATERIALIZED: q.r is read three times, and a STABLE call in a subquery the planner flattens is made once a
+      // read. The cursor goes as given, so 174 refuses one with a ticket here too (22023), as on the read without text
+      // (review pass 1).
+      return ticketCall("ticket_approvals", () => this.sql`
+        WITH q AS MATERIALIZED (SELECT ticket_approvals(${opts.ticket}::text, ${opts.beforeSeq ?? null}::bigint) AS r)
+        SELECT q.r || jsonb_build_object('copy_text', CASE WHEN q.r->'copy' ? 'title_sha256' THEN (
+                 SELECT jsonb_build_object('title', x.j->>'title', 'description', x.j->'description')
+                   FROM (SELECT s.canonical::jsonb AS j FROM thought_sources s
+                          WHERE s.system = 'linear' AND s.identity = q.r->>'issue'
+                            AND s.media_type = 'application/vnd.linear.issue+json') x) END) AS r
+          FROM q`, (r, what) => normaliseApprovalsRead(r, what, true), approvalRefused);
+    }
     return ticketCall("ticket_approvals", () => this.sql`
       SELECT ticket_approvals(${opts.ticket ?? null}::text, ${opts.beforeSeq ?? null}::bigint) AS r`, normaliseApprovalsRead, approvalRefused);
   }
@@ -2169,6 +2319,22 @@ export class SqlStore implements ThoughtStore {
     const r = rows[0];
     if (!r) return null;
     return { at: r.at == null ? null : isoTimestamp(r.at), fingerprint: String(r.fingerprint) };
+  }
+
+  // SMD-3895 PR 2: 190's writer after the thought's write (recordUpstreamsOn); the withdrawal with the write scope
+  // stated, as 176's writers send it; the read, one statement.
+  async recordUpstreams(opts: UpstreamsWriteOpts): Promise<UpstreamsWrite> {
+    return recordUpstreamsOn(this.sql, opts);
+  }
+
+  async withdrawUpstream(opts: { id: string; reason: "withdrawn" | "unavailable"; actor?: Actor }): Promise<WithdrawUpstreamAnswer> {
+    const rows = await this.sql`SELECT withdraw_thought_upstream(${opts.id}::uuid, ${opts.reason}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`;
+    return normaliseWithdrawUpstream(rows[0]?.r, "withdraw_thought_upstream");
+  }
+
+  async upstreamsOf(thought: string): Promise<UpstreamsRead> {
+    const rows = await this.sql`SELECT thought_upstreams(${thought}::uuid) AS r`;
+    return normaliseUpstreamsRead(rows[0]?.r, "thought_upstreams");
   }
 
   async supportOf(thought: string): Promise<SupportRead> {
@@ -2261,6 +2427,270 @@ export class SqlStore implements ThoughtStore {
                              CROSS JOIN LATERAL (SELECT l.id, l.ordered_at FROM listen_stream_orders l WHERE l.name = n.name ORDER BY l.ordered_at DESC, l.id LIMIT 1) o`;
       return rows.map((r: Record<string, unknown>) => ({ name: String(r.name), id: String(r.id), orderedAt: isoTimestamp(r.ordered_at), ageSeconds: Number(r.age_seconds) }));
     }) as LatestListenOrder[];
+  }
+
+  // Runs (SMD-5501; migration 180). An id and a handle arrive as 32 lower-case hex digits (core/runs.ts checks them)
+  // and reach the tables through decode(…, 'hex'), a digest as sha256 of the bytes, as 180's CHECK reads it. Each
+  // transaction is READ COMMITTED by name: 180's guards refuse an input's write and a close under a stricter one.
+
+  async openRun(run: RunOpen): Promise<RunOpened> {
+    // The run's row, then its input's, in one transaction: the input's guard needs the run open and inside its
+    // deadline, and no run is ever open without its input.
+    const deadline = await this.sql.begin("isolation level read committed", async (tx) => {
+      const [r] = await tx`
+        INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, caller_agent_id, caller_act_name, caller_act_agent_id,
+                                      plugin, declaration_kind, declaration, bound, class, deadline)
+        VALUES (sha256(decode(${run.runId}::text, 'hex')), ${run.caller.name}::text, ${run.caller.scope}::text, ${run.caller.keyHash}::text,
+                ${run.caller.agentId}::uuid, ${run.caller.actName}::text, ${run.caller.actAgentId}::uuid,
+                ${run.plugin}::text, ${run.declarationKind}::text, ${run.declaration}::text, ${run.bound}::text, ${run.class}::text,
+                clock_timestamp() + make_interval(secs => ${run.deadlineSeconds}::float8))
+        RETURNING deadline`;
+      // The input kept as its JSON text, in a jsonb string, so any input a handler takes is kept whole (review pass 3):
+      // jsonb refuses a NUL and a lone surrogate in a value (22P05), which the input's JSON text holds as plain-ASCII
+      // escapes. Cast through text: a string bound straight to jsonb is sent as a JSON string of its own.
+      await tx`
+        INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256)
+        VALUES (sha256(decode(${run.runId}::text, 'hex')), decode(${run.runId}::text, 'hex'), ${JSON.stringify(JSON.stringify(run.input))}::text::jsonb, sha256(decode(${run.handle}::text, 'hex')))`;
+      return r.deadline;
+    });
+    return { deadline: isoTimestamp(deadline) };
+  }
+
+  async fetchRunInput(handle: string, runKeyHash: string, callerStands: (caller: RunCaller) => boolean = () => true): Promise<RunFetch> {
+    // The input's row first, FOR UPDATE, as a close takes it (180's lock order: the input's row, then the run's); its
+    // guard takes the run's row FOR SHARE as the spend is written, and on a run's first spend 180's AFTER trigger
+    // updates the run's row (fetched_at), which waits for any call held on it. Every refusal is decided before the
+    // spend, so a refused fetch spends nothing: the key's plugin before anything else of the run.
+    try {
+      return await this.fetchRunInputOnce(handle, runKeyHash, callerStands);
+    } catch (e) {
+      // The deadline passed between the read below and the spend's guards (the input's, or the run's as the first
+      // spend stamps it): refused as a moment later, the transaction rolled back and nothing spent (SMD-5501 PR 2's
+      // review pass 1). The input's row is locked from the read on, so no close came between, and the run is open.
+      if (pastDeadlineRefusal(e)) return { status: "past_deadline" };
+      throw e;
+    }
+  }
+
+  private async fetchRunInputOnce(handle: string, runKeyHash: string, callerStands: (caller: RunCaller) => boolean): Promise<RunFetch> {
+    return await this.sql.begin("isolation level read committed", async (tx) => {
+      const [r] = await tx`
+        SELECT i.run_sha256, encode(i.run_id, 'hex') AS run_id, i.input::text AS input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made,
+               r.plugin, r.caller_name, r.caller_key_sha256, r.bound, r.deadline > clock_timestamp() AS within,
+               (r.caller_key_sha256 IS NOT NULL AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.key_hash = r.caller_key_sha256 AND k.revoked_at IS NOT NULL)) AS caller_revoked,
+               (SELECT a.metadata->>'plugin' FROM ob1_agent_keys k JOIN ob1_agents a ON a.canonical_agent_id = k.canonical_agent_id WHERE k.key_hash = ${runKeyHash}::text) AS key_plugin
+          FROM coordinator_run_inputs i JOIN coordinator_runs r ON r.id_sha256 = i.run_sha256
+         WHERE i.handle_sha256 = sha256(decode(${handle}::text, 'hex'))
+           FOR UPDATE OF i`;
+      if (!r) return { status: "no_handle" } as const;
+      if (r.key_plugin == null) return { status: "key_no_plugin" } as const;
+      if (r.key_plugin !== r.plugin) return { status: "wrong_plugin" } as const;
+      if (r.spent === true) return { status: "spent" } as const;
+      if (r.within !== true) return { status: "past_deadline" } as const;
+      if (r.caller_revoked === true) return { status: "caller_revoked" } as const;
+      if (!callerStands({ callerName: String(r.caller_name), callerKeyHash: r.caller_key_sha256 == null ? null : String(r.caller_key_sha256), bound: r.bound as RunScope })) return { status: "caller_revoked" } as const;
+      await tx`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = ${r.run_sha256}`;
+      // The jsonb string openRun wrote, then the input's JSON text it holds.
+      return { status: "ok", runId: String(r.run_id), execution: Number(r.handles_made), input: JSON.parse(JSON.parse(String(r.input)) as string) } as const;
+    }) as RunFetch;
+  }
+
+  async runStanding(runId: string, runKeyHash: string): Promise<RunStanding | null> {
+    const rows = await this.sql.unsafe(RUN_STANDING_SQL, [runId, runKeyHash]);
+    return rows[0] ? runStandingOf(rows[0]) : null;
+  }
+
+  async withRunHeld<T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T> {
+    // A pool of its own, as large as the store's: a call held here makes its writes through the store's pool, so
+    // were the hold one of its connections, a burst of held calls as large as the pool would wait for connections
+    // they hold themselves, with nothing to end it. Past this pool's size a held call queues for a connection here.
+    // The transaction sits idle while `fn` runs, so a role's idle_in_transaction_session_timeout is set off for it
+    // alone. A hold whose session ends some other way (a dropped connection, a terminated backend) rejects here while
+    // `fn` runs on: its writes go through the store's pool and may commit, after a close the hold no longer kept
+    // waiting. The REST core answers such a call RUN_HOLD_LOST, no retry (review pass 1).
+    this.runSql ??= new SQL({ url: this.url, max: this.poolMax });
+    return await this.runSql.begin("isolation level read committed", async (tx) => {
+      await tx`SET LOCAL idle_in_transaction_session_timeout = 0`;
+      // The lock first, by a statement of its own, then the run read by another (review pass 3). Under READ COMMITTED
+      // a statement that waited on a row's lock re-reads that row, but the other rows of its join come from the
+      // snapshot it began with: one statement locking the run's row would read the input row's count of handles
+      // stale, so an execution a newer handle ended, made while this call waited, would pass. A statement after the
+      // lock takes a snapshot of its own, which sees every change committed before the lock was granted.
+      const locked = await tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = sha256(decode(${runId}::text, 'hex')) FOR SHARE`;
+      const rows = locked.length ? await tx.unsafe(RUN_STANDING_SQL, [runId, runKeyHash]) : [];
+      return await fn(rows[0] ? runStandingOf(rows[0]) : null);
+    }) as T;
+  }
+
+  /**
+   * `fn` in a READ COMMITTED transaction with a run's rows locked as a close locks them: the input's row, then the
+   * run's (180's lock order, which a fetch's spend keeps too, so the two never deadlock), each FOR UPDATE by a
+   * statement of its own. The run's row FOR UPDATE waits for every call held on it (withRunHeld's FOR SHARE) and for
+   * a fetch's first spend. The two locks together are given `waitMs` from this call's start, the time it queued for
+   * one of `pool`'s connections included, by a statement timeout on each lock's statement: a lock timeout would bound
+   * each lock's wait apart, and each holder of a shared row lock apart again. Past it the answer is `held`, nothing
+   * changed; a call whose wait was spent in the queue still gets RUN_LOCK_FLOOR_MS a lock (or its whole wait, where
+   * that is less), so one whose run nothing holds goes through. A role's own statement timeout or lock timeout, where
+   * nearer, ends the wait the same way. `pool` is the run-end pool, or for the sweep's close the leader locks'
+   * connection (sweepClient). With both rows locked the run is read by a third statement, whose snapshot holds
+   * whatever committed before the locks were granted: one statement that locked and read would evaluate
+   * `deadline > clock_timestamp()` and read the other table's row before its wait. `run` is null for a digest that
+   * names no run. A share lock asked for after this one began to wait is granted at once, not queued behind it
+   * (measured on PostgreSQL 16.15), so calls that keep arriving can keep a close waiting to its bound; a close asked
+   * again finds them refused once the run is past its deadline or its execution superseded.
+   */
+  private async withRunLocked<T>(runDigest: string, waitMs: number, fn: (tx: RunTx, run: LockedRun | null) => Promise<T>, pool?: SQL): Promise<T | { status: "held" }> {
+    if (!(Number.isInteger(waitMs) && waitMs >= 1)) throw new Error(`a run's rows are locked with a wait of at least 1 ms, a whole number, not ${waitMs}: 0 would wait without end`);
+    const on = pool ?? (this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE }));
+    const began = performance.now();
+    // Whether the transaction is still taking its locks, their timeouts' settings among its statements: a timeout
+    // there is the wait's end, and one after it, the role's own cutting the write, a fault.
+    let locking = false;
+    try {
+      return await on.begin("isolation level read committed", async (sqlTx) => {
+        const tx = sqlTx as unknown as RunTx;
+        // The role's own statement timeout, in milliseconds (0 for none): kept where it is nearer, and put back once the locks are held.
+        const [own] = await tx`SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'`;
+        const ownMs = Number(own.ms);
+        const lock = async (take: () => Promise<unknown>) => {
+          const left = Math.max(Math.min(RUN_LOCK_FLOOR_MS, waitMs), Math.ceil(waitMs - (performance.now() - began)));
+          // For this transaction alone (the third argument): a session's setting would outlive the commit on a pooled connection.
+          await tx`SELECT set_config('statement_timeout', ${String(ownMs > 0 ? Math.min(ownMs, left) : left)}::text, true)`;
+          await take();
+        };
+        locking = true;
+        await lock(() => tx`SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`);
+        await lock(() => tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`);
+        await tx`SELECT set_config('statement_timeout', ${String(ownMs)}::text, true)`;
+        locking = false;
+        const [r] = await tx`
+          SELECT r.state, r.deadline > clock_timestamp() AS within, r.fetched_at IS NOT NULL AS fetched, r.failure_node,
+                 i.run_sha256 IS NOT NULL AS has_input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made
+            FROM coordinator_runs r LEFT JOIN coordinator_run_inputs i ON i.run_sha256 = r.id_sha256
+           WHERE r.id_sha256 = decode(${runDigest}::text, 'hex')`;
+        return await fn(tx, r ? {
+          state: r.state as LockedRun["state"], within: r.within === true, fetched: r.fetched === true, failureNode: r.failure_node == null ? null : String(r.failure_node),
+          hasInput: r.has_input === true, spent: r.spent === true, handlesMade: r.handles_made == null ? null : Number(r.handles_made),
+        } : null);
+      }) as T;
+    } catch (e) {
+      // The wait for the run's rows passed its bound: a statement of the lock phase cancelled (query_canceled), or a
+      // role's own lock timeout met first (lock_not_available). The transaction is rolled back, nothing written.
+      if (locking && (sqlState(e) === "57014" || sqlState(e) === "55P03")) return { status: "held" };
+      throw e;
+    }
+  }
+
+  /**
+   * The close itself, on rows withRunLocked holds: `closed_at` by the clock now, after the wait for those locks, so
+   * no call accepted for the run committed later than it. `unavailable` says nothing ran, which a spent handle
+   * denies (row 16's first invariant), so such a run closes `outcome_unknown`; the node's name is kept only by the
+   * states 180's CHECK lets hold one.
+   */
+  private async closeLocked(tx: RunTx, runDigest: string, run: LockedRun, close: Omit<RunClose, "waitMs" | "pastDeadline">): Promise<{ state: RunEndState; closedAt: string }> {
+    const state: RunEndState = close.state === "unavailable" && run.fetched ? "outcome_unknown" : close.state;
+    const node = state === "failed" || state === "outcome_unknown" ? close.failureNode ?? null : null;
+    const [r] = await tx`
+      UPDATE coordinator_runs
+         SET state = ${state}::text, closed_at = clock_timestamp(),
+             ended_at = CASE WHEN ${close.ended === true}::boolean THEN clock_timestamp() ELSE ended_at END,
+             failure_code = ${close.failureCode ?? null}::text, failure_node = ${node}::text
+       WHERE id_sha256 = decode(${runDigest}::text, 'hex')
+   RETURNING closed_at`;
+    return { state, closedAt: isoTimestamp(r.closed_at) };
+  }
+
+  async closeRun(runDigest: string, close: RunClose): Promise<RunClosed> {
+    return await this.withRunLocked<RunClosed>(runDigest, close.waitMs, async (tx, run) => {
+      if (!run) return { status: "no_run" };
+      if (run.state !== "open") return { status: "already", state: run.state };
+      if (close.pastDeadline && run.within) return { status: "not_due" };
+      return { status: "closed", ...(await this.closeLocked(tx, runDigest, run, close)), fetched: run.fetched };
+    }, close.pastDeadline ? this.sweepClient() : undefined); // the sweep's close, on the leader locks' connection
+  }
+
+  async newRunHandle(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade> {
+    try {
+      return await this.newRunHandleLocked(runDigest, handle, opts);
+    } catch (e) {
+      // The deadline passed between this transaction's read of the run and the input's guard: no handle, as a moment later.
+      if (pastDeadlineRefusal(e)) return { status: "past_deadline" };
+      throw e;
+    }
+  }
+
+  private async newRunHandleLocked(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade> {
+    return await this.withRunLocked<RunHandleMade>(runDigest, opts.waitMs, async (tx, run) => {
+      if (!run) return { status: "no_run" };
+      if (run.state !== "open") return { status: "closed" };
+      if (!run.hasInput) throw new Error("an open run holds no input row, which openRun writes with it: nothing to keep a handle in");
+      if (!run.within) return { status: "past_deadline" };
+      if (run.spent && opts.whenSpent === "refuse") return { status: "spent" };
+      // 180's guard takes this as a replacement: a new digest, live, made now, the count one more. The run's row is
+      // held FOR UPDATE above, so no call of the execution this ends is in flight as it commits.
+      const [r] = await tx`
+        UPDATE coordinator_run_inputs
+           SET handle_sha256 = sha256(decode(${handle}::text, 'hex')), handle_made_at = clock_timestamp(), handle_spent_at = NULL, handles_made = handles_made + 1
+         WHERE run_sha256 = decode(${runDigest}::text, 'hex')
+     RETURNING handles_made`;
+      return { status: "ok", execution: Number(r.handles_made), spentBefore: run.spent };
+    });
+  }
+
+  async recordRunEnd(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded> {
+    const began = performance.now();
+    try {
+      return await this.recordRunEndLocked(runDigest, opts);
+    } catch (e) {
+      // The deadline passed between this transaction's read of the run, open inside it, and the run's guard. Asked
+      // again the run is read past its deadline, and the end goes in its close; once, since a deadline passes once,
+      // and with what is left of the wait, so the two together keep to it.
+      if (!pastDeadlineRefusal(e)) throw e;
+      return await this.recordRunEndLocked(runDigest, { ...opts, waitMs: Math.max(1, Math.ceil(opts.waitMs - (performance.now() - began))) });
+    }
+  }
+
+  private async recordRunEndLocked(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded> {
+    return await this.withRunLocked<RunEndRecorded>(runDigest, opts.waitMs, async (tx, run) => {
+      if (!run) return { status: "no_run" };
+      if (run.state === "open" && !run.within) {
+        // 180 lets an open run past its deadline only be closed, so the end goes in the close the sweep would make.
+        const { state } = await this.closeLocked(tx, runDigest, run, { state: "unavailable", failureCode: opts.pastDeadlineCode, failureNode: opts.node, ended: true });
+        return { status: "recorded", state, closed: true, nodeKept: opts.node !== null && state === "outcome_unknown" };
+      }
+      if (run.state === "open") {
+        // An open run's row holds no node's name (180's CHECK): it goes with the close, or in a report after it.
+        await tx`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = decode(${runDigest}::text, 'hex')`;
+        return { status: "recorded", state: "open", closed: false, nodeKept: false };
+      }
+      // Closed: the end moves forward, and the node's name is set once, where the state takes one. Nothing else changes.
+      const keep = opts.node !== null && run.failureNode === null && (run.state === "failed" || run.state === "outcome_unknown");
+      await tx`UPDATE coordinator_runs SET ended_at = clock_timestamp(), failure_node = ${keep ? opts.node : run.failureNode}::text WHERE id_sha256 = decode(${runDigest}::text, 'hex')`;
+      return { status: "recorded", state: run.state, closed: false, nodeKept: keep };
+    });
+  }
+
+  async runsGrants(): Promise<{ absent: boolean; close: boolean; prune: boolean }> {
+    // Each table by its oid, which is null where the table is not there: has_table_privilege answers null of a null
+    // oid, where it raises for a name that names nothing, and a null is no privilege.
+    const [r] = await this.sweepClient()`
+      SELECT t.runs IS NULL OR t.inputs IS NULL AS absent,
+             COALESCE(has_table_privilege(t.runs, 'SELECT') AND has_table_privilege(t.runs, 'UPDATE')
+                      AND has_table_privilege(t.inputs, 'SELECT') AND has_table_privilege(t.inputs, 'UPDATE') AND has_table_privilege(t.inputs, 'DELETE'), false) AS can_close,
+             COALESCE(has_table_privilege(t.runs, 'SELECT') AND has_table_privilege(t.runs, 'DELETE'), false) AS can_prune
+        FROM (SELECT to_regclass('public.coordinator_runs') AS runs, to_regclass('public.coordinator_run_inputs') AS inputs) t`;
+    return { absent: r.absent === true, close: r.can_close === true, prune: r.can_prune === true };
+  }
+
+  async runsPastDeadline(limit: number): Promise<string[]> {
+    // 180's partial index on the open runs' deadlines. The clock's time, not the transaction's: 180 reads a deadline so.
+    const rows = await this.sweepClient()`SELECT encode(id_sha256, 'hex') AS digest FROM coordinator_runs WHERE state = 'open' AND deadline < clock_timestamp() ORDER BY deadline LIMIT ${limit}::int`;
+    return rows.map((r: Record<string, unknown>) => String(r.digest));
+  }
+
+  async pruneRuns(days: number): Promise<number> {
+    const [r] = await this.sweepClient()`SELECT prune_coordinator_runs(${days}::int) AS n`;
+    return Number(r.n);
   }
 
   async captureActorOf(id: string): Promise<{ actorName: string | null; agentId: string | null } | null> {
@@ -2516,12 +2946,35 @@ export class SqlStore implements ThoughtStore {
     // SMD-2011 PR 2a: 183's rule, which thought_validity writes out too (test-schema [166] holds the two to one
     // answer), so a label and the validity read agree. It throws on a brain before 183: core/windows.ts says so once
     // and labels every row not read.
-    const rows = await this.sql`
-      SELECT w.thought_id::text AS id, w.valid_from, w.valid_until, w.closed_by::text AS closed_by
-        FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w`;
+    // Each bound is read rounded up to the next whole millisecond (SMD-2011 PR 2b review pass 3): a Date keeps
+    // milliseconds alone, and a capture's now() carries microseconds, so a bound cut down would hold a thought begun
+    // at …30.023391 at …30.023, where the row says it had not begun. Rounded up, the bound is the first millisecond
+    // at which the window holds (from) or no longer holds (until), so every valid_at, a whole millisecond, is judged
+    // as the stored row would judge it, and the label says the same. ±infinity and NULL pass through.
+    // Since 187 (SMD-2011 PR 3) each end says whether a writer stated it, off the row beside the rule's read; the
+    // stated end is what closed the window where it is the end and no thought is named. A brain before 187 has no
+    // stated_until and gives neither: the read is made again without them, so its labels stand.
+    const read = (stated: boolean) => this.sql`
+      SELECT w.thought_id::text AS id,
+             ${stated ? this.sql`t.valid_from IS NOT NULL AS from_stated,
+             (t.stated_until IS NOT NULL AND w.closed_by IS NULL AND COALESCE(w.valid_until = GREATEST(t.stated_until, t.valid_from), false)) AS until_stated,` : this.sql``}
+             date_trunc('milliseconds', w.valid_from)
+               + CASE WHEN w.valid_from > date_trunc('milliseconds', w.valid_from) THEN interval '1 millisecond' ELSE interval '0' END AS valid_from,
+             date_trunc('milliseconds', w.valid_until)
+               + CASE WHEN w.valid_until > date_trunc('milliseconds', w.valid_until) THEN interval '1 millisecond' ELSE interval '0' END AS valid_until,
+             w.closed_by::text AS closed_by
+        FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w${stated ? this.sql` JOIN thoughts t ON t.id = w.thought_id` : this.sql``}`;
+    let rows: unknown;
+    try {
+      rows = await read(true);
+    } catch (e) {
+      if (sqlState(e) !== "42703") throw e;
+      rows = await read(false);
+    }
     const out: Record<string, ThoughtWindow> = {};
     for (const r of rows as Record<string, unknown>[]) {
-      out[String(r.id).toLowerCase()] = { from: isoTimestampOrNull(r.valid_from), until: isoTimestampOrNull(r.valid_until), closedBy: r.closed_by === null ? null : String(r.closed_by) };
+      out[String(r.id).toLowerCase()] = { from: isoTimestampOrNull(r.valid_from), until: isoTimestampOrNull(r.valid_until), closedBy: r.closed_by === null ? null : String(r.closed_by),
+        ...(typeof r.from_stated === "boolean" ? { fromStated: r.from_stated } : {}), ...(typeof r.until_stated === "boolean" ? { untilStated: r.until_stated } : {}) };
     }
     return out;
   }
@@ -3466,6 +3919,6 @@ export class SqlStore implements ThoughtStore {
   }
 
   async close(): Promise<void> {
-    await Promise.all([this.sql.close(), ...(this.lockSql ? [this.lockSql.close()] : []), ...[...this.pluginPools.values()].map((pool) => pool.close())]);
+    await Promise.all([this.sql.close(), ...(this.lockSql ? [this.lockSql.close()] : []), ...(this.runSql ? [this.runSql.close()] : []), ...(this.runEndSql ? [this.runEndSql.close()] : []), ...[...this.pluginPools.values()].map((pool) => pool.close())]);
   }
 }

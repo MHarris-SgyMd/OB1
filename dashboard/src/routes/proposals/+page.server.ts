@@ -3,9 +3,10 @@ import type { Actions, PageServerLoad } from './$types';
 import { base } from '$app/paths';
 import { firstLine, oneLine } from '$lib/format';
 import { addressOf, wholeIn, wordIn, wordOf } from '$lib/params';
+import { decidedBy, verdictSaid } from '$lib/parts';
 import { codeOf, may, read, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
-import { FLASH_MAX_AGE, notAnswered, notYours, proposalsCookie, THOUGHT_ID } from '$lib/server/writes';
+import { FLASH_MAX_AGE, flashAs, flashOf, notAnswered, notYours, proposalsCookie, THOUGHT_ID } from '$lib/server/writes';
 import type { ProposalsResult } from '$lib/types';
 import { SAID_BY, TRUST } from '../../../../server-portable/core/filter.ts';
 
@@ -14,13 +15,6 @@ const STATUSES = ['pending', 'accepted', 'rejected', 'stale', 'all'] as const;
 const LINEAGE = ['any', 'only', 'none'] as const;
 /** The page's filters' defaults, which its address leaves out. */
 const DEFAULTS = { status: 'pending', lineage: 'any', limit: 25 } as const;
-
-/** The verdict in the tool's words (render.ts's renderSupersessionProposals). */
-const VERDICT = {
-	newer_supersedes_older: 'the newer thought supersedes the older',
-	older_supersedes_newer: 'the older thought supersedes the newer',
-	conflict_undirected: 'one is out of date, which not stated',
-} as const;
 
 /**
  * The page's filters, read from its address — a decision's too: its form posts to `?/<action>&<filters>`, so the load
@@ -78,6 +72,8 @@ export const load: PageServerLoad = async (event) => {
 	const flash = proposalsCookie(event.locals.sessionCookie);
 	const said = event.cookies.get(flash);
 	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
+	// Said only to the session that decided (SMD-5420): one another session set, or one with no tag, is cleared and not said.
+	const mine = said ? flashOf(session.id, said) : null;
 	const q = filtersOf(event.url.searchParams);
 	const v = (await read(event, session, 'list_supersession_proposals', {
 		status: q.status,
@@ -98,13 +94,15 @@ export const load: PageServerLoad = async (event) => {
 		// The filters as the address carries them, defaults left out: a decision's action takes them after `?/<action>`.
 		filters: addressOf('', q, DEFAULTS).slice(1),
 		canReview: may(session, 'review_supersession_proposal'),
-		done: said ? doneFrom(said) : null,
+		done: mine ? doneFrom(mine) : null,
 		// SMD-3338: false when a decided row was listed on a brain short of 114, which records no reviewer; absent from a core before it.
 		reviewersRead: v.reviewersRead !== false,
 		proposals: v.proposals.map((p) => ({
 			id: p.id,
 			status: p.status,
-			verdict: VERDICT[p.verdict] ?? p.verdict,
+			// The verdict in the tool's words (render.ts's renderSupersessionProposals), asked as the table's own key alone,
+			// and one the page does not know said so (SMD-4649: any member of the table answered, `constructor` a function).
+			verdict: verdictSaid(p.verdict),
 			// An accept of an undirected verdict names the side that stands: a button for each.
 			undirected: p.verdict === 'conflict_undirected',
 			confidence: p.confidence,
@@ -114,8 +112,10 @@ export const load: PageServerLoad = async (event) => {
 			judgedAt: p.judgedAt,
 			reviewedAt: p.reviewedAt,
 			reviewNote: p.reviewNote === null ? null : oneLine(p.reviewNote, 300),
-			// SMD-3338: who decided an accepted or rejected row — a key's name on one line, its kinds held to the words.
-			reviewer: p.reviewer ? { name: p.reviewer.name ? oneLine(p.reviewer.name, 80) : null, agentRecorded: p.reviewer.agentRecorded, kind: wordOf(SAID_BY, p.reviewer.kind), kindNow: wordOf(SAID_BY, p.reviewer.kindNow) } : null,
+			// SMD-3338: who decided an accepted or rejected row, said as the Settled parts page says it (SMD-4649): the key's
+			// name on one line and cut, and a kind, then or now, only where it is one of the registry's words, any other
+			// said to be unknown to the page (it read "kind not classified").
+			decidedBy: decidedBy(p.reviewer, 'proposal'),
 			// While accepted: the side whose supersedes column the acceptance wrote.
 			stands: p.status === 'accepted' && p.supersedingId ? (p.supersedingId === p.newer.id ? 'newer' : p.supersedingId === p.older.id ? 'older' : null) : null,
 			lineage: p.lineage,
@@ -193,7 +193,7 @@ async function decide(event: RequestEvent, decision: 'accept' | 'reject') {
 		const facts = decision === 'accept'
 			? `${v.written === false ? 0 : 1}.${Array.isArray(v.lapsed) ? v.lapsed.length : 0}`
 			: v.previousStatus === 'accepted' ? (v.cleared ? 'cleared' : v.previousPointerWritten === false ? 'held' : 'moved') : v.previousStatus === 'rejected' ? 'again' : 'plain';
-		event.cookies.set(proposalsCookie(event.locals.sessionCookie), `${decision}.${id}.${facts}`, { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
+		event.cookies.set(proposalsCookie(event.locals.sessionCookie), flashAs(session.id, `${decision}.${id}.${facts}`), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
 		redirect(303, addressOf(`${base}/proposals`, back, DEFAULTS));
 	}
 	const code = codeOf(answer.body);

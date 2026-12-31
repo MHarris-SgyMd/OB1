@@ -56,8 +56,9 @@
  * provider that really does serve calls in parallel.
  *
  * One thought is extracted in at most OB1_EXTRACT_MAX_WINDOWS windows (24
- * unset), and runs chunk.ts cannot split are cut where the thought's text
- * reaches that many windows' worth (server-portable/entities.ts,
+ * unset), and a window of twice the size or more — which chunk.ts no longer
+ * makes, since it cuts a whitespace-free run (SMD-1974) — is cut where the
+ * thought's text reaches that many windows' worth (server-portable/entities.ts,
  * boundedWindows). A
  * longer one — an ingested PDF, a page, a long
  * session summary — is extracted over its first windows and its claim is
@@ -1736,7 +1737,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     if (after.partial > 0) await printPartials(ctx, after);
     if (after.failed > 0) await failedRows({ sql, job: JOB, err }, after.failed);
   }
-  leftInPool(after, { err, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
+  leftInPool(after, { err, job: JOB, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
   if (configError) {
     err(
       `\n  The provider refused the request itself: ${configError.slice(0, 300)}\n` +

@@ -15,7 +15,9 @@ import type { Out as CaptureOut } from "./capture.ts";
 import { REAPPLY, WINDOW_READS_FILE } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
-export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "impact", "link words", "validity", "subject repository", "thought mentions"];
+/** The support group's objects 190 added to it (SMD-3895 PR 2): checked by the upstreams row, not the support row. */
+const UPSTREAMS_OBJECTS: ReadonlySet<string> = new Set(["thought_upstreams", "thought_sources"]);
+export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "upstreams", "impact", "link words", "validity", "subject repository", "thought mentions"];
 
 /**
  * What a server role without some of the priority group's grants fails, in preflight's priority row (SMD-3664; 117's
@@ -511,6 +513,12 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * signatures, and the server role's grants on 174's two tables — the claims group's, which 174 carries to every
    * role holding INSERT on work_claims; a role granted the group in pieces lacks them. Soft, as 174's PRIVILEGES
    * says: a role without them is refused the approval calls alone, naming the table. Nothing to read before 174: a skip.
+   * Once 185's rule stands (SMD-5605), approve_ticket and ob1_approval_read must call it: 174 or 176 applied by hand
+   * puts back a body that holds an agent decider to no operator record, every function still present (review pass 1).
+   * Each body is matched on its own call, exactly, with no LIKE wildcard: a body that names the rule in a comment, or
+   * calls it and drops the answer, is not 185's (review pass 2). So a later migration that carries either body keeps
+   * that call's text, or updates the two strings here (review pass 3). The rule's two helpers must stand beside it, or
+   * an agent decider's approval or read of text trusted by its sources raises (review pass 4).
    */
   {
     const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
@@ -522,16 +530,41 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    CASE WHEN to_regclass('public.ticket_approvals') IS NULL THEN NULL
                         ELSE ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${APPROVAL_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
-                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
-      .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted,
+                   to_regprocedure('public.ob1_agent_decider_rule(text,text,text,uuid,jsonb)') IS NOT NULL AS has_rule,
+                   ARRAY(SELECT f FROM unnest(ARRAY['ob1_agent_decider_own_records(text,text,text,uuid,boolean)', 'ob1_agent_decider_ticket_passes(text,uuid)']) f
+                          WHERE to_regprocedure('public.' || f) IS NULL) AS helpers_missing,
+                   ARRAY(SELECT c.f FROM (VALUES ('approve_ticket(text,text,text,text,text,jsonb)', 'v_rule := ob1_agent_decider_rule(v_issue, v_copy.title_sha256, v_copy.description_sha256, v_who.agent_id, v_class)'),
+                                                 ('ob1_approval_read(ticket_approvals,text,text)', 'ob1_agent_decider_rule(a.issue, a.title_sha256, a.description_sha256, a.decider_agent_id, c.cls)')) c(f, call)
+                          WHERE to_regprocedure('public.' || c.f) IS NOT NULL
+                            AND strpos((SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || c.f)), c.call) = 0) AS unruled`)
+      .then((r) => r as (GrantsRow & { has_rule: boolean; helpers_missing: string[]; unruled: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const ap = Array.isArray(aRows) ? aRows[0] : null;
     if (!ap) {
       add("approvals", "warn", `could not verify: ${(aRows as Error).message}`, "The check reads ticket_approvals and 174's functions in public; the message says why it failed.");
     } else if (!ap.has_table) {
       add("approvals", "skip", "not checked — ticket_approvals does not exist (migration 174 not applied)");
     } else if (ap.missing.length) {
+      // 174 by hand puts its approve_ticket and ob1_approval_read back over 176's and 185's (SMD-5001, SMD-5605), which
+      // hold an agent decider to its text: the files after it name them, unless the ledger reads one not applied yet.
+      const with176 = !(ledgerRead && !ledger.has("176"));
+      const with185 = with176 && !(ledgerRead && !ledger.has("185"));
       add("approvals", "fail", `migration 174's ${ap.missing.join(", ")} missing under 174's signature; the approval tools call them`,
-          ledgerRemedy("174", "Apply db/migrations/174_ticket_approvals.sql."));
+          ledgerRemedy("174", with185
+            ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql and 185_agent_decider_rule.sql (185 the last definer of approve_ticket and ob1_approval_read)."
+            : with176
+            ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql (176 the last definer of approve_ticket and ob1_approval_read)."
+            : "Apply db/migrations/174_ticket_approvals.sql."));
+    } else if (ap.has_rule && ap.helpers_missing.length) {
+      // The rule calls its two helpers: without them an agent decider's approval or read of text trusted by its sources
+      // raises (review pass 4).
+      add("approvals", "fail", `migration 185's ${ap.helpers_missing.join(" and ")} missing beside its ob1_agent_decider_rule, which calls them: an agent decider's approval and read of text trusted by its sources fail`,
+          ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql."));
+    } else if (ap.has_rule && ap.unruled.length) {
+      // The grants said too, so a role short of them is not found only at the next start (review pass 3).
+      add("approvals", "fail", `${ap.unruled.join(" and ")} ${ap.unruled.length > 1 ? "do" : "does"} not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text (174 or 176 applied by hand over 185, or a later file that carries the body without 185's call)`
+          + (ap.ungranted?.length ? `; and the server's role holds no ${ap.ungranted.join(", ")}` : ""),
+          ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql.") + (ap.ungranted?.length ? " Then grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims." : ""));
     } else if (ap.ungranted?.length) {
       // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
       // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
@@ -540,7 +573,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("approvals", "warn", `the server's role holds no ${ap.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
           "Grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
     } else {
-      add("approvals", "ok", "approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders");
+      add("approvals", "ok", `approve_ticket, withdraw_ticket_approval and ticket_approvals present${ap.has_rule ? ", both approval bodies calling migration 185's agent decider's rule" : ""}; the server's role holds the claims group's grants on ticket_approvals and approval_deciders`);
     }
   }
 
@@ -567,8 +600,13 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (!pv.has_table) {
       add("text provenance", "skip", "not checked — ticket_text_provenance does not exist (migration 176 not applied)");
     } else if (pv.missing.length) {
+      // 176 by hand puts its approve_ticket and ob1_approval_read back over 185's (SMD-5605), which hold an agent
+      // decider to an operator's record: 185 named after it, unless the ledger reads it not applied yet.
+      const with185 = !(ledgerRead && !ledger.has("185"));
       add("text provenance", "fail", `migration 176's ${pv.missing.join(", ")} missing under 176's signature; the provenance tools call them`,
-          ledgerRemedy("176", "Apply db/migrations/176_ticket_text_provenance.sql."));
+          ledgerRemedy("176", with185
+            ? "Apply db/migrations/176_ticket_text_provenance.sql, then 185_agent_decider_rule.sql (185 the last definer of approve_ticket and ob1_approval_read)."
+            : "Apply db/migrations/176_ticket_text_provenance.sql."));
     } else if (pv.ungranted?.length) {
       // What each grant breaks: SELECT every provenance tool, and an approval by a decider not of operator kind
       // (approve_ticket classes its text, ticket_approvals reads that class); UPDATE both writers (a record is
@@ -595,7 +633,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
   {
     const SUPPORT_FNS = ["record_support(uuid,jsonb)", "support_of(uuid)", "support_dependents(uuid,integer)"];
     // The group's grants from ROLE_GRANTS: its tables' and its view's.
-    const SUPPORT_GRANTS = ROLE_GRANTS.support.flatMap((g) => g.privileges.map((p) => [(g.table ?? g.view) as string, p] as const));
+    // 190's two (SMD-3895 PR 2) are the upstreams row's below, so a brain before 190 reads this row as it did.
+    const SUPPORT_GRANTS = ROLE_GRANTS.support.filter((g) => !UPSTREAMS_OBJECTS.has((g.table ?? g.view) as string))
+      .flatMap((g) => g.privileges.map((p) => [(g.table ?? g.view) as string, p] as const));
     const sRows = await sql.unsafe(`
             SELECT to_regclass('public.thought_support_entries') IS NOT NULL AS has_view,
                    ARRAY(SELECT f FROM unnest(ARRAY[${SUPPORT_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
@@ -673,6 +713,41 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
           "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
       add("support", "ok", "record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group");
+    }
+  }
+
+  /**
+   * Migration 190's upstream entries (SMD-3895 PR 2): the functions capture_thought's and update_thought's `upstreams`,
+   * thought_upstreams and withdraw_upstream call, under 190's signatures, the table, and the server role's grants on it
+   * and on thought_sources (the `moved` mark every read reads) — the support group's since 190, soft as the support record: a role
+   * without them writes no entries (the reply's upstreams UNAVAILABLE, the thought standing), and thought_upstreams
+   * and withdraw_upstream fail. Before 190 (none of them, and a ledger that does not record it) a skip.
+   */
+  {
+    // record_import_upstream too (review pass 2): ingest-structure.ts skips the import entry where it is missing.
+    const UPSTREAMS_FNS = ["record_thought_upstreams(uuid,jsonb)", "record_import_upstream(uuid)", "withdraw_thought_upstream(uuid,text,jsonb)", "thought_upstreams(uuid)"];
+    const UPSTREAMS_GRANTS = ROLE_GRANTS.support.filter((g) => UPSTREAMS_OBJECTS.has((g.table ?? g.view) as string))
+      .flatMap((g) => g.privileges.map((p) => [(g.table ?? g.view) as string, p] as const));
+    const uRows = await sql.unsafe(`
+            SELECT to_regclass('public.thought_upstreams') IS NOT NULL AS has_table,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${UPSTREAMS_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${UPSTREAMS_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
+                          WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.o, g.p) END) AS ungranted`)
+      .then((r) => r as (GrantsRow & { has_table: boolean })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    const up = Array.isArray(uRows) ? uRows[0] : null;
+    const missing = up ? [...up.missing, ...(up.has_table ? [] : ["the table thought_upstreams"])] : [];
+    if (!up) {
+      add("upstreams", "warn", `could not verify: ${(uRows as Error).message}`, "The check reads 190's functions and thought_upstreams in public; the message says why it failed.");
+    } else if (missing.length === UPSTREAMS_FNS.length + 1 && !ledger.has("190")) {
+      add("upstreams", "skip", "not checked — thought_upstreams does not exist (migration 190 not applied); until it is, an edit of upstreams alone, thought_upstreams and withdraw_upstream fail, and the upstream entries beside a capture or another edit are not written (its reply says UNAVAILABLE, no_record_upstreams, the thought standing)");
+    } else if (missing.length) {
+      add("upstreams", "fail", `migration 190's ${missing.join(", ")} missing under 190's signature; capture_thought's and update_thought's upstreams, thought_upstreams and withdraw_upstream call them`,
+          ledgerRemedy("190", "Apply db/migrations/190_thought_upstreams.sql."));
+    } else if (up.ungranted?.length) {
+      add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing); nothing else fails`,
+          "Grant the support group (SMD-3895): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
+    } else {
+      add("upstreams", "ok", "record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them");
     }
   }
 

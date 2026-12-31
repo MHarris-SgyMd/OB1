@@ -400,7 +400,10 @@
  *      of the service URL), says 404 for noop@internal, and names the
  *      overlay file for an overlay's router; a path a rule leaves out
  *      (` && !(…)`) has a row that says 404, names the overlay file and
- *      not the router's backend (SMD-5497)
+ *      not the router's backend (SMD-5497); a router whose rule names no
+ *      `Path` or `PathPrefix` fails (SMD-5671), as does one with a way to
+ *      match that names neither, or leaving out by any other matcher, by
+ *      the part it cannot read (SMD-5743)
  *  28c. in check 28's tables, every router that may reach the REST core is
  *      one of two held shapes, each deleting X-Brain-Forwarder and a run's id
  *      (the REST core's RUN_HEADER) and never reaching the fetch of a run's
@@ -432,7 +435,7 @@
  *      migrations/*.sql, workflows/*.json, a README and metadata.json alone;
  *      each workflow keeps the eleven rules of docs/brain-coordinator.md's
  *      "What n8n runs with" (deploy/orchestration/workflow-rules.ts, which
- *      provisioning is to read too: SMD-5502), and no two take one trigger
+ *      provisioning reads too: SMD-5502), and no two take one trigger
  *      path or one name;
  *      plugins/registry.ts imports and lists exactly the plugin directories,
  *      a manifest's name is its directory's, and its migration files are
@@ -491,7 +494,12 @@
  *      (SMD-3169); every typecheck step is a `typecheck` line; a line no
  *      step runs as written is stale; and PARITY_NOT_RUN excuses what it
  *      cannot run, by job or script, with why — an excuse for what CI no
- *      longer has is reported too
+ *      longer has is reported too. A sharded suite's SHARDS (SHARDED_SUITES:
+ *      db/test-live.ts, server-portable/test-preflight.ts), its keys and the
+ *      rest, is the shards the workflow's runs of it name and ci-parity.sh's
+ *      rows name, both ways, so a shard neither runs fails the checker,
+ *      though the two agree (SMD-4439); a suite CI runs that declares SHARDS
+ *      is one SHARDED_SUITES names
  *  36. the edge proxy (SMD-2876): deploy/edge/compose.yaml is EDGE_COMPOSE,
  *      value for value — compose.yaml's proxy's Traefik and access log, no
  *      trusted PROXY line, read-only and confined, the bridge shape on a
@@ -875,6 +883,19 @@
  *      a line a statement starts; an `export` in a form this check does not
  *      read fails, on either side, and so does a `.d.mts` with no module
  *      beside it. A declared type is not compared with the code
+ *  69. a db/grants.mjs ROLE_GRANTS row's `since` names a migration that can
+ *      hold its object (SMD-2378): `db/migrations/<since>_*.sql` is there, the
+ *      first migration creating the object (CREATE TABLE, VIEW or SEQUENCE, a
+ *      serial or identity column's sequence, CREATE FUNCTION by its argument
+ *      types; comments cut, a bracket or comma in a string literal none, and
+ *      a literal read as SQL of its own, SMD-5690) is not later, and a later
+ *      `since` names the object
+ *      outside its comments. A table db/migrate.ts creates before any
+ *      migration is held to "001"; a `recipes/…` or `schemas/…` since is a
+ *      directory one of whose .sql files (tracked, or untracked and not
+ *      ignored, as check 21 lists them) creates the object. Read as text, no
+ *      database, each file once, and no row excepted by name. Its probes pin
+ *      the reader
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -890,7 +911,7 @@ import { join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LOCAL_PROVIDER_SERVICES } from "../db/config.mjs";
 import { coreColumnCommentStatement, coreFunctionStatement, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked } from "../db/plan-config.mjs";
-import { DESTRUCTIVE_SQL_RULES, destructiveSqlIn, stripSqlComments, supabaseIsmsIn } from "../db/sql-rules.mjs";
+import { DESTRUCTIVE_SQL_RULES, IDENT_FILL, blankSqlLiterals, destructiveSqlIn, stripSqlComments, supabaseIsmsIn } from "../db/sql-rules.mjs";
 import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
@@ -905,8 +926,10 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
-import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, keepsEveryRule, plantedFailures, pluginFileProblems, problemText, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, WORKFLOW_NAME, declaredWorkflows, NOT_A_FILE, unmatchedWorkflows } from "../server-portable/plugin-workflows.ts";
 import type { ContribDir } from "./contributions.ts";
+import type { GrantObject as GrantedObject } from "../db/grants.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -914,6 +937,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 type Violation = { where: string; msg: string };
 const violations: Violation[] = [];
 const fail: (where: string, msg: string) => void = (where, msg) => violations.push({ where, msg });
+/** Prints every violation and ends the run failed: at the end, or before the first check when the tree holds an entry no check may open (SMD-5674). */
+function endFailed(): never {
+  console.error(`\nFAIL — ${violations.length} violation(s):\n`);
+  for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
+  console.error("");
+  process.exit(1);
+}
 /** This script, as the `where` of a violation in its own probes and inventories. */
 const SELF = "scripts/check-consistency.ts";
 
@@ -1059,17 +1089,128 @@ const relOf = (file: string) => relative(ROOT, file).split(sep).join("/");
  * false FAIL on a contributor's tree, SMD-1801's first review pass).
  */
 const UNREAD_DIRS = new Set([".git", "node_modules", ".claude", ".vercel", ".svelte-kit", ".next", ".output", ".netlify"]);
-function walk(dir: string, out: string[] = [], match = /\.(sql|md)$/) {
+
+/** What lstat says of an entry: the kinds walkClass reads. */
+type EntryStat = Pick<import("node:fs").Stats, "isFile" | "isDirectory" | "isSymbolicLink" | "isFIFO" | "isSocket" | "isBlockDevice" | "isCharacterDevice">;
+/**
+ * What a walk does with one entry, by lstat and never by a read (SMD-5674): a regular file is listed and a directory
+ * entered; a link git tracks is followed, as every link was before (`recipes/node_modules` is one, passed over by
+ * name before this is asked), and so is any link under a node_modules directory, which is no part of the tree's own
+ * files; a pipe, a socket, a device, or a link git does not track is never opened and is failed by its path. A read
+ * of a named pipe waits for a writer and never ends: check 6's read of every file it walked hung on one, silent and
+ * idle. `trackedLinks` null (git unavailable) follows every link, as before.
+ */
+function walkClass(st: EntryStat, rel: string, trackedLinks: ReadonlySet<string> | null): "file" | "dir" | "follow" | { odd: string } {
+  if (st.isFile()) return "file";
+  if (st.isDirectory()) return "dir";
+  const never = "the checker opens no such file, as a read of one can wait for ever; move it out of the tree (SMD-5674)";
+  if (st.isFIFO()) return { odd: `is a named pipe: ${never}` };
+  if (st.isSocket()) return { odd: `is a socket: ${never}` };
+  if (st.isBlockDevice() || st.isCharacterDevice()) return { odd: `is a device: ${never}` };
+  if (!st.isSymbolicLink()) return { odd: `is neither a regular file, a directory nor a link: ${never}` };
+  if (trackedLinks === null || trackedLinks.has(rel) || rel.split("/").includes("node_modules")) return "follow";
+  return { odd: "is a link git does not track: the checker follows only the links git tracks, so a link a working tree holds cannot send a check outside the tree, into a loop or to a missing file; remove it, or commit it (SMD-5674)" };
+}
+
+let trackedLinkSet: ReadonlySet<string> | null | undefined;
+/** The links git tracks (mode 120000), as repo-relative `/` paths, read once; null, with a warning, when git is unavailable. */
+function trackedLinks(): ReadonlySet<string> | null {
+  if (trackedLinkSet !== undefined) return trackedLinkSet;
+  try {
+    const out = execFileSync("git", ["ls-files", "-z", "--stage"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity });
+    trackedLinkSet = new Set(out.split("\0").filter((e) => e.startsWith("120000 ")).map((e) => e.slice(e.indexOf("\t") + 1)));
+  } catch (e) {
+    console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — following every link a walk meets)`);
+    trackedLinkSet = null;
+  }
+  return trackedLinkSet;
+}
+
+const oddReported = new Set<string>();
+/** Fails an entry a walk will not open, once however many walks meet it. */
+function oddEntry(rel: string, what: string) {
+  if (oddReported.has(rel)) return;
+  oddReported.add(rel);
+  fail(rel, what);
+}
+
+function walk(dir: string, out: string[] = [], match = /\.(sql|md)$/, odd: (rel: string, what: string) => void = oddEntry, tracked: ReadonlySet<string> | null = trackedLinks()) {
   for (const name of readdirSync(dir)) {
     // .claude holds this repo's agent worktrees — whole copies of the tree.
     if (UNREAD_DIRS.has(name)) continue;
     const p = join(dir, name);
-    const s = statSync(p);
-    if (s.isDirectory()) walk(p, out, match);
-    else if (match.test(name)) out.push(p);
+    const rel = relOf(p);
+    let c = walkClass(lstatSync(p), rel, tracked);
+    if (c === "follow") {
+      let target: import("node:fs").Stats | undefined;
+      try { target = statSync(p, { throwIfNoEntry: false }); } catch { target = undefined; } // a loop of links throws ELOOP
+      c = !target ? { odd: "is a link whose target is missing or loops: the checker cannot read what it names; mend or remove the link (SMD-5674)" }
+        : target.isFile() || target.isDirectory() ? (target.isDirectory() ? "dir" : "file")
+        : { odd: `is a link to ${walkClass(target, rel, tracked) === "follow" ? "a link" : "a file that is not regular"}: the checker opens no such file, as a read of one can wait for ever (SMD-5674)` };
+    }
+    if (c === "dir") walk(p, out, match, odd, tracked);
+    else if (c === "file") { if (match.test(name)) out.push(p); }
+    else odd(rel, c.odd); // "follow" became "dir", "file" or a failure above
   }
   return out;
 }
+
+/**
+ * Whether a listing's entry is a regular file, through a link as before: false for a pipe, a socket or a device, and
+ * for a link to nothing or a loop of links, which statSync would throw out of the checker. The listings of one
+ * directory that ask this before a read pass the odd entry over; the shared walk names it (SMD-5674).
+ */
+function statFile(p: string): boolean {
+  try { return statSync(p).isFile(); } catch { return false; }
+}
+
+/** The walk's rule holds: the classes by kind, and a walk of a real directory past a link to nothing and a link git does not track (SMD-5674). */
+function probeWalkRule() {
+  const kind = (k: keyof EntryStat): EntryStat => {
+    const no = () => false;
+    const st: EntryStat = { isFile: no, isDirectory: no, isSymbolicLink: no, isFIFO: no, isSocket: no, isBlockDevice: no, isCharacterDevice: no };
+    st[k] = () => true;
+    return st;
+  };
+  const tracked = new Set(["recipes/node_modules", "docs/linked.md"]);
+  const cases: [string, EntryStat, string, string][] = [
+    ["a regular file", kind("isFile"), "docs/a.md", "file"],
+    ["a directory", kind("isDirectory"), "docs", "dir"],
+    ["a named pipe", kind("isFIFO"), "plugins/example/workflows/a.json", "is a named pipe"],
+    ["a socket", kind("isSocket"), "docs/a.sock", "is a socket"],
+    ["a device", kind("isCharacterDevice"), "docs/tty", "is a device"],
+    ["a link git tracks", kind("isSymbolicLink"), "docs/linked.md", "follow"],
+    ["a link git does not track", kind("isSymbolicLink"), "docs/other.md", "is a link git does not track"],
+    ["a link under node_modules", kind("isSymbolicLink"), "integrations/node_modules/.bin/tsc", "follow"],
+  ];
+  // A class is "file", "dir" or "follow", or the failure's words, which must name the kind.
+  for (const [what, st, rel, want] of cases) {
+    const got = walkClass(st, rel, tracked);
+    if (typeof got === "string" ? got !== want : !got.odd.startsWith(`${want}:`)) fail(SELF, `the walk's rule no longer classes ${what} as ${JSON.stringify(want)} (got ${JSON.stringify(got)}) — a walk would open, follow or skip it, or fail it in words that miss its kind (its own probe, SMD-5674)`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "walk-rule-"));
+  try {
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", "a.md"), "a\n");
+    symlinkSync(join(dir, "no-such-target.md"), join(dir, "dead.md"));
+    symlinkSync(join(dir, "sub"), join(dir, "linked"));
+    symlinkSync(join(dir, "sub", "a.md"), join(dir, "kept.md"));
+    symlinkSync(join(dir, "no-such-target.md"), join(dir, "gone.md"));
+    const odd: string[] = [];
+    let listed: string[] = [];
+    const tracked = new Set(["kept.md", "gone.md"].map((n) => relOf(join(dir, n))));
+    try { listed = walk(dir, [], /\.md$/, (rel) => odd.push(rel.split("/").pop()!), tracked).map((f) => relative(dir, f).split(sep).join("/")).sort(); }
+    catch (e) { fail(SELF, `the walk threw on a link to nothing (${(e as Error).message.split("\n")[0]}) where it should name it (its own probe, SMD-5674)`); }
+    if (JSON.stringify(listed) !== JSON.stringify(["kept.md", "sub/a.md"])) fail(SELF, `the walk listed ${JSON.stringify(listed)} where its rule lists ["kept.md","sub/a.md"]: a regular file and a link git tracks, not a link it does not (its own probe, SMD-5674)`);
+    if (JSON.stringify(odd.sort()) !== JSON.stringify(["dead.md", "gone.md", "linked"])) fail(SELF, `the walk named ${JSON.stringify(odd)} where its rule names ["dead.md","gone.md","linked"]: a link git does not track, to nothing or to a directory, and one it tracks to nothing (its own probe, SMD-5674)`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+probeWalkRule();
+// The whole tree once, before the checks: some of them list one directory and open what it holds without asking, so an
+// entry the rule refuses ends the run here, named, rather than hanging it or throwing out of the first check that meets
+// it (SMD-5674).
+walk(ROOT, [], /(?!)/);
+if (oddReported.size) endFailed();
 
 /** One rule scanLines applies: `re` per line or `fileRe` whole-text (one of the two is set), `only` a path filter, `suppress` the counted-exception hook — see the docblock below. */
 type ScanRule = { name?: string; msg: string; re?: RegExp; fileRe?: RegExp; only?: RegExp; suppress?: (rel: string) => boolean };
@@ -3345,7 +3486,7 @@ function checkPublishedPorts() {
   }
 
   const dir = join(ROOT, "deploy");
-  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort();
+  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort();
   for (const name of Object.keys(PUBLISHES)) {
     if (!files.includes(name)) fail(`deploy/${name}`, `missing — PUBLISHES in ${SELF} says ${PUBLISHES[name].map((s) => `\`${s}\``).join(" and ")} publish from it (SMD-1844)`);
   }
@@ -3873,6 +4014,8 @@ const NOT_FORWARDED: Record<string, string> = {
  */
 const FILE_ONLY: Record<string, string> = {
   OB1_AUTH_OPERATOR_PASSWORD: "the operator's sign-in password, which deploy/auth/provision.ts --init hashes into OB1_AUTH_OPERATOR_PASSWORD_HASH; the auth container is given the hash alone (SMD-2285)",
+  OB1_RUN_KEYS: "the plugins' run keys, which deploy/orchestration/provision.ts puts into n8n's credentials (SMD-5502); the REST core is given their hashes alone, in MCP_ACCESS_KEYS, and no container the keys",
+  OB1_TRIGGER_KEY: "the run path's trigger key, which deploy/orchestration/provision.ts puts into n8n's credential for it (SMD-5502); nothing in the stack sends it until the coordinator's dispatch does (SMD-5504), which then takes it out of this list",
 };
 
 /** The names `type Env = { … }` declares in a server source, in order; null when the block is not there. */
@@ -4263,15 +4406,8 @@ function checkServerEnvForwarded() {
   // which the server imports and which reads eight knobs through its ENV
   // proxy — that reads a knob straight from the environment declares it, or
   // the universe is short of what runs. The migrator's own knob is excused.
-  const sources: string[] = [];
-  const walk = (dir: string) => {
-    for (const f of readdirSync(join(ROOT, dir)).sort()) {
-      const srcRel = `${dir}/${f}`;
-      if (statSync(join(ROOT, srcRel)).isDirectory()) { if (f !== "node_modules") walk(srcRel); }
-      else if (/\.ts$/.test(f) && !/^test-/.test(f)) sources.push(srcRel);
-    }
-  };
-  walk("server-portable"); // subdirectories too (core/, rest/) — the fifth pass found the walk flat
+  // The shared walk, so a pipe or a link git does not track is named, not read (SMD-5674).
+  const sources: string[] = walk(join(ROOT, "server-portable"), [], /^(?!test-).*\.ts$/).map(relOf).sort(); // subdirectories too (core/, rest/) — the fifth pass found the walk flat
   if (!sources.includes("server-portable/core/context.ts")) fail(SELF, `check 14's read scan no longer reaches server-portable/core/ (context.ts is not in its list) — a knob read in a subdirectory would go undeclared unseen (SMD-1843)`);
   sources.push("db/config.mjs");
   const readSomewhere = new Set();
@@ -4290,7 +4426,7 @@ function checkServerEnvForwarded() {
 
   const dir = join(ROOT, "deploy");
   const files: ComposeFile[] = [], texts = new Map<string, string>();
-  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort()) {
+  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort()) {
     const text = readFileSync(join(dir, name), "utf8");
     let doc: YamlValue;
     try { doc = Bun.YAML.parse(text) as YamlValue; } catch { if (name === "compose.yaml") return; continue; } // check 13 reports the parse failure; nothing to hold without the base
@@ -7763,6 +7899,10 @@ const API_ROLE: TransportRole = {
     ["./auth.ts", new Set(["listenHostFrom", "routable"])],
     // This host's addresses, so an OB1_LISTEN_HOST it does not have stops the server in words (SMD-3323): no store.
     ["node:os", new Set(["networkInterfaces"])],
+    // The run listener's address on the `runs` network, read as OB1_LISTEN_HOST's is (SMD-5670): a name resolved and
+    // held to this host's addresses, no store.
+    ["node:dns/promises", new Set(["lookup"])],
+    ["./run-listener.ts", new Set(["runListenFrom"])],
     ["./core/index.ts", "*"], ["./shutdown.ts", "*"], ["./jobs.ts", "*"], ["./rest/app.ts", "*"],
     // The authorization server's token check, built from the environment (SMD-2286): authorization, as auth.ts is, no store.
     ["./oauth-token.ts", new Set(["remoteChecker", "tokenSettings", "TokenCheck"])],
@@ -8535,7 +8675,7 @@ function starReadFiles(): string[] | null {
 function checkStarReads() {
   const pluginMigrations = existsSync(join(ROOT, "plugins")) ? readdirSync(join(ROOT, "plugins")).flatMap((p) => {
     const dir = join(ROOT, "plugins", p, "migrations");
-    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
+    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql") && statFile(join(dir, f))).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
   }) : [];
   const names = schemaNamesIn([...MIGRATION_TEXTS, ...pluginMigrations]);
   const q = (s: string) => "sql`" + s + "`";
@@ -8613,7 +8753,8 @@ checkStarReads();
 // ── 42: a suite's servers listen on 127.0.0.1, where they are reached (SMD-3323) ──
 /**
  * 42: in every suite and smoke script (each `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would
- * track — a developer's untracked one too, as checks 15 and 41 read them — the suites' support modules among them),
+ * track — a developer's untracked one too, as checks 15 and 41 read them — the suites' support modules among them)
+ * and every eval child (`evals/_*`, SMD-3405),
  * every server and child is held to 127.0.0.1, and none is dialled at `localhost` (listenSites says how each is
  * read: a Bun.serve or Bun.listen call's own `hostname`, a node-style `.listen(`'s host, an object giving a child
  * `PORT` 0 or naming `OB1_LISTEN_HOST`, each that literal, set last and with no spread after it; a `localhost:` with a
@@ -8635,14 +8776,24 @@ checkStarReads();
  * address, by its file and a fragment that names it and no other, with why; a fragment that names none, several, or
  * one already held is reported, as is an entry whose file the walk no longer reads (walkProblems, with the walk's
  * own floor). Its probe pins each of these. PR 1 held test-rest.ts, test-server.ts and db/test-support.ts; PR 2a
- * every suite and smoke script; PR 2b the vendored servers integrations/test-auth.ts starts, so its exception went.
- * Without git the walk cannot list them, and the check is skipped with a word, as check 41 is.
+ * every suite and smoke script; PR 2b the vendored servers integrations/test-auth.ts starts, so its exception went;
+ * SMD-3405 the eval children (`evals/_*`), which serve the server under test on a port-0 bind and dial it as a suite
+ * does, though no suite name reaches them. Without git the walk cannot list them, and the check is skipped with a
+ * word, as check 41 is.
  */
 /**
- * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track, and
- * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
- * declaration files and node_modules aside; null when git cannot list them.
+ * Whether check 42 reads the file at `name` (a path from the repository's root): a `test-*` or `smoke*` JavaScript or
+ * TypeScript file, any JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
+ * or an eval's child, an `evals/_*` file at the top of evals/ (`_write-path-arm.ts`, `_chunk-e2e-child.ts`: each
+ * serves the server under test on a port-0 bind and dials it, as a suite does; SMD-3405), declaration files and
+ * node_modules aside. evals/auth/ and evals/orchestration/ are not read: they bind 0.0.0.0 inside their containers.
  */
+function listenWalkReads(name: string): boolean {
+  const script = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+  if (!script.test(name) || name.endsWith(".d.ts") || name.includes("/node_modules/")) return false;
+  return /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) || /^evals\/_[^/]+$/.test(name);
+}
+/** The files check 42 reads (listenWalkReads), each one git tracks or would track; null when git cannot list them. */
 function listenLoopbackFiles(): string[] | null {
   let names: string[];
   try {
@@ -8651,8 +8802,7 @@ function listenLoopbackFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 42 is skipped)`);
     return null;
   }
-  return names.filter((n) => /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
-    .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
+  return names.filter(listenWalkReads).filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
   ["db/test-coordinator.ts", 'Bun.serve({ port: 0, fetch: () => new Response("") })', "the port-taken row: it holds a port on every address, as the coordinator's relay listener binds in its container, so that listener finds it taken (SMD-3379 PR 3b-2)"],
@@ -8928,8 +9078,8 @@ function listenProblems(text: string, allowed: string[] = []): ListenProblem[] {
 }
 
 // PR 1's three, a suite of another directory, two smoke scripts (`smoke.ts`, `smoke-oauth.ts`) and an .mjs suite: a narrowed
-// pattern drops one (PR 2a review passes 3–4).
-const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-server.ts", "db/test-support.ts", "mcp-server/test-mcp.ts", "dashboard/smoke.ts", "dashboard/smoke-oauth.ts", "recipes/session-capture-hook/test-session-capture.mjs"];
+// pattern drops one (PR 2a review passes 3–4). And the two eval children, which a walk of suite names alone drops (SMD-3405).
+const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-server.ts", "db/test-support.ts", "mcp-server/test-mcp.ts", "dashboard/smoke.ts", "dashboard/smoke-oauth.ts", "recipes/session-capture-hook/test-session-capture.mjs", "evals/_write-path-arm.ts", "evals/_chunk-e2e-child.ts"];
 /**
  * What is wrong with check 42's walk itself: it must reach the suites PR 1 held and dozens beside them (51 today), or a
  * narrowed walk passes silently; and each LISTEN_EVERY_ADDRESS entry must name a file it reads (PR 2a review pass 2).
@@ -8937,7 +9087,7 @@ const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-
 function walkProblems(files: string[], exceptions: readonly (readonly [string, string, string])[] = LISTEN_EVERY_ADDRESS): string[] {
   const out: string[] = [];
   const missing = LISTEN_WALK_HELD.filter((f) => !files.includes(f));
-  if (files.length < 30 || missing.length) out.push(`check 42's walk read ${files.length} suite files${files.length < 30 ? ", under 30" : ""}${missing.length ? `, missing ${JSON.stringify(missing)}` : ""}: it lists every test-* and smoke* file`);
+  if (files.length < 30 || missing.length) out.push(`check 42's walk read ${files.length} suite files${files.length < 30 ? ", under 30" : ""}${missing.length ? `, missing ${JSON.stringify(missing)}` : ""}: it lists every test-* and smoke* file and each evals/_* child`);
   for (const [file, fragment] of exceptions) if (!files.includes(file)) out.push(`LISTEN_EVERY_ADDRESS names \`${fragment}\` in ${file}, which check 42's walk does not read — drop the entry`);
   return out;
 }
@@ -9085,6 +9235,9 @@ function checkLoopbackListeners() {
     ['const s = Bun.serve({ port: 0, fetch: () => new Response(token) });\nconst t = Bun.serve({ port: 0, fetch: () => new Response(token) });', 3, ["new Response(token)"]],
     ['const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(token) });', 1, ["new Response(token)"]],
     ['const s = Bun.serve({ port: 0 });', 2, ["new Response(token)"]],
+    // The eval children's own shape (SMD-3405): the server under test on a port-0 bind, dialled by a base built on its port.
+    ["const server = Bun.serve({ port: 0, fetch: worker.fetch });\nconst BASE = `http://localhost:${server.port ?? 0}`;", ["site@1", "dial@2"]],
+    ['const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });\nconst BASE = `http://127.0.0.1:${server.port ?? 0}`;', 0],
   ];
   const wrong = cases.map(([t, want, allowed]) => {
     const problems = listenProblems(t, allowed ?? []);
@@ -9101,6 +9254,17 @@ function checkLoopbackListeners() {
     /x\/gone\.ts, which check 42's walk does not read/.test(walkProblems(many, [["x/gone.ts", "f", "why"]]).join()),
   ].map((ok, i) => (ok ? -1 : i)).filter((i) => i >= 0);
   if (walkWrong.length) fail(SELF, `check 42's walk guard no longer reads its probe as written (cases ${walkWrong.join(", ")}): a full walk passes, so does one of 30, one of 29 or missing a held suite fails, an exception naming a file outside it fails (SMD-3323)`);
+  // The walk's names (SMD-3405): the suites and smoke scripts, a test-* directory's parts, and the eval children at the
+  // top of evals/; not an eval's parent or library, evals/auth/ or evals/orchestration/ (0.0.0.0 in their containers
+  // on purpose), an `_` file under another evals/, a declaration file, node_modules or a file that is no script.
+  const reads: [string, boolean][] = [
+    ["evals/_write-path-arm.ts", true], ["evals/_chunk-e2e-child.ts", true], ["evals/_child.mjs", true],
+    ["server-portable/test-rest.ts", true], ["dashboard/smoke-oauth.ts", true], ["db/test-x/part.ts", true],
+    ["evals/eval-write-path.ts", false], ["evals/write-path.ts", false], ["evals/auth/_x.ts", false], ["evals/orchestration/front.ts", false],
+    ["x/evals/_y.ts", false], ["evals/_types.d.ts", false], ["evals/_notes.md", false], ["db/node_modules/x/test-a.ts", false], ["db/run.ts", false],
+  ];
+  const readsWrong = reads.filter(([n, want]) => listenWalkReads(n) !== want).map(([n]) => n);
+  if (readsWrong.length) fail(SELF, `check 42's walk no longer reads its names as written (${JSON.stringify(readsWrong)}): it reads every test-* and smoke* script, each script in a test-* directory and each evals/_* script at the top of evals/, and leaves an eval's parent, evals/auth/, evals/orchestration/, declaration files, node_modules and what is no script (SMD-3405)`);
   if (wrong.length) fail(SELF, `check 42 no longer reads its probe as written (${JSON.stringify(wrong)}): code alone is read and an unreadable file reported, a call's own top-level hostname with no spread after it, a node listen's host, a child's OB1_LISTEN_HOST, and each exception naming one site still on every address (SMD-3323)`);
   const files = listenLoopbackFiles();
   if (files === null) return;
@@ -9464,7 +9628,7 @@ const PROXY_SERVICE = {
 const FORWARDER_SCRIPT = readFileSync(join(ROOT, "deploy", "forwarder.ts"), "utf8");
 /** compose.yaml's forwarder (SMD-2583), whole but for its label (the script's, held below) and its logging (check 29's): the stack's published port, on `edge` and `front` alone, in front of the proxy, under an init so a stop ends it at once (SMD-3193). */
 const FORWARDER_SERVICE = {
-  image: "docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373",
+  image: "docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645",
   user: "65534:65534",
   cap_drop: ["ALL"],
   security_opt: ["no-new-privileges:true"],
@@ -9751,7 +9915,7 @@ const SERVICE_BUILDS: Record<string, unknown> = {
 };
 /** The networks each file defines, exactly; a file not named here defines none. */
 const FILE_NETWORKS: Record<string, Mapping> = {
-  "compose.yaml": { mesh: { internal: true }, data: { internal: true }, egress: {}, "auth-egress": {}, edge: {}, front: { internal: true }, telemetry: { internal: true } },
+  "compose.yaml": { mesh: { internal: true }, data: { internal: true }, egress: {}, "auth-egress": {}, edge: {}, front: { internal: true }, runs: { internal: true }, telemetry: { internal: true } },
   "compose.host-ports.yaml": { "postgres-port": {} },
   "compose.grafana-port.yaml": { "grafana-port": {} },
 };
@@ -9761,7 +9925,8 @@ const SERVICE_NETWORKS: Record<string, Record<string, Mapping | string[]>> = {
   "compose.yaml": {
     postgres: ["data"],
     migrate: ["data"],
-    api: { data: {}, egress: {}, mesh: { aliases: [meshName("api")] } },
+    // On `runs` too, with n8n alone, where its run listener answers as run.ob1.internal (SMD-5670).
+    api: { data: {}, egress: {}, mesh: { aliases: [meshName("api")] }, runs: { aliases: ["run.ob1.internal"] } },
     mcp: { mesh: { aliases: [meshName("mcp")] } },
     // The operator GUI (SMD-2280): a client of the REST core, reached by the proxy alone.
     app: { mesh: { aliases: ["app.ob1.internal"] } },
@@ -9769,7 +9934,7 @@ const SERVICE_NETWORKS: Record<string, Record<string, Mapping | string[]>> = {
     ollama: ["egress"],
     "ollama-pull": ["egress"],
     jev: ["egress"],
-    n8n: ["egress"],
+    n8n: ["egress", "runs"],
     "orchestration-runner-role": ["data"],
     "orchestration-runner": ["data", "egress"],
     auth: { mesh: { aliases: ["auth.ob1.internal"] }, "auth-egress": {} },
@@ -9978,22 +10143,22 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
   // Another service taking the proxy's traffic (SMD-2685; SMD-2658's review pass 3 ran each live).
   ["Ollama answering as the MCP server on the mesh from compose.host-ports.yaml (measured: the one registered first took 30 of 30 requests)", "compose.host-ports.yaml", "  ollama:\n    ports:\n", "  ollama:\n    networks:\n      mesh:\n        aliases: [mcp.ob1.internal]\n    ports:\n"],
   ["compose.yaml's REST core answering as the authorization server too, which takes /auth sign-in POSTs while the auth profile is off", "compose.yaml", "        aliases: [api.ob1.internal]\n", "        aliases: [api.ob1.internal, auth.ob1.internal]\n"],
-  ["compose.grafana-port.yaml joining the stack's mesh by a second key, external by its name, with a shadow on it answering as the MCP server (SMD-2685, measured on the canary's overlay before SMD-2874)", "compose.grafana-port.yaml", "\nnetworks:\n  grafana-port: {}\n", "  shadow:\n    image: oven/bun:1.4.3-alpine\n    networks:\n      mesh-2:\n        aliases: [mcp.ob1.internal]\n\nnetworks:\n  mesh-2:\n    name: open-brain_mesh\n    external: true\n  grafana-port: {}\n"],
+  ["compose.grafana-port.yaml joining the stack's mesh by a second key, external by its name, with a shadow on it answering as the MCP server (SMD-2685, measured on the canary's overlay before SMD-2874)", "compose.grafana-port.yaml", "\nnetworks:\n  grafana-port: {}\n", "  shadow:\n    image: oven/bun:1.5.0-alpine\n    networks:\n      mesh-2:\n        aliases: [mcp.ob1.internal]\n\nnetworks:\n  mesh-2:\n    name: open-brain_mesh\n    external: true\n  grafana-port: {}\n"],
   ["compose.grafana-port.yaml defining a second key for the stack's mesh", "compose.grafana-port.yaml", "\nnetworks:\n  grafana-port: {}\n", "\nnetworks:\n  mesh-2:\n    name: open-brain_mesh\n    external: true\n  grafana-port: {}\n"],
   ["compose.yaml's mesh no longer internal", "compose.yaml", "  mesh:\n    internal: true\n  data:\n", "  mesh:\n    internal: false\n  data:\n"],
   // The network move (SMD-2583): Postgres where only what connects to it is, and no service back on compose's default network.
   ["compose.yaml's data network given a route out", "compose.yaml", "  data:\n    internal: true\n  egress: {}\n", "  data: {}\n  egress: {}\n"],
   ["compose.yaml's Postgres on the mesh too, beside every backend the proxy reaches", "compose.yaml", "    networks: [data]\n    # As the servers': with none, a reboot", "    networks: [data, mesh]\n    # As the servers': with none, a reboot"],
   ["the authorization server on the stack's shared egress, beside Ollama, Jev, n8n and the runner", "compose.yaml", "        aliases: [auth.ob1.internal]\n      auth-egress: {}\n", "        aliases: [auth.ob1.internal]\n      egress: {}\n"],
-  ["a new compose.yaml service that names no network, under a profile of its own, which lands on compose's default network (review pass 1)", "compose.yaml", "\nnetworks:\n  # The ADR's networks", "  debug:\n    image: oven/bun:1.4.3-alpine\n    profiles: [\"debug\"]\n    logging: *logging\n\nnetworks:\n  # The ADR's networks"],
-  ["n8n on compose's default network again", "compose.yaml", "    networks: [egress]\n    volumes:\n      # The store", "    networks: [egress, default]\n    volumes:\n      # The store"],
+  ["a new compose.yaml service that names no network, under a profile of its own, which lands on compose's default network (review pass 1)", "compose.yaml", "\nnetworks:\n  # The ADR's networks", "  debug:\n    image: oven/bun:1.5.0-alpine\n    profiles: [\"debug\"]\n    logging: *logging\n\nnetworks:\n  # The ADR's networks"],
+  ["n8n on compose's default network again", "compose.yaml", "    networks: [egress, runs]\n    volumes:\n      # The store", "    networks: [egress, runs, default]\n    volumes:\n      # The store"],
   ["compose.host-ports.yaml putting Postgres on the stack's egress", "compose.host-ports.yaml", "    networks: [postgres-port]\n", "    networks: [postgres-port, egress]\n"],
   ["compose.host-ports.yaml's Postgres network named as another project's", "compose.host-ports.yaml", "\nnetworks:\n  postgres-port: {}\n", "\nnetworks:\n  postgres-port:\n    name: open-brain-canary_data\n    external: true\n"],
   ["a !override on lgtm's networks in compose.grafana-port.yaml, which compose honours and Bun.YAML reads past", "compose.grafana-port.yaml", "  lgtm:\n    networks: [grafana-port]\n", "  lgtm:\n    networks: !override [grafana-port]\n"],
-  ["a sidecar in compose.yaml in the proxy's PID namespace with SYS_PTRACE, which wrote a route file Traefik loaded live (measured)", "compose.yaml", "\nnetworks:\n  # The ADR's networks", "  sidecar:\n    image: oven/bun:1.4.3-alpine\n    pid: \"service:proxy\"\n    cap_add: [SYS_PTRACE]\n\nnetworks:\n  # The ADR's networks"],
+  ["a sidecar in compose.yaml in the proxy's PID namespace with SYS_PTRACE, which wrote a route file Traefik loaded live (measured)", "compose.yaml", "\nnetworks:\n  # The ADR's networks", "  sidecar:\n    image: oven/bun:1.5.0-alpine\n    pid: \"service:proxy\"\n    cap_add: [SYS_PTRACE]\n\nnetworks:\n  # The ADR's networks"],
   ["compose.yaml's Postgres privileged in the host's PID namespace", "compose.yaml", "    shm_size:", "    privileged: true\n    pid: host\n    shm_size:"],
   ["compose.host-ports.yaml putting a sidecar in the proxy's PID namespace", "compose.host-ports.yaml", "  jev:\n    ports:\n", "  jev:\n    pid: \"service:proxy\"\n    cap_add: [SYS_PTRACE]\n    ports:\n"],
-  ["a compose.yaml service named as the MCP server's mesh name", "compose.yaml", "\nnetworks:\n  # The ADR's networks", "  mcp.ob1.internal:\n    image: oven/bun:1.4.3-alpine\n\nnetworks:\n  # The ADR's networks"],
+  ["a compose.yaml service named as the MCP server's mesh name", "compose.yaml", "\nnetworks:\n  # The ADR's networks", "  mcp.ob1.internal:\n    image: oven/bun:1.5.0-alpine\n\nnetworks:\n  # The ADR's networks"],
   ["the import runner given SYS_PTRACE too", "compose.yaml", "    cap_add: [SETUID, SETGID, KILL, NET_ADMIN, SETPCAP]\n", "    cap_add: [SETUID, SETGID, KILL, NET_ADMIN, SETPCAP, SYS_PTRACE]\n"],
   ["the authorization server unconfined by seccomp", "compose.yaml", "    security_opt: [\"no-new-privileges:true\"]\n    # The server stops on SIGTERM", "    security_opt: [\"no-new-privileges:true\", \"seccomp=unconfined\"]\n    # The server stops on SIGTERM"],
   ["the import runner mounting the engine's socket", "compose.yaml", "      - ./orchestration/pipelines.json:/app/deploy/orchestration/pipelines.json:ro,z\n", "      - ./orchestration/pipelines.json:/app/deploy/orchestration/pipelines.json:ro,z\n      - /var/run/docker.sock:/var/run/docker.sock\n"],
@@ -10023,16 +10188,16 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
   ["compose.yaml's proxy publishing a port again, back on an outward network", "compose.yaml", "    networks:\n      front:\n        aliases: [proxy.ob1.internal]\n      mesh: {}\n", "    ports:\n      - \"127.0.0.1:8001:8000\"\n    networks:\n      edge: {}\n      front:\n        aliases: [proxy.ob1.internal]\n      mesh: {}\n"],
   ["compose.yaml's forwarder on the mesh too, beside every backend", "compose.yaml", "      - \"${SERVER_BIND:-127.0.0.1}:${SERVER_PORT:-8000}:8000\"\n    networks: [edge, front]\n", "      - \"${SERVER_BIND:-127.0.0.1}:${SERVER_PORT:-8000}:8000\"\n    networks: [edge, front, mesh]\n"],
   ["compose.yaml's breakglass on the mesh too, beside every backend", "compose.yaml", "      - \"127.0.0.1:${BREAKGLASS_PORT:-8001}:8001\"\n    networks: [edge, front]\n", "      - \"127.0.0.1:${BREAKGLASS_PORT:-8001}:8001\"\n    networks: [edge, front, mesh]\n"],
-  ["compose.yaml's forwarder given a capability back", "compose.yaml", "  forwarder:\n    image: docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373\n    # Nothing it needs is root's, as the proxy's: it listens on 8000 and\n    # writes only to stderr. Not read_only, for the proxy's reason: compose\n    # writes the inline script into the container's own filesystem.\n    user: \"65534:65534\"\n    cap_drop: [ALL]\n", "  forwarder:\n    image: docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373\n    # Nothing it needs is root's, as the proxy's: it listens on 8000 and\n    # writes only to stderr. Not read_only, for the proxy's reason: compose\n    # writes the inline script into the container's own filesystem.\n    user: \"65534:65534\"\n    cap_drop: [ALL]\n    cap_add: [NET_RAW]\n"],
+  ["compose.yaml's forwarder given a capability back", "compose.yaml", "  forwarder:\n    image: docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645\n    # Nothing it needs is root's, as the proxy's: it listens on 8000 and\n    # writes only to stderr. Not read_only, for the proxy's reason: compose\n    # writes the inline script into the container's own filesystem.\n    user: \"65534:65534\"\n    cap_drop: [ALL]\n", "  forwarder:\n    image: docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645\n    # Nothing it needs is root's, as the proxy's: it listens on 8000 and\n    # writes only to stderr. Not read_only, for the proxy's reason: compose\n    # writes the inline script into the container's own filesystem.\n    user: \"65534:65534\"\n    cap_drop: [ALL]\n    cap_add: [NET_RAW]\n"],
   ["the forwarder's inline script dialling whatever its lookup answers", "compose.yaml", "return addresses.find((a) => own.has(a.toLowerCase()) === false", "return addresses[0] ?? addresses.find((a) => own.has(a.toLowerCase()) === false"],
   ["the forwarder's label a script other than its config's", "compose.yaml", "    # recreates the container, as the proxy's route table does.\n    labels:\n      ob1.forwarder: *forwarder\n", "    # recreates the container, as the proxy's route table does.\n    labels:\n      ob1.forwarder: \"an older script\"\n"],
   ["breakglass's label a script other than the forwarder's", "compose.yaml", "        target: /forwarder.ts\n    labels:\n      ob1.forwarder: *forwarder\n    ports:\n      - \"127.0.0.1", "        target: /forwarder.ts\n    labels:\n      ob1.forwarder: \"an older script\"\n    ports:\n      - \"127.0.0.1"],
   ["compose.yaml's front given a route out", "compose.yaml", "  front:\n    internal: true\n", "  front: {}\n"],
-  ["a compose.debug.yaml no OVERLAYS entry declares", "compose.debug.yaml", "", "services:\n  shadow:\n    image: oven/bun:1.4.3-alpine\n"],
+  ["a compose.debug.yaml no OVERLAYS entry declares", "compose.debug.yaml", "", "services:\n  shadow:\n    image: oven/bun:1.5.0-alpine\n"],
 ];
 function checkRouteTables() {
   // Every compose file under deploy/, an overlay added later included.
-  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statSync(join(ROOT, "deploy", f)).isFile()).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
+  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statFile(join(ROOT, "deploy", f))).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
   for (const [file] of ROUTE_FILES) if (!texts.has(file)) { fail(`deploy/${file}`, "missing — check 28 holds the route table it carries (SMD-2658)"); return; }
   let clean = true;
   for (const [file, text] of texts) {
@@ -10088,7 +10253,17 @@ checkRouteTables();
 //       the backend the router sends the rest to; a rule that negates any
 //       other way, or whose part before the negation is not one group and
 //       holds `||` (Traefik's `&&` binds tighter), is one this cannot read,
-//       and fails.
+//       and fails;
+//   no path  a rule naming no `Path` or `PathPrefix` (a `PathRegexp`, or a
+//       `Host` or `Method` alone) is one this cannot read either, and fails
+//       (SMD-5671): it would need no row and have no backend checked;
+//   a part unread  so does a rule with a way to match, its `&&` and `||`
+//       worked out, that names neither (`Path(…) || PathRegexp(…)`: the
+//       regexp's paths would need no row), and one leaving out by any other
+//       matcher (`A && !(PathRegexp(…))`: no row would say 404), each named
+//       in the failure (SMD-5743). A matcher beside a path in one way to
+//       match (`PathPrefix(…) && PathRegexp(…)`) only narrows a path with a
+//       row, and passes.
 // What each row says beyond that — a path kept or stripped, a 502 — is prose
 // this check does not read.
 type PathRow = { paths: string[]; answer: string };
@@ -10119,17 +10294,76 @@ const oneGroup = (s: string) => {
   }
   return depth === 0;
 };
+/** What 28b says of a rule `rulePaths` reads no path from (SMD-5671), or of one way a rule can match that names none (SMD-5743); it learns no other matcher. */
+const PATHLESS = "names no path 28b can read: 28b reads only `Path` and `PathPrefix`";
+/** A matcher 28b reads a path from: `Path` or `PathPrefix` of one backtick literal, as `rulePaths` reads it. */
+const PATH_MATCHER = /^Path(?:Prefix)?\(`[^`]+`\)$/;
+/**
+ * The ways a rule's text can match (SMD-5743), each the matchers that must all hold, as Traefik reads `&&`, `||` (`&&`
+ * binding tighter) and groups: `(A || B) && C` matches as `A && C` or as `B && C`. A string saying where when the text is
+ * not matchers, `&&`, `||` and groups alone: a `!`, or a matcher whose arguments are not quoted strings.
+ */
+function ruleWays(text: string): string[][] | string {
+  const lex = /\s*(\(|\)|&&|\|\||[A-Za-z]\w*\(\s*(?:`[^`]*`|"[^"]*")(?:\s*,\s*(?:`[^`]*`|"[^"]*"))*\s*\))/y;
+  const tokens: string[] = [];
+  for (let at = 0; text.slice(at).trim() !== "";) {
+    lex.lastIndex = at;
+    const m = lex.exec(text);
+    if (!m) return `has no matcher, \`&&\`, \`||\` or group at ${JSON.stringify(text.slice(at).trim())}`;
+    tokens.push(m[1]);
+    at = lex.lastIndex;
+  }
+  let i = 0;
+  const no = (what: string): never => { throw new Error(what); };
+  const either = (): string[][] => { const ways = both(); while (tokens[i] === "||") { i++; ways.push(...both()); } return ways; };
+  const both = (): string[][] => {
+    let ways = one();
+    while (tokens[i] === "&&") { i++; const next = one(); ways = ways.flatMap((a) => next.map((b) => [...a, ...b])); }
+    return ways;
+  };
+  const one = (): string[][] => {
+    const t = tokens[i++];
+    if (t === "(") { const ways = either(); if (tokens[i++] !== ")") no("opens a group it does not close"); return ways; }
+    return t === undefined || t === ")" || t === "&&" || t === "||" ? no(`has ${t === undefined ? "nothing" : JSON.stringify(t)} where a matcher or group goes`) : [[t]];
+  };
+  try {
+    const ways = either();
+    return i < tokens.length ? `has ${JSON.stringify(tokens[i])} after its last matcher or group` : ways;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
 /**
  * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
  * a group closing the rule with no `!` in A or B, and A one group or holding no `||`, leaves out B's. Any other use of `!`
  * is a rule this cannot read (`unread`): `(A && !(B)) || C` is never filed as leaving C out (review pass 1), nor
- * `X || Y && !(B)`, which Traefik reads as `X || (Y && !(B))`, as leaving B out of X (review pass 2).
+ * `X || Y && !(B)`, which Traefik reads as `X || (Y && !(B))`, as leaving B out of X (review pass 2). Nor is a rule naming
+ * no `Path` or `PathPrefix` before its negation (SMD-5671), one with a way to match that names neither, as the
+ * `PathRegexp` of `Path(…) || PathRegexp(…)` (a way naming one beside another matcher only narrows a path with a row), or
+ * one leaving out with a matcher other than those two, as `A && !(PathRegexp(…))` (SMD-5743).
  */
-const ruleParts = (rule: string): { paths: string[]; out: string[]; unread?: string } => {
-  if (!rule.includes("!")) return { paths: rulePaths(rule), out: [] };
-  const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
-  if (!m || m[1].includes("!") || (m[1].includes("||") && !oneGroup(m[1]))) return { paths: [], out: [], unread: `its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\` after one group` };
-  return { paths: rulePaths(m[1]), out: rulePaths(m[2]) };
+const ruleParts = (rule: string): { paths: string[]; out: string[]; unread: string[] } => {
+  let [routes, leftOut] = [rule, ""];
+  if (rule.includes("!")) {
+    const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
+    if (!m || m[1].includes("!") || (m[1].includes("||") && !oneGroup(m[1]))) return { paths: [], out: [], unread: [`its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\` after one group`] };
+    [routes, leftOut] = [m[1], m[2]];
+  }
+  const paths = rulePaths(routes);
+  const unread: string[] = [];
+  const said = `its rule ${JSON.stringify(rule)}`;
+  if (paths.length === 0) unread.push(`${said} ${PATHLESS}`);
+  else {
+    const ways = ruleWays(routes);
+    if (typeof ways === "string") unread.push(`${said} ${ways}, so 28b cannot read the ways it can match`);
+    else for (const way of ways) if (!way.some((t) => PATH_MATCHER.test(t))) unread.push(`${said} can match as ${JSON.stringify(way.join(" && "))}, which ${PATHLESS}`);
+  }
+  if (leftOut) {
+    const ways = ruleWays(leftOut);
+    if (typeof ways === "string") unread.push(`${said} leaves out a part that ${ways}, so 28b cannot read what it leaves out`);
+    else for (const t of new Set(ways.flat())) if (!PATH_MATCHER.test(t)) unread.push(`${said} leaves out by ${JSON.stringify(t)}, which 28b cannot read: it reads what a rule leaves out only from \`Path\` and \`PathPrefix\``);
+  }
+  return { paths, out: rulePaths(leftOut), unread };
 };
 /** Where deploy/README.md's path table and the route tables disagree, one line each (empty when they agree). */
 function pathTableProblems(readme: string, tables: readonly (readonly [file: string, table: string])[]): string[] {
@@ -10141,7 +10375,10 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
     const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string }>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
     for (const [name, router] of Object.entries(http.routers)) {
       const { paths, out: leftOut, unread } = ruleParts(router.rule);
-      if (unread) out.push(`cannot read ${file}'s router ${name}: ${unread}`);
+      // A rule naming no path literal (a `PathRegexp`, or a `Host` or `Method` alone) would need no row and have no backend
+      // checked (SMD-5671); one with a way to match naming none serves that way's paths with no row, and one leaving out by
+      // another matcher leaves paths out with no row saying 404 (SMD-5743): each fails rather than pass unread, by its part.
+      for (const u of unread) out.push(`cannot read ${file}'s router ${name}: ${u}`);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
@@ -10191,10 +10428,35 @@ function checkPathTable() {
   // tighter than `||` (review pass 2).
   const ungrouped = ruleParts("Path(`/a`) || PathPrefix(`/a/`) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
   const grouped = ruleParts("(Path(`/a`) || PathPrefix(`/a/`)) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
-  if (!ungrouped.unread || grouped.unread || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
+  if (ungrouped.unread.length === 0 || grouped.unread.length > 0 || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
   // A router the README has never heard of, added to compose.yaml's table.
   const added = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", `  routers:\n${routeRouter("probe", "PathPrefix(\`/probe/\`)", 30, "", "mcp")}`) : table] as const);
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
+  // A router whose rule names no `Path` or `PathPrefix`, added to compose.yaml's table: each fails by name (SMD-5671).
+  // A function, not a string, so a regexp's `$` is no replacement pattern.
+  const plant = (name: string, rule: string) => pathTableProblems(readme, tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", () => `  routers:\n${routeRouter(name, rule, 30, "", "mcp")}`) : table] as const));
+  const PATHLESS_RULES: [string, string][] = [["probe-regexp", "PathRegexp(`^/probe/[a-z]+$`)"], ["probe-host", "Host(`probe.example`)"], ["probe-method", "Method(`GET`)"]];
+  for (const [name, rule] of PATHLESS_RULES) {
+    if (!plant(name, rule).some((p) => p.includes(`compose.yaml's router ${name}:`) && p.includes(PATHLESS))) fail(SELF, `check 28b no longer fails a router whose rule is ${rule}, which names no \`Path\` or \`PathPrefix\` (its own probe, SMD-5671)`);
+  }
+  // A router whose rule names a path beside a part 28b cannot read, added the same way: each fails by that part (SMD-5743).
+  const PART_RULES: [name: string, rule: string, want: string][] = [
+    ["probe-or-regexp", "Path(`/mcp`) || PathRegexp(`^/secret`)", `can match as "PathRegexp(\`^/secret\`)", which ${PATHLESS}`],
+    ["probe-or-host", "Path(`/mcp`) || Host(`p.example`)", `can match as "Host(\`p.example\`)", which ${PATHLESS}`],
+    ["probe-out-regexp", "(Path(`/mcp`)) && !(PathRegexp(`^/mcp/x`))", `leaves out by "PathRegexp(\`^/mcp/x\`)", which 28b cannot read`],
+    ["probe-unquoted", "Path(`/mcp`) || Method(GET)", `has no matcher, \`&&\`, \`||\` or group at "Method(GET)", so 28b cannot read the ways it can match`],
+    ["probe-out-unquoted", "(Path(`/mcp`)) && !(Method(GET))", `leaves out a part that has no matcher, \`&&\`, \`||\` or group at "Method(GET)", so 28b cannot read what it leaves out`],
+  ];
+  for (const [name, rule, want] of PART_RULES) {
+    if (!plant(name, rule).some((p) => p.startsWith(`cannot read compose.yaml's router ${name}: `) && p.includes(want))) fail(SELF, `check 28b no longer fails a router whose rule is ${rule} by the part it cannot read (its own probe, which expects "${want}", SMD-5743)`);
+  }
+  // …while a matcher beside a path in one way to match only narrows a path with a row, and the health router's rule matches
+  // only in ways that each name a path: neither fails (SMD-5743).
+  const READ_RULES: [name: string, rule: string][] = [["probe-narrowed", "PathPrefix(`/mcp/`) && PathRegexp(`x$`)"], ["probe-health", "(Path(`/health`) || Path(`/health/`)) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`))"]];
+  for (const [name, rule] of READ_RULES) {
+    const said = plant(name, rule).filter((p) => p.includes(`router ${name}`));
+    if (said.length > 0) fail(SELF, `check 28b fails a router whose rule is ${rule}, which it reads: ${said.join("; ")} (its own probe, SMD-5743)`);
+  }
 }
 checkPathTable();
 
@@ -10513,14 +10775,13 @@ checkHostIpTemplates();
 //    the coordinator: each is read against the eleven rules of
 //    docs/brain-coordinator.md's "What n8n runs with". The rules are
 //    deploy/orchestration/workflow-rules.ts's, one module that provisioning
-//    is to read too (the ticket's second PR), so the two read one text; its
+//    reads too (provision.ts, planPluginWorkflows), so the two read one text; its
 //    planted cases run here. A rule that needs the manifest's word reads the
-//    declaration that says least (the module's leastFacts) until a manifest
-//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent,
-//    so no node retries; no outside credential declared, so none but the
-//    trigger key's and the plugin's own run key's; and no deadline, so the
-//    execution timeout is held to be set and each HTTP Request
-//    node's to be within it, not yet to a deadline. No two workflows of the
+//    file's declaration (SMD-5503) in the plugin's workflows.json, which the
+//    manifest imports, so no plugin code runs here (plugin-workflows.ts).
+//    Each file is declared and each declaration has its file. No outside
+//    credential can be declared yet, so a workflow holds none but the
+//    trigger key's and the plugin's own run key's. No two workflows of the
 //    tree take one trigger path or one name. A workflow is a regular file: a
 //    link under that name is refused unread, and so would a pipe be by this
 //    check's own read, though the checker hangs on a pipe at another of its
@@ -10681,8 +10942,8 @@ function pluginTsProblems(text: string, core: ReadonlySet<string>, opts: { regis
     const spec = m[1];
     const allowed = opts.registry
       ? spec === "../server-portable/plugin-sdk.ts" || /^\.\/[a-z0-9-]+\/index\.ts$/.test(spec)
-      : spec === PLUGIN_SDK || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
-    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK} and its own directory's .ts files alone` });
+      : spec === PLUGIN_SDK || spec === `./${DECLARATIONS_FILE}` || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
+    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK}, its own directory's .ts files and its ${DECLARATIONS_FILE} alone` });
     else if (!opts.testFile && PLUGIN_TEST_FILE.test(spec)) hits.push({ line: lineAt(m.index!), what: `imports the test file ${spec} from code that runs in the server` });
   }
   for (const m of code.matchAll(PLUGIN_GLOBALS)) {
@@ -10721,6 +10982,10 @@ const PLUGIN_PROBES: [string, "sql" | "ts", boolean][] = [
   ["export * from \"../../server-portable/root.ts\";", "ts", true],
   ["import { definePlugin, z } from \"../../server-portable/plugin-sdk.ts\";\nimport { helper } from \"./helper.ts\";", "ts", false],
   ["import { helper } from \"./helper.js\";", "ts", true],
+  // The declarations of its workflows (SMD-5503), and no other JSON: a name of its own directory's file alone.
+  ["import workflows from \"./workflows.json\";", "ts", false],
+  ["import workflows from \"../other/workflows.json\";", "ts", true],
+  ["import flow from \"./workflows/one.json\";", "ts", true],
   ["import { reset } from \"./test-backdoor.ts\";", "ts", true],
   ["import x from \"../other/index.ts\";", "ts", true],
   ["const r = await fetch(\"https://example.com\");", "ts", true],
@@ -10813,6 +11078,56 @@ function pluginPageProblems(declared: Record<string, string[]>, files: Record<st
   return problems;
 }
 
+/** What a file of a plugin's directory is, by its path there; null for one a plugin may not hold. */
+function pluginFileKind(rel: string): "migration" | "workflow" | "declarations" | "text" | "ts" | null {
+  if (/^migrations\/[^/]+\.sql$/.test(rel)) return "migration";
+  if (rel === DECLARATIONS_FILE) return "declarations";
+  if (rel === "README.md" || rel === "metadata.json") return "text";
+  if (rel.startsWith("workflows/") && WORKFLOW_FILE.test(rel.slice("workflows/".length))) return "workflow";
+  return rel.endsWith(".ts") && !rel.endsWith(".d.ts") ? "ts" : null;
+}
+const PLUGIN_FILE_PROBES: [string, ReturnType<typeof pluginFileKind>][] = [
+  ["index.ts", "ts"], ["lib/x.ts", "ts"], [".helper.ts", "ts"], ["types.d.ts", null], ["x.js", null], ["README.md", "text"], ["metadata.json", "text"], ["lib/README.md", null],
+  ["migrations/001_a.sql", "migration"], ["migrations/old/001_a.sql", null], ["workflows.json", "declarations"], ["lib/workflows.json", null], ["workflows/workflows.json", "workflow"],
+  ["workflows/one-thought.json", "workflow"], ["workflows/One.json", null], ["workflows/a/b.json", null], ["workflow/a.json", null],
+];
+
+/**
+ * What is wrong with a plugin's workflows and their declarations (SMD-5503):
+ * `declarations` is workflows.json's text, `files` each workflow file's by
+ * its name; null for either where it is no regular file, and `declarations`
+ * undefined for a plugin that has none. Pure.
+ */
+function pluginWorkflowProblems(plugin: string, declarations: string | null | undefined, files: Record<string, string | null>): { file: string; what: string }[] {
+  const declared = declarations === null ? NOT_A_FILE : declaredWorkflows(declarations ?? null);
+  const hits = declared.problems.map((what) => ({ file: DECLARATIONS_FILE, what }));
+  for (const [file, text] of Object.entries(files)) {
+    const at = `workflows/${file}`;
+    if (text === null) { hits.push({ file: at, what: "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\")" }); continue; }
+    const flow = file.slice(0, -".json".length);
+    const declaration = Object.hasOwn(declared.workflows, flow) ? declared.workflows[flow] : undefined;
+    for (const h of pluginFileProblems(text, plugin, flow, declaration, DEFAULT_DEADLINE_S)) hits.push({ file: at, what: problemText(h) });
+  }
+  for (const u of unmatchedWorkflows(plugin, declared, Object.keys(files))) hits.push({ file: u.file === null ? DECLARATIONS_FILE : `workflows/${u.file}`, what: u.what });
+  return hits;
+}
+/** The rules' own passing workflow, for the example plugin, its execution timeout `s` seconds and its brain call retrying or not. */
+const flowOf = (s = 20, retries = false) => { const w = keepsEveryRule("example", null); w.settings.executionTimeout = s; if (retries) w.nodes[2].retryOnFail = true; return JSON.stringify(w); };
+const PLUGIN_WORKFLOW_PROBES: [string, string | null | undefined, Record<string, string | null>, [string, RegExp][]][] = [
+  ["a plugin with neither", undefined, {}, []],
+  ["a declared workflow at the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S) }, []],
+  ["one past the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S + 1) }, [["workflows/one-thought.json", /past the declaration's deadline of 30 s/]]],
+  ["one within a longer deadline", '{ "one-thought": { "deadlineSeconds": 60 } }', { "one-thought.json": flowOf(60) }, []],
+  ["one that retries, not declared idempotent", '{ "one-thought": {} }', { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /its declaration is not idempotent/]]],
+  ["one that retries, declared idempotent", '{ "one-thought": { "idempotent": true } }', { "one-thought.json": flowOf(20, true) }, []],
+  ["a workflow and no declarations", undefined, { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /is not declared/]]],
+  ["a declaration with no file", '{ "one-thought": {} }', {}, [["workflows.json", /"one-thought", which has no file/]]],
+  ["a file under another's name", '{ "other": {} }', { "other.json": flowOf() }, [["workflows/other.json", /its path is "example\/one-thought"/]]],
+  ["an unsound declaration", '{ "one-thought": { "deadlineSeconds": 0 } }', { "one-thought.json": flowOf(20, true) }, [["workflows.json", /its deadlineSeconds/]]],
+  ["declarations that are a link", null, { "one-thought.json": flowOf() }, [["workflows.json", /is not a regular file/]]],
+  ["a workflow that is a link", '{ "one-thought": {} }', { "one-thought.json": null }, [["workflows/one-thought.json", /is not a regular file/]]],
+];
+
 /** pluginPageProblems' probes: each declared, files and how many problems. */
 const GATED = "import { fail } from '@sveltejs/kit';\nimport { base } from '$app/paths';\nimport type { PageServerLoad } from './$types';\nimport { oneLine } from '$lib/format';\nimport { pluginAccess } from '$lib/server/plugins';\nexport const load = async (event) => { const ex = await pluginAccess(event); return {}; };";
 const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, number][] = [
@@ -10891,6 +11206,11 @@ async function checkPlugins() {
     const found = pluginPageProblems(declared, files);
     if (found.length !== n) fail(SELF, `check 31's page rule finds ${found.length} problem(s), not ${n}, in its probe ${JSON.stringify(files)}: ${found.map((h) => h.what).join("; ")}`);
   }
+  for (const [rel, want] of PLUGIN_FILE_PROBES) if (pluginFileKind(rel) !== want) fail(SELF, `check 31 takes plugins/<name>/${rel} for ${pluginFileKind(rel)}, not ${want} (its own probe)`);
+  for (const [name, declarations, files, want] of PLUGIN_WORKFLOW_PROBES) {
+    const found = pluginWorkflowProblems("example", declarations, files);
+    if (found.length !== want.length || want.some(([file, re], i) => found[i].file !== file || !re.test(found[i].what))) fail(SELF, `check 31's read of a plugin's workflows, for ${name}, finds [${found.map((h) => `${h.file}: ${h.what}`).join("; ")}] (its own probe, SMD-5503)`);
+  }
   // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
   for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
   // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to the one the REST core declares. The read is
@@ -10926,10 +11246,13 @@ async function checkPlugins() {
       if (found.length !== want) fail(SELF, `check 31's reading of the README's table of lists: ${what} draws ${found.length} problem(s), not ${want} — ${found.join("; ")}`);
     }
   }
+  if (WORKFLOW_FILE.source !== WORKFLOW_NAME.source.replace(/\$$/, "\\.json$")) fail(SELF, `a workflow file's name (workflow-rules.ts, WORKFLOW_FILE) is not a declared name (plugin-workflows.ts, WORKFLOW_NAME) and .json: a file could be one no manifest can declare (check 31, SMD-5503)`);
   for (const problem of workflowListProblems(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"), WORKFLOW_LISTS)) fail("plugins/README.md", `"A plugin's workflows" ${problem} (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
-  const dirs = readdirSync(base).filter((d) => statSync(join(base, d)).isDirectory() && !d.startsWith(".") && d !== "node_modules");
+  // A link to nothing or a loop of links has no stat: passed over here, named by the shared walk (SMD-5674).
+  const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+  const dirs = readdirSync(base).filter((d) => isDir(join(base, d)) && !d.startsWith(".") && d !== "node_modules");
   /** Each plugin's GUI page paths, read from its manifest (`gui: { pages: [{ path: "…", … }] }`). */
   const declared: Record<string, string[]> = {};
   // The registry: exactly the directories, each by its index.ts, each in PLUGINS; held to the plugin rules itself.
@@ -10961,22 +11284,22 @@ async function checkPlugins() {
     // Finder's .DS_Store alone is passed over: no runtime imports it as code (review pass 5).
     const files = walk(join(base, d), [], /^(?!\.DS_Store$)/).filter((f) => !f.includes(`${sep}node_modules${sep}`));
     const migrationFiles: string[] = [];
+    // Its workflows and their declarations (SMD-5503), read together below.
+    let declarations: string | null | undefined;
+    const flowFiles: Record<string, string | null> = {};
     for (const f of files) {
       const rel = relative(join(base, d), f).split(sep).join("/");
-      if (/^migrations\/[^/]+\.sql$/.test(rel)) { migrationFiles.push(rel.slice("migrations/".length)); continue; }
-      if (rel === "README.md" || rel === "metadata.json") continue;
-      // A workflow (SMD-5502), read under the declaration that says least until a manifest names its own (above).
-      if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
-        // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
-        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\"; check 31, SMD-5502)"); continue; }
-        const text = readFileSync(f, "utf8");
-        for (const h of workflowFileProblems(text, leastFacts(d))) fail(`${where}/${rel}`, `${problemText(h)} (check 31, SMD-5502)`);
-        try { workflows.push({ file: `${where}/${rel}`, workflow: JSON.parse(text) }); } catch { /* not JSON: said above */ }
-        continue;
-      }
-      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
-      for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      const kind = pluginFileKind(rel);
+      // A workflow or the declarations is read where it is a regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
+      const text = () => (lstatSync(f).isFile() ? readFileSync(f, "utf8") : null);
+      if (kind === "migration") migrationFiles.push(rel.slice("migrations/".length));
+      else if (kind === "declarations") declarations = text();
+      else if (kind === "workflow") flowFiles[rel.slice("workflows/".length)] = text();
+      else if (kind === "ts") for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      else if (kind === null) fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens) and the workflows.json that declares them, a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)");
     }
+    for (const h of pluginWorkflowProblems(d, declarations, flowFiles)) fail(`${where}/${h.file}`, `${h.what} (check 31, SMD-5502)`);
+    for (const [f, text] of Object.entries(flowFiles)) try { workflows.push({ file: `${where}/workflows/${f}`, workflow: JSON.parse(text ?? "") }); } catch { /* not JSON, or no file: said above */ }
     const problem = migrationNameProblem(migrationFiles);
     if (problem) fail(`${where}/migrations`, problem);
     for (const f of migrationFiles) {
@@ -12014,9 +12337,9 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
-  "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
+  "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/round-push-check.ts", "scripts/agent-runner/round-run-check.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle, run, round and round's push harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
   "SETUP.md": { by: ["deploy/operator-key.ts", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/approve.ts", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages, by the hook's test (repo-consistency), and in the operator-key command's and approve.ts's words, which point the operator to its \"Configure\" (SMD-5658)" },
-  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight/data-layer.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
+  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight/data-layer.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/runs.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
@@ -12029,7 +12352,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight/provider.ts", "server-portable/preflight/tier.ts"], why: "named in preflight's and decide mode's messages" },
   "recipes/gmail-smart-pull/README.md": { by: ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs"], why: "named by the recipe's own script, which no job runs" },
   "recipes/session-capture-hook/README.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs"], why: "named by the hook's test, which repo-consistency runs" },
-  "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle and run harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
+  "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/round-push-check.ts", "scripts/agent-runner/round-run-check.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle, run, round and round's push harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
 };
 /** The tracked files a token in a code file can name: the token from the root, its leading ./, ../ and / taken off, and the token from the file's own directory. */
 function docsNamed(text: string, file: string, docs: ReadonlySet<string>): Set<string> {
@@ -13020,6 +13343,8 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/agent-runner/brief.ts": names("the worker's, the review's and the resume's briefs name the ticket's change record by its path (SMD-5295); it opens no file"),
     "scripts/agent-runner/gate-check.ts": names("its fixture branches add a change record, and its rows name record paths for the gate's record check (SMD-5295); it opens no file under the checkout's changes/"),
     "scripts/agent-runner/gate.ts": names("the record check's name and its test of a path git's diff of the branch gives (SMD-5295); it opens no file"),
+    "scripts/agent-runner/round-push-check.ts": names("its fixture PR's first run writes a change record into GitHub's stand-in repository (SMD-5327 PR 2c-3a); it opens no file of the checkout's"),
+    "scripts/agent-runner/round-run-check.ts": names("its fixture PR's first run writes a change record into GitHub's stand-in repository, and a stand-in worker deletes it (SMD-5327 PR 2c-1); it opens no file of the checkout's"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record, and its stand-in worker writes one into its fixture clone (SMD-5295); it opens no file of the checkout's"),
     "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
@@ -14669,6 +14994,86 @@ const PARITY_PROBES: [string, (t: string) => string, (c: ScriptRun[]) => ScriptR
   ["lines check 35 cannot read, which bash runs all the same (review pass 1)", (t) => `${t}\n  run server-portable test-pre.ts  # a trailing comment is read\n  run db test-a.ts --role reader\n  OB1_X="a b" run db test-a.ts\n  nodb db some-binary\n  typecheck`, (c) => c, ["db", "jev"], [`${PARITY_SCRIPT}:10`, `${PARITY_SCRIPT}:11`, `${PARITY_SCRIPT}:12`, `${PARITY_SCRIPT}:13`]],
   ["an excuse for a job and a script CI no longer has", (t) => `${t}\n  run server-portable test-pre.ts`, (c) => c.filter((r) => r.job !== "stack" && r.script !== "scripts/check-landing.ts"), ["db", "jev"], [SELF, SELF]],
 ];
+/**
+ * The suites whose sections run in shards (SMD-4439): each names its shards in SHARDS, a run takes one by the
+ * variable, and the rest is every section SHARDS does not list. Check 35 holds the workflow's runs of each and
+ * ci-parity.sh's rows to each other, both ways, and this holds both to SHARDS, both ways: a shard SHARDS lists that
+ * neither runs would run nowhere, its sections the rest's neither, while the two still agreed; and a run naming a
+ * shard SHARDS lacks exits 2 at the suite's first lines, so a shard renamed in SHARDS alone is caught here, not on CI.
+ */
+const SHARDED_SUITES: { file: string; variable: string }[] = [
+  { file: "db/test-live.ts", variable: "OB1_LIVE_SHARD" },
+  { file: "server-portable/test-preflight.ts", variable: "OB1_PREFLIGHT_SHARD" },
+];
+/** The rest's shard, in each sharded suite: every section its SHARDS does not list. */
+const REST_SHARD = "rest";
+/** A line that declares SHARDS, in whatever shape; and its opening line as the suites write it. */
+const SHARDS_DECL = /^\s*(?:export\s+)?(?:const|let|var)\s+SHARDS\b/;
+const SHARDS_OPEN = /^const SHARDS\b[^=]*= \{\s*$/;
+/** A shard of SHARDS, one a line: its name, bare or double-quoted, and its sections' ids, double-quoted, on the line. */
+const SHARDS_ROW = /^\s+(?:"([^"\\]+)"|([A-Za-z_$][\w$]*)): \[((?:\s*"[^"\\]*",?)*)\s*\],?\s*$/;
+/** A suite's SHARDS as written, each shard's section ids by its name, or why check 35 cannot read it. */
+function shardsIn(text: string): Map<string, string[]> | string {
+  const lines = text.split("\n");
+  const opens = lines.flatMap((l, i) => (SHARDS_DECL.test(l) ? [i] : []));
+  if (opens.length !== 1) return `declares SHARDS ${opens.length} times, not once`;
+  if (!SHARDS_OPEN.test(lines[opens[0]])) return `opens SHARDS at line ${opens[0] + 1} in a shape check 35 does not read`;
+  const shards = new Map<string, string[]>();
+  for (let i = opens[0] + 1; i < lines.length; i++) {
+    if (/^\};\s*$/.test(lines[i])) return shards.size ? shards : "lists no shard in SHARDS";
+    if (/^\s*(?:\/\/.*)?$/.test(lines[i])) continue;
+    const m = SHARDS_ROW.exec(lines[i]);
+    if (!m) return `holds a line of SHARDS, line ${i + 1}, that check 35 does not read`;
+    const name = m[1] ?? m[2];
+    if (name === REST_SHARD) return `names a shard ${REST_SHARD} in SHARDS, line ${i + 1}, whose sections would run nowhere: the ${REST_SHARD} shard runs what SHARDS does not list`;
+    if (shards.has(name)) return `names shard ${name} twice in SHARDS, the second at line ${i + 1}`;
+    shards.set(name, [...m[3].matchAll(/"([^"]*)"/g)].map((s) => s[1]));
+  }
+  return "never closes SHARDS with a line `};`";
+}
+/** What check 35 reports, both ways, for a sharded suite's SHARDS against the workflow's runs of it and ci-parity.sh's rows (SMD-4439). */
+function shardProblems(file: string, variable: string, shards: Map<string, string[]>, ci: ScriptRun[], parity: ParityRun[]): [where: string, detail: string][] {
+  const problems: [string, string][] = [];
+  const names = [...shards.keys(), REST_SHARD];
+  const isFile = (dir: string, script: string) => posix.join(dir, script) === file;
+  const ciRuns = ci.filter((r) => r.dirs.some((d) => isFile(d, r.script)));
+  const rows = parity.filter((p) => isFile(p.dir, p.script));
+  const sections = (s: string) => (s === REST_SHARD ? "every section SHARDS does not list" : `its sections ${shards.get(s)!.map((id) => `[${id}]`).join(", ")}`);
+  const named = (v: string | undefined) => (v === undefined ? `no ${variable}, which runs every section rather than one shard` : `${variable}=${v}, which names no shard its SHARDS has (${names.join(", ")}), so the suite exits 2 at its first lines`);
+  for (const s of names) {
+    const whose = `the ${s} shard ${file}'s SHARDS ${s === REST_SHARD ? "leaves" : "lists"}`;
+    if (!ciRuns.some((r) => r.env[variable] === s)) problems.push([SUITE_WORKFLOW, `runs ${file} in no step or matrix cell with ${variable}=${s}, ${whose}, so ${sections(s)} run nowhere on CI — add ${s} to the cells that run it, or take it out of SHARDS`]);
+    if (!rows.some((p) => p.env[variable] === s)) problems.push([PARITY_SCRIPT, `runs ${file} in no row with ${variable}=${s}, ${whose}, so ${sections(s)} run in no lane — add \`${variable}=${s} run ${posix.dirname(file)} ${posix.basename(file)}\` beside its other shards, or take it out of SHARDS`]);
+  }
+  for (const r of ciRuns) if (!names.includes(r.env[variable])) problems.push([r.where, `runs ${file} with ${named(r.env[variable])} — name one of its shards, or add it to SHARDS`]);
+  for (const p of rows) if (!names.includes(p.env[variable])) problems.push([`${PARITY_SCRIPT}:${p.line}`, `runs ${file} with ${named(p.env[variable])} — name one of its shards, or add it to SHARDS`]);
+  return problems;
+}
+/** [what, a probe suite's text, the reading expected: its shards, or the start of why it is refused]. */
+const SHARDS_READ_PROBES: [string, string, Record<string, string[]> | string][] = [
+  ["as the suites write it, a comment line and a quoted name read", 'x\nconst SHARDS: Readonly<Record<string, readonly string[]>> = {\n  a: ["1", "2b"],\n  // b is next\n  "b-c": ["3"]\n};\nSHARDS.a;\n', { a: ["1", "2b"], "b-c": ["3"] }],
+  ["declared twice", "const SHARDS = {\n  a: [\"1\"],\n};\nlet SHARDS = {};\n", "declares SHARDS 2 times"],
+  ["declared nowhere", "const SHARD_NAMES = [];\n", "declares SHARDS 0 times"],
+  ["opened on one line with its shards", 'const SHARDS = { a: ["1"] };\n', "opens SHARDS at line 1"],
+  ["a shard spread in, which the reading cannot see", 'const SHARDS = {\n  a: ["1"],\n  ...MORE,\n};\n', "holds a line of SHARDS, line 3"],
+  ["a shard's sections over several lines", 'const SHARDS = {\n  a: [\n    "1",\n  ],\n};\n', "holds a line of SHARDS, line 2"],
+  ["a shard named rest", 'const SHARDS = {\n  rest: ["1"],\n};\n', "names a shard rest"],
+  ["a shard named twice", 'const SHARDS = {\n  a: ["1"],\n  a: ["2"],\n};\n', "names shard a twice"],
+  ["never closed", 'const SHARDS = {\n  a: ["1"],\n', "never closes SHARDS"],
+  ["no shard", "const SHARDS = {\n};\n", "lists no shard"],
+];
+const SHARD_PROBE_SHARDS = (): Map<string, string[]> => new Map([["sleep", ["5d"]], ["claims", ["10", "38b"]]]);
+const SHARD_PROBE_CI = (): ScriptRun[] => ["rest", "sleep", "claims"].map((s) => ({ dirs: ["db"], script: "test-live.ts", args: "", env: { DATABASE_URL: "x", OB1_LIVE_SHARD: s }, job: "db-live", where: `w:${s}` }));
+const SHARD_PROBE_PARITY = (): ParityRun[] => ["rest", "sleep", "claims"].map((s, i) => ({ verb: "run", dir: "db", script: "test-live.ts", args: "", env: { OB1_LIVE_SHARD: s }, line: i + 1 }));
+/** [what, the probe's shards, CI's runs and ci-parity.sh's rows changed, the wheres reported]. */
+const SHARD_PROBES: [string, (s: Map<string, string[]>) => Map<string, string[]>, (c: ScriptRun[]) => ScriptRun[], (p: ParityRun[]) => ParityRun[], string[]][] = [
+  ["the probe as written, and another suite's runs not read", (s) => s, (c) => [...c, { ...c[0], dirs: ["server-portable"], env: {}, where: "w:other" }], (p) => [...p, { ...p[0], script: "test-other.ts", env: {}, line: 9 }], []],
+  ["a shard SHARDS lists that no cell and no row runs (SMD-4366's measure)", (s) => s, (c) => c.filter((r) => r.env.OB1_LIVE_SHARD !== "claims"), (p) => p.filter((r) => r.env.OB1_LIVE_SHARD !== "claims"), [SUITE_WORKFLOW, PARITY_SCRIPT]],
+  ["the rest run by no cell", (s) => s, (c) => c.filter((r) => r.env.OB1_LIVE_SHARD !== "rest"), (p) => p, [SUITE_WORKFLOW]],
+  ["a shard renamed in SHARDS alone", (s) => new Map([...s].map(([k, v]) => [k === "claims" ? "claimz" : k, v])), (c) => c, (p) => p, [SUITE_WORKFLOW, PARITY_SCRIPT, "w:claims", `${PARITY_SCRIPT}:3`]],
+  ["a cell and a row naming no shard, one empty and one unset", (s) => s, (c) => [...c, { ...c[0], env: { DATABASE_URL: "x", OB1_LIVE_SHARD: "" }, where: "w:empty" }], (p) => [...p, { ...p[0], env: {}, line: 7 }], ["w:empty", `${PARITY_SCRIPT}:7`]],
+  ["a cell of a cd's directory read", (s) => s, (c) => c.map((r) => (r.env.OB1_LIVE_SHARD === "claims" ? { ...r, dirs: ["server-portable", "db"] } : r)), (p) => p, []],
+];
 function checkCiParity() {
   if (typeof Bun === "undefined" || typeof Bun.YAML?.parse !== "function") {
     fail(SELF, `check 35 parses the workflow with Bun.YAML (Bun 1.2+) and this runtime has none — run \`bun ${SELF}\`, as CI does (SMD-2903)`);
@@ -14735,6 +15140,32 @@ function checkCiParity() {
     if (!m) fail(PARITY_SCRIPT, `line ${r.line} runs test-live.ts in a shape its live lanes do not read, so the shard would never start — write it \`OB1_LIVE_SHARD=<shard> run db test-live.ts\`, single spaces and nothing after (check 35, SMD-3688)`);
     else if (laneShards.has(m[1])) fail(PARITY_SCRIPT, `line ${r.line} runs test-live's ${m[1]} shard a second time, which would start two lanes on one lane's files — each shard is one row (check 35, SMD-3688)`);
     else laneShards.add(m[1]);
+  }
+  // Each sharded suite's SHARDS, with the rest, held to the workflow's runs of it and ci-parity.sh's rows, both ways
+  // (SMD-4439): each reading held by its probes first.
+  for (const [what, text, expected] of SHARDS_READ_PROBES) {
+    const got = shardsIn(text);
+    const shown = typeof got === "string" ? got : Object.fromEntries(got);
+    if (typeof expected === "string" ? typeof got !== "string" || !got.startsWith(expected) : JSON.stringify(shown) !== JSON.stringify(expected))
+      fail(SELF, `check 35 no longer reads SHARDS as ${JSON.stringify(expected)} for its probe "${what}" (read ${JSON.stringify(shown)})`);
+  }
+  for (const [what, shards, ciOf, rowsOf, expected] of SHARD_PROBES) {
+    const got = shardProblems("db/test-live.ts", "OB1_LIVE_SHARD", shards(SHARD_PROBE_SHARDS()), ciOf(SHARD_PROBE_CI()), rowsOf(SHARD_PROBE_PARITY())).map(([where]) => where);
+    if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 35 no longer reports exactly ${JSON.stringify(expected)} for its shard probe "${what}" (reported ${JSON.stringify(got)})`);
+  }
+  for (const { file, variable } of SHARDED_SUITES) {
+    if (!existsSync(join(ROOT, file))) { fail(SELF, `SHARDED_SUITES names ${file}, which is no file — take it off the list, or name the file its suite moved to (check 35, SMD-4439)`); continue; }
+    const text = readFileSync(join(ROOT, file), "utf8");
+    if (!text.includes(`process.env.${variable}`)) fail(file, `reads no process.env.${variable}, the variable SHARDED_SUITES says picks its shard, so the runs check 35 holds to its SHARDS pick none — name the variable it reads there (check 35, SMD-4439)`);
+    const shards = shardsIn(text);
+    if (typeof shards === "string") { fail(file, `${shards}, so check 35 cannot hold its shards to ${SUITE_WORKFLOW}'s runs of it and ${PARITY_SCRIPT}'s rows — write it \`const SHARDS: Readonly<Record<string, readonly string[]>> = {\`, then one \`name: ["id", …],\` a line, then \`};\` (check 35, SMD-4439)`); continue; }
+    for (const [where, detail] of shardProblems(file, variable, shards, ci, parity.runs)) fail(where, `${detail} (check 35, SMD-4439)`);
+  }
+  // A suite CI runs that declares SHARDS is one SHARDED_SUITES names, so a third sharded suite is held as these two are.
+  const ciFiles = new Set(ci.flatMap((r) => r.dirs.map((d) => posix.join(d, r.script))).filter((f) => existsSync(join(ROOT, f)) && statSync(join(ROOT, f)).isFile()));
+  for (const f of ciFiles) {
+    if (!SHARDED_SUITES.some((s) => s.file === f) && readFileSync(join(ROOT, f), "utf8").split("\n").some((l) => SHARDS_DECL.test(l)))
+      fail(SELF, `${f} declares SHARDS, which SHARDED_SUITES does not name, so nothing holds its shards to ${SUITE_WORKFLOW}'s runs of it and ${PARITY_SCRIPT}'s rows — add it, with the variable that picks its shard (check 35, SMD-4439)`);
   }
 }
 checkCiParity();
@@ -14875,7 +15306,7 @@ const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string
 async function checkEdge() {
   const dir = join(ROOT, "deploy", "edge");
   if (!existsSync(join(dir, "compose.yaml")) || !existsSync(join(dir, "edge.ts")) || !existsSync(join(dir, "brains.example.yaml"))) { fail("deploy/edge", "compose.yaml, edge.ts or brains.example.yaml is missing — check 36 holds the edge proxy (SMD-2876)"); return; }
-  const files = readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile());
+  const files = readdirSync(dir).filter((f) => statFile(join(dir, f)));
   const compose = readFileSync(join(dir, "compose.yaml"), "utf8");
   const edgeTs = readFileSync(join(dir, "edge.ts"), "utf8");
   const example = readFileSync(join(dir, "brains.example.yaml"), "utf8");
@@ -16636,7 +17067,7 @@ async function checkRunnerImage() {
     const graph = await bundleGraph(linked, ["a/e.ts"]);
     const got = Array.isArray(graph) ? graph : [...graph].map(([file, imports]) => `${file}: ${imports.map((i) => (i.path === null ? `${i.said}!` : `${i.said}=${i.path}`)).join(" ")}`).sort();
     const want = ["a/dev-bun-is.ts: ", "a/dev-bun.ts: ", "a/dev-is.ts: ", "a/dev.ts: ", "a/dyn.ts: ", "a/e.ts: ./unused.ts! ./as-type.ts! ../b/used.ts=b/used.ts ./side.ts=a/side.ts ./re.ts=a/re.ts left-pad! node:fs! ./dyn.ts=a/dyn.ts ./tried.ts! ./dev.ts=a/dev.ts ./dev-is.ts=a/dev-is.ts ./no-browser.ts=a/no-browser.ts ./dev-bun.ts=a/dev-bun.ts ./dev-bun-is.ts=a/dev-bun-is.ts ./side.ts=a/side.ts bun:wrap!", "a/no-browser.ts: ", "a/re.ts: ", "a/side.ts: ", "b/used.ts: "];
-    if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 63's bundler no longer reads its probe tree as measured on Bun 1.4.3 — ten files, each from the root though the root is given by a link to it; an unused import, one only a type uses and one in a try left external; an import written with \`type\` not listed; a/dev.ts, a/dev-is.ts, a/dev-bun.ts and a/dev-bun-is.ts whatever NODE_ENV and BUN_ENV this ran with, and a/no-browser.ts for Bun's target (read ${JSON.stringify(got)}) (SMD-5062)`);
+    if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 63's bundler no longer reads its probe tree as measured on Bun 1.4.3 and 1.5.0 — ten files, each from the root though the root is given by a link to it; an unused import, one only a type uses and one in a try left external; an import written with \`type\` not listed; a/dev.ts, a/dev-is.ts, a/dev-bun.ts and a/dev-bun-is.ts whatever NODE_ENV and BUN_ENV this ran with, and a/no-browser.ts for Bun's target (read ${JSON.stringify(got)}) (SMD-5062)`);
     // A package.json that says its files have no effects, which the image has not: the bundler lists the entry alone, and each file under it only once given back.
     mkdirSync(join(dir, "p"));
     writeFileSync(join(dir, "p/package.json"), '{ "name": "p", "type": "module", "sideEffects": false }\n');
@@ -16651,7 +17082,7 @@ async function checkRunnerImage() {
     const nowhere = await bundleGraph(linked, ["nowhere/x.ts"]);
     if (!Array.isArray(nowhere) || nowhere.length !== 1 || !nowhere[0].includes("nowhere") || nowhere[0].includes(dir)) fail(SELF, `check 63's bundler no longer gives its words, without the checkout's own path, for entries whose one folder is not there, which it throws for (said ${JSON.stringify(nowhere)}) (SMD-5062)`);
     const none = await bundleGraph(linked, ["a/none.ts"]);
-    if (JSON.stringify(none) !== JSON.stringify(['ModuleNotFound resolving "a/none.ts" (entry point)'])) fail(SELF, `check 63's bundler no longer names an entry that is not there by its path from the root (said ${JSON.stringify(none)}) (SMD-5062)`);
+    if (JSON.stringify(none) !== JSON.stringify(['Could not find the entry point "a/none.ts"'])) fail(SELF, `check 63's bundler no longer names an entry that is not there by its path from the root, in the words of Bun 1.5 (this is ${Bun.version}; said ${JSON.stringify(none)}) (SMD-5062)`);
   } finally {
     rmSync(linked, { force: true });
     rmSync(dir, { recursive: true, force: true });
@@ -17570,6 +18001,322 @@ function checkDeclarationFiles() {
 }
 checkDeclarationFiles();
 
+// ── 69: a ROLE_GRANTS row's `since` names a migration that can hold its object ──
+//
+// SMD-2378. db/grants.mjs dates each row by what introduced the need: a migration's three digits, or the directory of a
+// recipe or community schema. Nothing compared a migration's number with the files: SMD-2302's review set the jobs row's
+// `since` to "068", a migration before the one creating its table, and every suite passed, test-schema reading `since`
+// for its shape alone. `migrate.ts --grant` issues by presence, so a wrong `since` misleads the docs and test-schema's
+// grouping, not a grant. Read as text, no database: the first migration creating the row's object must not be later than
+// `since`, and a later `since` (a need a later migration brought, 046's for ob1_agents) must name the object outside its
+// comments. A table db/migrate.ts creates before any migration is held to "001"; a directory's .sql file (one git tracks
+// or would track, as check 21 lists them) creates its object. No row is excepted by name. Each file is read and scanned
+// once, whatever the rows that name it.
+
+/**
+ * The aliases Postgres reads as one type, by the name a signature's key uses: these, and no others. `float(p)` is read
+ * by its precision before this (float4 to 24, float8 above), and a bare `float` is float8.
+ */
+const SQL_TYPE_ALIASES: Record<string, string> = {
+  int: "integer", int4: "integer", int8: "bigint", int2: "smallint", bool: "boolean", decimal: "numeric",
+  float: "float8", "double precision": "float8", real: "float4",
+  "character varying": "varchar", character: "char",
+  "timestamp with time zone": "timestamptz", "timestamp without time zone": "timestamp",
+  "time with time zone": "timetz", "time without time zone": "time",
+};
+/** A type as a signature's key: lower case, unquoted, `public.` and type modifiers cut, aliases read as one, `[]` kept. */
+function sqlTypeKey(type: string): string {
+  let t = type.trim().toLowerCase().replace(/"/g, "").replace(/\s+/g, " ").replace(/^public\s*\.\s*/, "");
+  const dims = (/(?:\s*\[\s*\d*\s*\])+$/.exec(t)?.[0].match(/\[/g) ?? []).length;
+  t = t.replace(/(?:\s*\[\s*\d*\s*\])+$/, "");
+  const precision = /^float\s*\(\s*(\d+)\s*\)$/.exec(t);
+  if (precision) t = Number(precision[1]) <= 24 ? "float4" : "float8";
+  t = t.replace(/\s*\([^)]*\)/g, "").trim();
+  return (SQL_TYPE_ALIASES[t] ?? t) + "[]".repeat(dims);
+}
+/**
+ * `text` split at its commas outside every bracket and quoted identifier. SQL comes here with its string literals blanked
+ * (sqlCreates' shape), so a comma or bracket in one is none, and every `"` left opens or closes an identifier.
+ */
+function topLevelCommas(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0, from = 0, quoted = false;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (c === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (c === "," && depth === 0) { parts.push(text.slice(from, k)); from = k + 1; }
+  }
+  parts.push(text.slice(from));
+  return parts.map((p) => p.trim()).filter((p) => p !== "");
+}
+/** The text inside the bracket opening at `text[open]` (a `(`), to its match outside quoted identifiers, as topLevelCommas reads them; null when it never closes. */
+function parenBody(text: string, open: number): string | null {
+  let depth = 0, quoted = false;
+  for (let k = open; k < text.length; k++) {
+    if (text[k] === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if (text[k] === "(") depth++;
+    else if (text[k] === ")" && --depth === 0) return text.slice(open + 1, k);
+  }
+  return null;
+}
+/** A string literal's inside as the SQL it holds: `''` read as `'`, and in an E'…' string each backslash escape (`\'` a quote, `\n`, `\t` and the like a space, any other the character after it). */
+function unquotedLiteral(inside: string, escapes: boolean): string {
+  return escapes
+    ? inside.replace(/\\([\s\S])|''/g, (_q: string, c: string | undefined) => c === undefined ? "'" : /^[bfnrt]$/.test(c) ? " " : c)
+    : inside.replaceAll("''", "'");
+}
+/** A declared argument's type key, or null for an OUT argument (no part of the signature). */
+function declaredArgType(arg: string): string | null {
+  let a = arg.replace(/\s+DEFAULT\s[\s\S]*$/i, "").replace(/\s*=[\s\S]*$/, "").trim();
+  const mode = /^(IN|OUT|INOUT|VARIADIC)\s+/i.exec(a);
+  if (mode) { if (mode[1].toUpperCase() === "OUT") return null; a = a.slice(mode[0].length); }
+  const words = a.split(/\s+/);
+  const whole = sqlTypeKey(a);
+  // One word, or a type of several words (double precision): no name before it. Else the first word is the name.
+  return words.length === 1 || Object.values(SQL_TYPE_ALIASES).includes(whole) && /\s/.test(a.replace(/\([^)]*\)/g, "").replace(/\[[^\]]*\]/g, "").trim())
+    ? whole : sqlTypeKey(words.slice(1).join(" "));
+}
+/** A function's key, `name(type,type)`, from a ROLE_GRANTS row's spelling `name(type, type)`; null when unreadable. */
+function functionKeyOf(spelled: string): string | null {
+  const m = /^\s*([A-Za-z_][\w$]*)\s*\(([\s\S]*)\)\s*$/.exec(spelled);
+  return m ? `${m[1].toLowerCase()}(${topLevelCommas(m[2]).map(sqlTypeKey).join(",")})` : null;
+}
+const GRANT_SQL_NAME = String.raw`((?:"?[A-Za-z_][\w$]*"?\s*\.\s*)?"?[A-Za-z_][\w$]*"?)`;
+/** A matched name in `public` (or unqualified), lower case and unquoted; null for another schema's. */
+function publicName(raw: string): string | null {
+  const parts = raw.replace(/"/g, "").split(/\s*\.\s*/).map((p) => p.toLowerCase());
+  return parts.length === 1 ? parts[0] : parts[0] === "public" ? parts[1] : null;
+}
+/**
+ * The objects SQL code creates, as `kind:name` keys (a function's name with its argument types): CREATE TABLE, VIEW and
+ * SEQUENCE (a temporary one not), a serial or identity column's sequence (serial, smallserial, bigserial, serial2,
+ * serial4, serial8, or GENERATED … AS IDENTITY), made in a CREATE TABLE or by ALTER TABLE … ADD, and CREATE [OR
+ * REPLACE] FUNCTION. `code` has its comments cut already (readSql's stripSqlComments, which reads into dollar-quoted
+ * bodies), so one in a comment does not count. Brackets, commas and semicolons are read in a copy of `code` whose string
+ * literals are blanked (blankSqlLiterals: `''` doubled, E'…' strings, a dollar-quoted body read as code, so a CREATE
+ * in a DO block counts), so a default of `')'` or `'x,y'` moves no argument or column list (SMD-5690). Each string
+ * literal is then read the same way as SQL of its own, unquoted, so a CREATE in an EXECUTE's literal counts too.
+ * `quotesAreSql` false reads `code` as it stands, no literal blanked: db/migrate.ts's TypeScript, whose quotes are not
+ * SQL's (an apostrophe in a template would open a literal that hides the DDL after it; migratorTables).
+ */
+function sqlCreates(code: string, out = new Set<string>(), quotesAreSql = true): Set<string> {
+  // flat: string literals blanked to spaces, quoted identifiers to IDENT_FILL; shape: the same with the identifiers put
+  // back, so a quoted name is still read (and topLevelCommas and parenBody step over them).
+  const flat = quotesAreSql ? blankSqlLiterals(code) : code;
+  const shape = flat.replaceAll(IDENT_FILL, (_fill: string, at: number) => code[at]);
+  const IDENTITY_COLUMN = /^"?([A-Za-z_][\w$]*)"?\s+(?:(?:(?:small|big)?serial|serial[248])\b|[\s\S]*\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b)/i;
+  const NOT_COLUMN = /^(CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE|LIKE)\b/i;
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}\s*(\()?`, "gi"))) {
+    const table = publicName(m[2]);
+    if (m[1] || table === null) continue;
+    out.add(`table:${table}`);
+    if (!m[3]) continue;
+    const body = parenBody(shape, m.index + m[0].length - 1) ?? "";
+    for (const element of topLevelCommas(body)) {
+      const col = NOT_COLUMN.test(element) ? null : IDENTITY_COLUMN.exec(element);
+      if (col) out.add(`sequence:${table}_${col[1].toLowerCase()}_seq`);
+    }
+  }
+  for (const m of shape.matchAll(new RegExp(String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${GRANT_SQL_NAME}([^;]*)`, "gi"))) {
+    const table = publicName(m[1]);
+    if (table === null) continue;
+    for (const action of topLevelCommas(m[2])) {
+      const added = /^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([\s\S]*)$/i.exec(action);
+      const altered = /^ALTER\s+(?:COLUMN\s+)?"?([A-Za-z_][\w$]*)"?\s+ADD\s+GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.exec(action);
+      const col = altered ?? (added && !NOT_COLUMN.test(added[1]) ? IDENTITY_COLUMN.exec(added[1]) : null);
+      if (col) out.add(`sequence:${table}_${col[1].toLowerCase()}_seq`);
+    }
+  }
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(TEMP|TEMPORARY)\s+)?(?:MATERIALIZED\s+|RECURSIVE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
+    const view = publicName(m[2]);
+    if (!m[1] && view !== null) out.add(`view:${view}`);
+  }
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
+    const sequence = publicName(m[2]);
+    if (!m[1] && sequence !== null) out.add(`sequence:${sequence}`);
+  }
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+${GRANT_SQL_NAME}\s*\(`, "gi"))) {
+    const fn = publicName(m[1]);
+    const args = parenBody(shape, m.index + m[0].length - 1);
+    if (fn === null || args === null) continue;
+    const types = topLevelCommas(args).map(declaredArgType).filter((t): t is string => t !== null);
+    out.add(`function:${fn}(${types.join(",")})`);
+  }
+  // Each string literal, a dollar-quoted body's included, read again as the SQL it holds. In flat a literal is its
+  // quotes with blanks between (a doubled quote is blanked with the rest), and an E before the opening quote, no word
+  // character before that, makes it an E'…' string, as blankSqlLiterals reads it.
+  for (const m of quotesAreSql ? flat.matchAll(/'[ \n]*'/g) : []) {
+    const escapes = /[Ee]/.test(flat[m.index - 1] ?? "") && !/\w/.test(flat[m.index - 2] ?? "");
+    // Every literal, with no cut for one that names no CREATE: a test of its text before the read is not the read
+    // (E'\nCREATE …' holds `nCREATE`, and so does a nested one after the first unquoting).
+    sqlCreates(unquotedLiteral(code.slice(m.index + 1, m.index + m[0].length - 1), escapes), out);
+  }
+  return out;
+}
+/** The tables db/migrate.ts's TypeScript creates before any migration: CREATE TABLE in its code, comments blanked, its quotes TypeScript's. */
+function migratorTables(ts: string): Set<string> {
+  return new Set([...sqlCreates(blanked(ts, false), new Set(), false)].filter((k) => k.startsWith("table:")));
+}
+/** A row's object as sqlCreates keys it; null for a function spelled in a way not read here. */
+function grantedObjectKey(o: GrantedObject): string | null {
+  if (o.kind !== "function") return `${o.kind}:${o.name.toLowerCase()}`;
+  const key = functionKeyOf(o.name);
+  return key === null ? null : `function:${key}`;
+}
+/** A SQL file as check 69 reads it, once: its path, its migration number ("" off db/migrations), its code with comments
+ * cut, and what that code creates. */
+type ReadSql = { file: string; num: string; code: string; creates: ReadonlySet<string> };
+function readSql(file: string, text: string, num = ""): ReadSql {
+  const code = stripSqlComments(text);
+  return { file, num, code, creates: sqlCreates(code) };
+}
+/** Whether SQL code (comments cut) names `name` (a bare identifier, any case): in its code or its literals. */
+function sqlNames(code: string, name: string): boolean {
+  return new RegExp(`(?<![\\w$])${name.replace(/[$]/g, "\\$")}(?![\\w$])`, "i").test(code);
+}
+/**
+ * What is wrong with one row's `since`, or null. `migrations` is each migration read once, in order; `migrator` the
+ * objects db/migrate.ts creates before any migration; `dirSql` a directory's .sql files, read once each.
+ */
+function grantSinceProblem(
+  o: GrantedObject, since: string,
+  migrations: readonly ReadSql[], migrator: ReadonlySet<string>, dirSql: (dir: string) => readonly ReadSql[],
+): string | null {
+  const key = grantedObjectKey(o);
+  if (key === null) return `names the function \`${o.name}\` in a form check 69 does not read: write it as name(type, type), as GRANT takes it`;
+  const bare = o.kind === "function" ? o.name.replace(/\s*\([\s\S]*$/, "") : o.name;
+  if (/^(recipes|schemas)\/[^/]+$/.test(since)) {
+    const files = dirSql(since);
+    if (files.length === 0) return `dates it by ${since}, which holds no .sql file (tracked, or untracked and not ignored) to create it`;
+    if (!files.some((f) => f.creates.has(key))) return `dates it by ${since}, and none of its .sql files (${files.map((f) => f.file).join(", ")}) creates the ${o.kind} \`${o.name}\``;
+    return null;
+  }
+  if (!/^\d{3}$/.test(since)) return `has the since "${since}", which is neither a migration's three digits nor a recipe's or a schema's directory`;
+  const at = migrations.filter((m) => m.num === since);
+  if (at.length === 0) return `dates it by migration ${since}, and no db/migrations/${since}_*.sql is there`;
+  if (migrator.has(key)) {
+    return since === "001" ? null : `dates it by migration ${since}, but db/migrate.ts creates the ${o.kind} \`${o.name}\` before any migration runs: its since is "001"`;
+  }
+  const first = migrations.find((m) => m.creates.has(key));
+  if (!first) return `dates it by migration ${since}, and no migration creates the ${o.kind} \`${o.name}\`${o.kind === "function" ? " with those argument types" : ""}: a grant no migrated brain can hold`;
+  if (since < first.num) return `dates it by migration ${since}, before ${first.file}, the first to create the ${o.kind} \`${o.name}\`: the row would claim a grant on brains that cannot hold it. Its since is ${first.num}, or a later migration that names it`;
+  if (since === first.num) return null;
+  if (!at.some((m) => sqlNames(m.code, bare))) return `dates it by migration ${since}, later than ${first.file}, which creates the ${o.kind} \`${o.name}\`, and ${at.map((m) => m.file).join(", ")} does not name \`${bare}\` outside its comments: a later since names the migration that brought the need, which names the object. Its since is ${first.num}, or the later migration that brought the need`;
+  return null;
+}
+async function checkGrantSince() {
+  const grants = await import("../db/grants.mjs");
+  type Probe = [string, GrantedObject, string, boolean];
+  const probeMigrations = ([
+    ["001","CREATE TABLE IF NOT EXISTS public.t (id bigserial PRIMARY KEY, n int);\n-- CREATE TABLE in_comment (id int);\nCREATE TEMP TABLE scratch (id int) ON COMMIT DROP;\nCREATE TABLE s (k serial4, n int NOT NULL);\nALTER TABLE s ALTER COLUMN n ADD GENERATED BY DEFAULT AS IDENTITY;\nCREATE TEMP VIEW tv AS SELECT 1;\nCREATE TEMPORARY SEQUENCE ts;\nCREATE SEQUENCE IF NOT EXISTS public.counter;\nCREATE TABLE other.o (id int);"],
+    ["002", "CREATE OR REPLACE FUNCTION f(p_a uuid, OUT o text, p_b timestamp with time zone DEFAULT now(), VARIADIC p_c text[] = '{}') RETURNS text LANGUAGE sql AS $$ SELECT 'x' $$;\nDO $do$ BEGIN EXECUTE 'CREATE VIEW v AS SELECT 1'; END $do$;\nCREATE FUNCTION g(p_r real, p_f float(10), p_d float, p_i int4) RETURNS void LANGUAGE sql AS $$ SELECT $$;\nCREATE FUNCTION h(p_a float(24), p_b float(25)) RETURNS void LANGUAGE sql AS $$ SELECT $$;"],
+    // 003 names u, which 004 creates: a since there is before its table, however it names it.
+    ["003", "-- t is named in this comment alone\nSELECT 1;\nGRANT SELECT ON u TO r;"],
+    // Each constraint is named like a serial column, so one read as a column makes a sequence.
+    ["004", "GRANT SELECT ON t TO r;\nCREATE TABLE u (seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE, CONSTRAINT serial CHECK (seq > 0));\nALTER TABLE t ADD COLUMN IF NOT EXISTS n2 smallserial, ADD CONSTRAINT serial8 UNIQUE (n);"],
+    // SMD-5690: brackets, commas and a semicolon inside literals, which move no list, and literals read as SQL. One file
+    // each, as 005: a bracket a literal leaves open in one statement would be closed by the next one's.
+    ...[
+      "CREATE FUNCTION fa(a text DEFAULT ')', b int DEFAULT 1) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "CREATE FUNCTION fb(a text DEFAULT 'x,y', b int DEFAULT 1) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "CREATE TABLE a (x text DEFAULT '(', id bigserial, y int);",
+      "CREATE TABLE b (x text CHECK (x <> ')'), id bigserial);",
+      "CREATE TABLE c (x text DEFAULT 'it''s (', id bigserial);",
+      String.raw`CREATE TABLE e (x text DEFAULT E'\')', id bigserial);`,
+      `CREATE TABLE "q" ("a(" text, "id" bigserial);`,
+      "ALTER TABLE a ADD COLUMN z text DEFAULT 'p;q', ADD COLUMN n bigserial;",
+      "DO $do$ BEGIN EXECUTE 'CREATE TABLE x (a text DEFAULT ''('', id bigserial)'; END $do$;",
+      String.raw`DO $do$ BEGIN EXECUTE E'CREATE TABLE\nex (a text DEFAULT E\'\\\'(\', id bigserial)'; END $do$;`,
+      String.raw`DO $do$ BEGIN EXECUTE E'\nCREATE TABLE fx (id bigserial)'; EXECUTE 'EXECUTE E''\nCREATE TABLE gx (id int)'''; END $do$;`,
+    ].map((text): [string, string] => ["005", text]),
+  ] as [string, string][]).map(([num, text]) => readSql(`${num}_probe.sql`, text, num));
+  const probes: Probe[] = [
+    ["the creating migration", { kind: "table", name: "t" }, "001", true],
+    ["an earlier migration naming it, before the one creating it", { kind: "table", name: "u" }, "003", false],
+    ["a later migration naming it", { kind: "table", name: "t" }, "004", true],
+    ["a later migration naming it in a comment alone", { kind: "table", name: "t" }, "003", false],
+    ["a migration not there", { kind: "table", name: "t" }, "099", false],
+    ["a table created in a comment alone", { kind: "table", name: "in_comment" }, "001", false],
+    ["a temporary table", { kind: "table", name: "scratch" }, "001", false],
+    ["a bigserial's sequence", { kind: "sequence", name: "t_id_seq" }, "001", true],
+    ["an identity's sequence", { kind: "sequence", name: "u_seq_seq" }, "004", true],
+    ["an added smallserial's sequence", { kind: "sequence", name: "t_n2_seq" }, "004", true],
+    ["a serial4's sequence", { kind: "sequence", name: "s_k_seq" }, "001", true],
+    ["a function's aliases read as one: real, float(10), float, int4", { kind: "function", name: "g(float4, real, double precision, integer)" }, "002", true],
+    ["float(10) is no float8", { kind: "function", name: "g(float4, float8, float8, integer)" }, "002", false],
+    ["no sequence for a plain column", { kind: "sequence", name: "t_n_seq" }, "001", false],
+    ["a function by its types, OUT left out", { kind: "function", name: "f(uuid, timestamptz, text[])" }, "002", true],
+    ["a function by other types", { kind: "function", name: "f(uuid, timestamptz)" }, "002", false],
+    ["a view in a DO block's literal", { kind: "view", name: "v" }, "002", true],
+    ["a table the migrator makes, at 001", { kind: "table", name: "ledger" }, "001", true],
+    ["a table the migrator makes, later", { kind: "table", name: "ledger" }, "002", false],
+    ["a table in the migrator's comment alone", { kind: "table", name: "in_ts_comment" }, "001", false],
+    ["a directory creating it", { kind: "table", name: "w" }, "recipes/r", true],
+    ["a directory not creating it", { kind: "table", name: "t" }, "recipes/r", false],
+    ["a directory holding no .sql", { kind: "table", name: "w" }, "schemas/none", false],
+    ["neither shape", { kind: "table", name: "t" }, "1", false],
+    // SMD-5690: the clauses no probe held.
+    ["a temporary view", { kind: "view", name: "tv" }, "001", false],
+    ["a temporary sequence", { kind: "sequence", name: "ts" }, "001", false],
+    ["another schema's table", { kind: "table", name: "o" }, "001", false],
+    ["a CREATE SEQUENCE", { kind: "sequence", name: "counter" }, "001", true],
+    ["an identity added by ALTER COLUMN", { kind: "sequence", name: "s_n_seq" }, "001", true],
+    ["a table constraint in CREATE TABLE read as no column", { kind: "sequence", name: "u_constraint_seq" }, "004", false],
+    ["a constraint ALTER TABLE adds read as no column", { kind: "sequence", name: "t_constraint_seq" }, "004", false],
+    ["text[] is no text", { kind: "function", name: "f(uuid, timestamptz, text)" }, "002", false],
+    ["float(24) is float4 and float(25) float8", { kind: "function", name: "h(real, double precision)" }, "002", true],
+    // SMD-5690: brackets and commas in literals.
+    ["a default of ')' ends no argument list", { kind: "function", name: "fa(text, integer)" }, "005", true],
+    ["a default of 'x,y' splits no argument", { kind: "function", name: "fb(text, integer)" }, "005", true],
+    ["a default of '(' hides no column after it", { kind: "sequence", name: "a_id_seq" }, "005", true],
+    ["a ')' in a CHECK's literal ends no column list", { kind: "sequence", name: "b_id_seq" }, "005", true],
+    ["a doubled quote in a literal", { kind: "sequence", name: "c_id_seq" }, "005", true],
+    ["an E'…' string's escaped quote", { kind: "sequence", name: "e_id_seq" }, "005", true],
+    ["quoted names read, and a bracket in one", { kind: "sequence", name: "q_id_seq" }, "005", true],
+    ["a semicolon in a literal ends no ALTER TABLE", { kind: "sequence", name: "a_n_seq" }, "005", true],
+    ["an EXECUTE literal read with its doubled quotes as quotes", { kind: "sequence", name: "x_id_seq" }, "005", true],
+    ["an EXECUTE E'…' literal read with its escapes", { kind: "sequence", name: "ex_id_seq" }, "005", true],
+    ["an E'…' literal whose CREATE follows an escape", { kind: "table", name: "fx" }, "005", true],
+    ["an E'…' literal nested in a literal, its CREATE after an escape", { kind: "table", name: "gx" }, "005", true],
+  ];
+  const probeDir = (dir: string) => dir === "recipes/r" ? [readSql("recipes/r/schema.sql", "CREATE TABLE IF NOT EXISTS w (id uuid);")] : [];
+  // The migrator's TypeScript, an apostrophe in a template before its DDL: read as SQL, it would open a literal that
+  // hides the ledger (SMD-5690).
+  const probeMigrator = migratorTables("// CREATE TABLE in_ts_comment (id int)\nconst why = `the ledger's own table`;\nconst DDL = `CREATE TABLE IF NOT EXISTS ledger (name text PRIMARY KEY)`;\n");
+  const wrong = probes.filter(([, o, since, passes]) => (grantSinceProblem(o, since, probeMigrations, probeMigrator, probeDir) === null) !== passes).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 69 no longer reads these probes as written: ${JSON.stringify(wrong)} (SMD-2378)`);
+
+  // Files git tracks or would track (untracked and not ignored), as check 21 lists them; each read and scanned once.
+  const files = citationFiles();
+  const migrations = files.filter((rel) => /^db\/migrations\/\d{3}_[^/]+\.sql$/.test(rel)).sort()
+    .map((rel) => readSql(rel, readFileSync(join(ROOT, rel), "utf8"), rel.slice("db/migrations/".length, "db/migrations/".length + 3)));
+  if (migrations.length === 0) fail(SELF, "check 69 found no migration under db/migrations — the listing or its filter is broken, and every row would fail (SMD-2378)");
+  // The migrator's own tables, made before 001: a CREATE TABLE in its code, its TypeScript comments blanked.
+  const migrator = migratorTables(readFileSync(join(ROOT, "db/migrate.ts"), "utf8"));
+  if (!migrator.has("table:schema_migrations")) fail("db/migrate.ts", "check 69 reads no CREATE TABLE schema_migrations here, the migrator's ledger, so it cannot hold the worker group's row for it to 001: the reading or the ledger's DDL moved (SMD-2378)");
+  const byDir = new Map<string, ReadSql[]>();
+  const dirSql = (dir: string) => {
+    let read = byDir.get(dir);
+    if (read === undefined) {
+      read = files.filter((rel) => rel.startsWith(`${dir}/`) && rel.endsWith(".sql")).sort().map((rel) => readSql(rel, readFileSync(join(ROOT, rel), "utf8")));
+      byDir.set(dir, read);
+    }
+    return read;
+  };
+  for (const [group, rows] of Object.entries(grants.ROLE_GRANTS)) {
+    for (const row of rows) {
+      const o = grants.grantObjectOf(row);
+      const problem = grantSinceProblem(o, String(row.since), migrations, migrator, dirSql);
+      if (problem !== null) fail("db/grants.mjs", `ROLE_GRANTS.${group}'s row for the ${o.kind} \`${o.name}\` ${problem} (check 69, SMD-2378)`);
+    }
+  }
+}
+await checkGrantSince();
+
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
 // its only live effect was to hide a check-5 hit in a _template SQL file that
@@ -17581,7 +18328,4 @@ if (violations.length === 0) {
   process.exit(0);
 }
 
-console.error(`\nFAIL — ${violations.length} violation(s):\n`);
-for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
-console.error("");
-process.exit(1);
+endFailed();

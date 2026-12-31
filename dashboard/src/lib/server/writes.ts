@@ -50,6 +50,7 @@ export const FLASH_MAX_AGE = 60;
 
 /**
  * The flash cookie the delete page sets for the list to say what it deleted:
+ * the thought's id, tagged with the session that deleted it (flashAs, SMD-5420),
  * read and cleared there, so the notice is the delete's own, and a link
  * cannot make the list say a thought was deleted. Named after the listener's
  * session cookie (listener.ts sessionCookieName), so the break-glass port's
@@ -59,20 +60,23 @@ export const deletedCookie = (sessionCookie: string) => `${sessionCookie}_delete
 
 /**
  * The flash cookie the capture page sets for the thought's page to say what the capture did: `<id>.new`, or
- * `<id>.existed` for a text already a thought; `.novector` after either when no embedding was written with it. Read
- * and cleared by that thought's page alone, as the delete's is by the list.
+ * `<id>.existed` for a text already a thought; `.novector` after either when no embedding was written with it; tagged
+ * with the session that captured (flashAs, SMD-5420). Read and cleared by that thought's page alone, as the delete's
+ * is by the list.
  */
 export const capturedCookie = (sessionCookie: string) => `${sessionCookie}_captured`;
 
 /**
  * The flash cookie the workers page's actions set for the page to say what they did, after their redirect:
- * `<retry|release>.<rows moved>.<pool, URI-encoded>`. Read and cleared by the page (SMD-3322 PR 3 review pass 1).
+ * `<retry|release>.<rows moved>.<pool, URI-encoded>`, tagged with the session that acted (flashAs, SMD-5420). Read and
+ * cleared by the page (SMD-3322 PR 3 review pass 1).
  */
 export const workersCookie = (sessionCookie: string) => `${sessionCookie}_workers`;
 
 /**
  * The flash cookie the proposals page's actions set for the page to say what a decision did, after their redirect
- * (SMD-3322 PR 4): `<accept|reject>.<proposal id>.<facts>`, read and cleared by the page, as the workers' is.
+ * (SMD-3322 PR 4): `<accept|reject>.<proposal id>.<facts>`, tagged with the session that decided (flashAs, SMD-5420),
+ * read and cleared by the page, as the workers' is.
  */
 export const proposalsCookie = (sessionCookie: string) => `${sessionCookie}_proposals`;
 
@@ -83,9 +87,18 @@ export const proposalsCookie = (sessionCookie: string) => `${sessionCookie}_prop
 export const partsCookie = (sessionCookie: string) => `${sessionCookie}_parts`;
 
 /**
+ * The flash cookie the approvals page's actions set for the page to say what an approve or a withdraw did, after
+ * their redirect (SMD-5658 PR 2b): approvals.ts's approveFlash or withdrawFlash, tagged with the session that made
+ * it, as the settled parts' is.
+ */
+export const approvalsCookie = (sessionCookie: string) => `${sessionCookie}_approvals`;
+
+/**
  * Whose flash it is: a tag of the session that set it, the first 16 hex digits of its id's SHA-256, never the id.
- * The settled parts page's flash carries it (SMD-4446 PR 3d-2, review pass 2), so a flash that outlives its session
- * is said to no other; the older pages' flashes do not yet.
+ * The settled parts page's flash carries it (SMD-4446 PR 3d-2, review pass 2), as every write page's does since
+ * (SMD-5420: the delete's, the capture's, the workers' and the proposals'), so a flash that outlives its session — its
+ * page never reached, the key revoked, the visitor signed out — is said to no other key signed in on that browser
+ * within its minute. A page clears a flash that is not its session's, and says nothing of it.
  */
 const flashTag = (sessionId: string) => createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
 /** A flash value as this session's: `<tag>.<value>`. */
@@ -107,6 +120,8 @@ const UNANSWERED = {
 	reject: { maybe: 'the proposal may already be rejected. Its status below says, under All', not: 'the proposal was not rejected' },
 	acceptPart: { maybe: 'the part may already be accepted. Its row says, under the status “all”', not: 'the part was not accepted' },
 	rejectPart: { maybe: 'the part may already be rejected. Its row says, under the status “all”', not: 'the part was not rejected' },
+	approve: { maybe: 'the ticket may already be approved. Its history below says', not: 'the ticket was not approved' },
+	withdraw: { maybe: 'its approvals may already be withdrawn. Its history below says', not: 'nothing was withdrawn' },
 } as const;
 
 /**
@@ -133,6 +148,8 @@ const VERBS = {
 	reject: 'decide a proposal: deciding',
 	acceptPart: 'decide a settled part: deciding',
 	rejectPart: 'decide a settled part: deciding',
+	approve: 'approve a ticket for the agent runner: approving',
+	withdraw: 'withdraw a ticket’s approvals: withdrawing',
 } as const;
 
 /** What a session that may not write is told: by key or by the operator's sign-in, it is the session that may not. */

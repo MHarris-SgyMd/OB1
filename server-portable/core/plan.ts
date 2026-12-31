@@ -30,7 +30,8 @@ import { knownMarks, labelHitsRead, markItems, runSearch, ticketsNamedBy, type M
 import { snipText } from "../consolidate.ts";
 import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
-import type { ItemMarks, WaitingUnread } from "../store.ts";
+import type { ItemMarks, ThoughtWindow, WaitingUnread } from "../store.ts";
+import { windowLabel, windowsOf } from "./windows.ts";
 import { claimsUnread, holdsLapsed, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
@@ -56,7 +57,8 @@ export const BOARD_LIMIT = 100;
  * tested, that one with three long settled parts on every hit, to about 70,700 (HIT_STATEMENT, below, has both
  * measures; review pass 7: this named the first as the largest tested). SMD-5392's agenda rows, at their longest
  * (three, ids for keys, titles cut to TOP_TITLE), add about 740 characters to each shape: 15,626 became 16,367,
- * 17,339 18,080, 18,990 19,731, 61,813 62,554 and 69,953 70,694 (measured 2026-12-17), and the maintainer chose that
+ * 17,339 18,080, 18,990 19,731, 61,813 62,554 and 69,953 70,694 (measured 2026-12-17; SMD-5728's marks, 2026-12-29:
+ * a closed window on every hit adds 254 characters a hit, 62,554 becoming 67,634, and an open one nothing), and the maintainer chose that
  * day to move test-server's ceilings by that, SMD-5233's size for the whole reply being still to choose. SMD-4446 PR
  * 3c-2's review pass 3 measured the figures without parts again: they were from before each hit's lean value
  * carried its count of settled parts, twelve characters a hit (`,"settled":0`). Every cap here is applied in
@@ -172,7 +174,7 @@ function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | nul
  * statement cut short ends in an ellipsis and is counted in no gap, and a kept statement is read as one line (the
  * header above; review pass 4: this still said every cut is in the gap and nothing else changes). Nothing else changes.
  */
-export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge: Omit<PlanContextResult["knowledge"], "hits"> & { hits: SearchHit[] } }): PlanContextResult {
+export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge: Omit<PlanContextResult["knowledge"], "hits"> & { hits: WindowedHit[] } }): PlanContextResult {
   const trimmed: PlanTrimmed = { gap: "trimmed", hitText: 0, labels: 0, boardLabels: 0, tickets: 0, titles: 0, unlisted: 0 };
   const share = v.knowledge.hits.length ? Math.max(HIT_TEXT_MIN, Math.floor(HIT_TEXT_BUDGET / v.knowledge.hits.length)) : HIT_TEXT_BUDGET;
   const hits: PlanHit[] = v.knowledge.hits.map((h) => {
@@ -389,8 +391,13 @@ export type PlanTools = {
   elsewhere: "unknown";
 };
 
-/** A knowledge hit as plan_context hands it over: its text perhaps cut to its head, `contentChars` the whole text's length. */
-export type PlanHit = SearchHit & { contentChars: number };
+/**
+ * A knowledge hit as plan_context hands it over: its text perhaps cut to its head, `contentChars` the whole text's
+ * length; and its valid window (SMD-5728), null when not read.
+ */
+export type PlanHit = WindowedHit & { contentChars: number };
+/** A knowledge hit before the budget; `window` absent from a search that reads none (a test's stub). */
+type WindowedHit = SearchHit & { window?: ThoughtWindow | null };
 
 export type PlanContextResult = {
   request: string;
@@ -561,14 +568,16 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
 
 /** The knowledge read: the shared search and its labels. A seam, so the whole read is tested with a stub (review pass 1). */
 export type PlanSearch = (ctx: Ctx, principal: Principal, q: { query: string; limit: number; signal: AbortSignal; marks?: MarkOpts }) =>
-  Promise<{ refusal: Refusal } | { refusal?: undefined; rows: ThoughtHybridMatch[]; hits: SearchHit[]; vectorFailed?: QueryVectorFailed; marksUnread?: "deadline" | "failed" | null }>;
+  Promise<{ refusal: Refusal } | { refusal?: undefined; rows: ThoughtHybridMatch[]; hits: WindowedHit[]; vectorFailed?: QueryVectorFailed; marksUnread?: "deadline" | "failed" | null }>;
 
 /** The hybrid arm with prefer_current, unlogged (this read logs its own row), its embedding stopped by the signal. */
 export const planSearch: PlanSearch = async (ctx, principal, q) => {
   const r = await runSearch(ctx, principal, { tool: "plan_context", arm: "hybrid", query: q.query, limit: q.limit, threshold: 0, recencyWeight: 0, filter: {}, preferCurrent: true, unlogged: true, signal: q.signal });
   if (r.refusal) return { refusal: r.refusal };
-  const labelled = r.rows.length ? await labelHitsRead(ctx, principal, r.rows, undefined, q.marks) : { hits: [], unread: null };
-  return { rows: r.rows, hits: labelled.hits, marksUnread: labelled.unread, ...(r.vectorFailed ? { vectorFailed: r.vectorFailed } : {}) };
+  if (!r.rows.length) return { rows: r.rows, hits: [], marksUnread: null, ...(r.vectorFailed ? { vectorFailed: r.vectorFailed } : {}) };
+  // SMD-5728: each hit's valid window beside its labels, so a fact that ended is not planned from as a current one.
+  const [labelled, windows] = await Promise.all([labelHitsRead(ctx, principal, r.rows, undefined, q.marks), windowsOf(await ctx.store(), r.rows)]);
+  return { rows: r.rows, hits: labelled.hits.map((h) => ({ ...h, ...windowLabel(windows, h.id) })), marksUnread: labelled.unread, ...(r.vectorFailed ? { vectorFailed: r.vectorFailed } : {}) };
 };
 
 export async function planContext(ctx: Ctx, principal: Principal, input: Input<"plan_context">,

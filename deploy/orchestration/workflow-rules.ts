@@ -7,7 +7,7 @@
  * model servers. These rules do, read from the workflow's JSON and what its
  * manifest declares (WorkflowFacts), with nothing run. Check 31
  * (scripts/check-consistency.ts) reads every workflow file against them, and
- * provisioning is to read them before it loads one (SMD-5502's second PR).
+ * provisioning (provision.ts) reads an enabled plugin's before it loads one.
  * One module, so the two read the same rules, in the same words.
  *
  * The eleven rules are the record's, by its numbers:
@@ -26,7 +26,8 @@
  *      last pinned to one outside host;
  *   9. node types from an allowlist;
  *  10. every HTTP Request node credentialed, with a literal host, and every
- *      brain call made with the `run` credential to `http://api:8000`;
+ *      brain call made with the `run` credential to the REST core's run
+ *      listener, `http://run.ob1.internal:8001` (SMD-5670);
  *  11. the trigger's header auth set, and its answer the last node's.
  * A problem numbered 0 is the file's shape, which stands for what belongs to
  * no one rule: a file the rules cannot be read from, a key they do not read,
@@ -55,23 +56,30 @@
  * origin (rule 10). By default the node follows the redirect itself, to
  * another host of the stack too. Where the credential is pinned to its host
  * in n8n, n8n refuses a redirect to another host outright (both run on
- * 2.40.6); the rules cannot see that pin, and provisioning is to make it
- * (SMD-5502's second PR). A compromised n8n holds every credential whatever
+ * 2.40.6); the rules cannot see that pin, and provisioning makes it for a
+ * plugin's `run` credential and refuses an outside one that has none. A
+ * compromised n8n holds every credential whatever
  * a workflow says ("What n8n can do").
  *
  * Pure: no file, no network, no environment.
  */
 
-/** The REST core's service name on `egress`, which a brain call's host is. */
-export const BRAIN_HOST = "api";
-/** The REST core as a workflow names it: that host and its port. */
-export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8000`;
+/**
+ * The REST core's name on the `runs` network, which a brain call's host is: every call a workflow makes with its `run`
+ * credential is a run call, which the REST core serves on its run listener there alone, and its main listener, `api:8000`
+ * on `egress`, refuses (SMD-5670; docs/brain-coordinator.md, "Inside the stack means n8n alone").
+ */
+export const BRAIN_HOST = "run.ob1.internal";
+/** The REST core's run listener as a workflow names it: that host and its port. */
+export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8001`;
 /** The fetch of a run's input, under the REST core. The route is the REST core's to name, as RUN_INPUT_PATH in server-portable/rest/app.ts (SMD-5497), and check 31 fails if this is another. */
 export const RUN_INPUT_PATH = "/v1/run-input";
 /** The one field of the trigger's body a workflow reads, and the fetch's one body field. */
 export const HANDLE_FIELD = "handle";
-/** The trigger key's credential, as a workflow file names it: the `id` of the node's credential entry (its `name` is free). Provisioning is to put n8n's own id in its place. */
+/** The trigger key's credential, as a workflow file names it: the `id` of the node's credential entry (its `name` is free). Provisioning puts n8n's own id in its place. */
 export const TRIGGER_CREDENTIAL_ID = "ob1trigger";
+/** The header the trigger key travels in: what provisioning writes into that credential, and what the coordinator's dispatch is to send (SMD-5504). The rules do not read it: it is in n8n's credential, not in a workflow's file. */
+export const TRIGGER_HEADER = "x-ob1-trigger";
 /** A plugin's `run` key's credential, as a workflow file names it (its `id`): this, then the plugin's name. */
 export const RUN_CREDENTIAL_PREFIX = "ob1run:";
 export const runCredentialId = (plugin: string) => `${RUN_CREDENTIAL_PREFIX}${plugin}`;
@@ -164,10 +172,15 @@ const NAME_WHY: Readonly<Record<string, [number, string]>> = {
   $vars: [8, "n8n's own variables: what a workflow holds of a secret is its credentials, each pinned to its host"],
 };
 
+/** What a manifest's declaration of a workflow says here (server-portable/plugin-workflows.ts). */
+type Declared = { deadlineSeconds?: number; idempotent?: boolean };
+
 /** What the manifest says of the declaration a workflow implements, and of the plugin's outside credentials. */
 export type WorkflowFacts = {
   /** The plugin whose directory holds the workflow. */
   plugin: string;
+  /** The workflow's name, as the manifest declares it: its trigger's path is `<plugin>/<name>` (rule 11). Left out where none does. */
+  workflow?: string;
   /** Whether the declaration is idempotent (rule 6). */
   idempotent: boolean;
   /** The declaration's deadline in milliseconds (rule 7). Left out where no declaration gives one, and the execution timeout is then held only to be set. */
@@ -178,10 +191,17 @@ export type WorkflowFacts = {
 
 /**
  * The facts of the declaration that says least: not idempotent, no outside
- * credential, no deadline. What a workflow file is read under until a
- * manifest can name its declaration (the `workflow` kind, SMD-5503).
+ * credential, no deadline, no name.
  */
 export const leastFacts = (plugin: string): WorkflowFacts => ({ plugin, idempotent: false, credentials: [] });
+
+/**
+ * The facts of a declared workflow (SMD-5503). `defaultDeadlineS` is the
+ * deadline of a declaration that names none. No outside credential: a
+ * manifest cannot declare one yet.
+ */
+export const factsOf = (plugin: string, workflow: string, d: Declared, defaultDeadlineS: number): WorkflowFacts =>
+  ({ plugin, workflow, idempotent: d.idempotent === true, deadlineMs: (d.deadlineSeconds ?? defaultDeadlineS) * 1000, credentials: [] });
 
 /** One problem: the rule it breaks (0 for the file's shape), where (a node by its name, `workflow`, `settings`, `connections`, a declared credential, `the declaration`, `the manifest`), and what. */
 export type WorkflowProblem = { rule: number; where: string; what: string };
@@ -205,8 +225,9 @@ function expressions(v: unknown): string[] {
  * Why a host is no outside host a credential may be pinned to, or undefined.
  * One name with a dot in it, ending in letters: a name without a dot is a
  * service of the stack (`ollama`, `jev`, `orchestration-runner`, the
- * coordinator, n8n itself, and `api`, which takes the `run` key alone), so no
- * list of them can go stale. No address in any spelling (a last label that
+ * coordinator, n8n itself, and `api`, the REST core, which a plugin reaches
+ * with its `run` key alone, at the run listener), so no list of them can go
+ * stale. No address in any spelling (a last label that
  * is not letters is one), no name of this machine or its networks (the model
  * servers' host alias ends `.internal`, and podman names a container
  * `<name>.dns.podman`), no list and no wildcard. A name a container network
@@ -218,7 +239,7 @@ function expressions(v: unknown): string[] {
 export function outsideHostProblem(host: unknown): string | undefined {
   if (typeof host !== "string" || !host.trim()) return "is pinned to no host: n8n would send it wherever a node points";
   const h = host.trim().toLowerCase();
-  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) return `is pinned to ${show(host)}, which is not one outside host's name: a name with no dot is a service of the stack (\`ollama\`, \`jev\`, \`orchestration-runner\`, the coordinator, n8n; \`api\` takes the \`run\` key alone), and a list, a wildcard, a port or a path pins nothing to one host`;
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) return `is pinned to ${show(host)}, which is not one outside host's name: a name with no dot is a service of the stack (\`ollama\`, \`jev\`, \`orchestration-runner\`, the coordinator, n8n; \`api\` is the REST core, which a plugin reaches with its \`run\` key alone, at the run listener), and a list, a wildcard, a port or a path pins nothing to one host`;
   const last = h.slice(h.lastIndexOf(".") + 1);
   if (!/^([a-z]{2,}|xn--[a-z0-9-]+)$/.test(last)) return `is pinned to ${show(host)}, whose last part is not a name's: an address, in any spelling, could be a host of the stack or the machine`;
   if (/^(localhost|local|internal|lan|home|localdomain|podman|docker|arpa)$/.test(last)) return `is pinned to ${show(host)}, a name of this machine or its networks (the model servers' host alias ends \`.internal\`, a container's own name \`.dns.podman\`), not an outside service`;
@@ -469,6 +490,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     if (p.responseData !== undefined && p.responseData !== "firstEntryJson" && p.responseData !== "allEntries") say(11, where, `answers with ${show(p.responseData)}: the answer is the last node's output, as JSON`);
     const prefix = `${facts.plugin}/`;
     if (typeof p.path !== "string" || !p.path.startsWith(prefix) || !/^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(p.path.slice(prefix.length))) say(11, where, `its path is ${show(p.path)}, not ${show(prefix)} and then parts of lower-case letters, figures and hyphens, joined by \`/\`: a plugin's triggers are under its own name, so none takes another's`);
+    else if (facts.workflow !== undefined && p.path !== `${prefix}${facts.workflow}`) say(11, where, `its path is ${show(p.path)}, not ${show(`${prefix}${facts.workflow}`)}: the coordinator starts a workflow at its plugin's name and its own`);
     if (p.options !== undefined && (!isObject(p.options) || Object.keys(p.options).length > 0)) say(11, where, `sets trigger options (${Object.keys(object(p.options)).join(", ") || show(p.options)}): the trigger takes the handle as JSON and answers the last node's output, with nothing else set`);
     const creds = Object.keys(object(each.credentials));
     if (creds.length !== 1 || creds[0] !== KEY_CREDENTIAL_TYPE) say(11, where, `does not carry one ${KEY_CREDENTIAL_TYPE} credential, the trigger key's`);
@@ -609,6 +631,17 @@ export function workflowFileProblems(text: string, facts: WorkflowFacts): Workfl
   return workflowProblems(parsed, facts);
 }
 
+/**
+ * What is wrong with a plugin's workflow file read under its declaration
+ * (SMD-5503), for check 31 and provisioning alike. `d` is undefined for a file
+ * with no sound declaration, which is refused elsewhere: its nodes' retries
+ * are then not judged, since whether they may is what the declaration says.
+ */
+export function pluginFileProblems(text: string, plugin: string, workflow: string, d: Declared | undefined, defaultDeadlineS: number, credentials: WorkflowFacts["credentials"] = []): WorkflowProblem[] {
+  const facts = d ? factsOf(plugin, workflow, d, defaultDeadlineS) : { ...leastFacts(plugin), idempotent: true };
+  return workflowFileProblems(text, { ...facts, credentials });
+}
+
 /** The path a workflow's first Webhook node gives, where it is a string. */
 export function triggerPath(workflow: unknown): string | undefined {
   const nodes = isObject(workflow) && Array.isArray(workflow.nodes) ? workflow.nodes : [];
@@ -622,7 +655,7 @@ export function triggerPath(workflow: unknown): string | undefined {
  * replaces a workflow by its name, so the second would take the first's
  * place. Each problem names the later file and the one that came first. The
  * set is every workflow file of the tree for check 31; for provisioning it
- * is to be every one it loads.
+ * is every one it loads.
  */
 export function workflowSetProblems(files: readonly { file: string; workflow: unknown }[]): (WorkflowProblem & { file: string })[] {
   const out: (WorkflowProblem & { file: string })[] = [];
@@ -663,7 +696,8 @@ export const LISTED: Readonly<Record<string, readonly string[]>> = {
 //
 // One workflow that keeps every rule, and a list of changes to it, each of
 // which breaks the rules it names and no other. Check 31's self-check runs
-// them, and provisioning's is to: a report these cases need, once it stops
+// them, and provisioning's runs those it can state through a plugin's
+// files and its credentials' pins: a report these cases need, once it stops
 // being made, fails there and not in a review.
 
 /** The facts the planted cases are read under: the example plugin, a declaration that is not idempotent with a 30 s deadline, and one outside credential. */
@@ -677,9 +711,8 @@ const ANSWER = "Answer";
 /**
  * A workflow that keeps every rule: the trigger, the fetch, a call to an
  * outside service, a brain call and the answer. With `vendor` null it makes
- * no outside call, and so keeps the rules under `leastFacts` too. What the
- * fetch answers with is the REST core's to say (SMD-5501): the field read
- * for `x-brain-run` here stands in for it.
+ * no outside call, and so keeps the rules under `leastFacts` too. The field
+ * read for `x-brain-run` is the one the fetch answers with, `run` (SMD-5501).
  */
 export function keepsEveryRule(plugin = PLANTED_FACTS.plugin, vendor: { id: string; host: string } | null = PLANTED_FACTS.credentials[0]): any {
   const run = () => ({ [KEY_CREDENTIAL_TYPE]: { id: runCredentialId(plugin), name: `OB1 run — ${plugin}` } });
@@ -1041,8 +1074,9 @@ export const PLANTED: Planted[] = [
   { name: "a user name in the URL's authority", rules: [10], plant: (w) => { node(w, VENDOR).parameters.url = "https://api.vendor.example@evil.example/v1/status"; }, says: "its URL is" },
   { name: "the run credential sent to an outside host", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "https://api.vendor.example/v1/thoughts"; }, says: "sends the run credential" },
   { name: "the run credential sent to the brain's name on another port", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://api:8001/v1/thoughts"; }, says: "sends the run credential" },
-  { name: "the run credential sent to the brain's name over https", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "https://api:8000/v1/thoughts"; }, says: "sends the run credential" },
-  { name: "the run credential sent to another service of the stack on the brain's port", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://ollama:8000/v1/thoughts"; }, says: "sends the run credential" },
+  { name: "the run credential sent to the brain's name over https", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "https://run.ob1.internal:8001/v1/thoughts"; }, says: "sends the run credential" },
+  { name: "the run credential sent to the REST core's main listener, which refuses run calls (SMD-5670)", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://api:8000/v1/thoughts"; }, says: "sends the run credential" },
+  { name: "the run credential sent to another service of the stack on the brain's port", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://ollama:8001/v1/thoughts"; }, says: "sends the run credential" },
   { name: "a brain call with the vendor's credential", rules: [10], plant: (w) => { node(w, VENDOR).parameters.url = `${BRAIN_ORIGIN}/v1/stats`; }, says: "calls the brain with credential" },
   { name: "a brain call with a credential no manifest declares", rules: [8, 10], plant: (w) => { node(w, VENDOR).parameters.url = `${BRAIN_ORIGIN}/v1/stats`; }, facts: { credentials: [] }, says: "calls the brain with credential" },
   { name: "the vendor's credential sent to another host", rules: [10], plant: (w) => { node(w, VENDOR).parameters.url = "https://api.other.example/v1/status"; }, says: "it is pinned to" },
@@ -1078,6 +1112,9 @@ export const PLANTED: Planted[] = [
   { name: "a trigger under another plugin's name", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "professional-crm/add-contact"; }, says: "its path is" },
   { name: "a trigger under a plugin whose name begins with this one's", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example-two/one-thought"; }, says: "its path is" },
   { name: "a trigger whose path has capitals", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/Notes"; }, says: "its path is" },
+  { name: "a declared workflow's trigger at its own name", rules: [], facts: { workflow: "one-thought" } },
+  { name: "a declared workflow's trigger at another's name", rules: [11], facts: { workflow: "another" }, says: "not \"example/another\"" },
+  { name: "a declared workflow's trigger at a part past its name", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/one-thought/two"; }, facts: { workflow: "one-thought" }, says: "at its plugin's name and its own" },
   { name: "a trigger whose path climbs out", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/../other/thing"; }, says: "its path is" },
   { name: "a trigger at its plugin's name and no more", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/"; }, says: "its path is" },
   { name: "a trigger whose path takes a parameter", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/:anything"; }, says: "its path is" },
@@ -1097,7 +1134,7 @@ export const PLANTED: Planted[] = [
  * file. The planted cases are built from this module's own constants, so a constant misspelled would misspell them too;
  * this text is not, and must pass as it stands.
  */
-export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executionOrder":"v1","saveDataSuccessExecution":"none","saveDataErrorExecution":"none","saveManualExecutions":false,"saveExecutionProgress":false,"executionTimeout":20},"nodes":[{"id":"5b0e5502-0001-4e4c-8f20-000000000001","name":"Run","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"5b0e5502-0009-4e4c-8f20-000000000009","parameters":{"httpMethod":"POST","path":"example/one-thought","authentication":"headerAuth","responseMode":"lastNode","options":{}},"credentials":{"httpHeaderAuth":{"id":"ob1trigger","name":"OB1 run trigger"}}},{"id":"5b0e5502-0002-4e4c-8f20-000000000002","name":"Fetch the input","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[220,0],"parameters":{"method":"POST","url":"http://api:8000/v1/run-input","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendBody":true,"contentType":"json","specifyBody":"keypair","bodyParameters":{"parameters":[{"name":"handle","value":"={{ $json.body.handle }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0004-4e4c-8f20-000000000004","name":"List one thought","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[660,0],"parameters":{"method":"GET","url":"http://api:8000/v1/thoughts?limit=1","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendHeaders":true,"headerParameters":{"parameters":[{"name":"x-brain-run","value":"={{ $('Fetch the input').item.json.run }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0005-4e4c-8f20-000000000005","name":"Answer","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[880,0],"parameters":{"assignments":{"assignments":[{"id":"5b0e5502-0006-4e4c-8f20-000000000006","name":"count","value":"={{ $json.total }}","type":"number"}]},"options":{}}}],"connections":{"Run":{"main":[[{"node":"Fetch the input","type":"main","index":0}]]},"Fetch the input":{"main":[[{"node":"List one thought","type":"main","index":0}]]},"List one thought":{"main":[[{"node":"Answer","type":"main","index":0}]]}}}`;
+export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executionOrder":"v1","saveDataSuccessExecution":"none","saveDataErrorExecution":"none","saveManualExecutions":false,"saveExecutionProgress":false,"executionTimeout":20},"nodes":[{"id":"5b0e5502-0001-4e4c-8f20-000000000001","name":"Run","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"5b0e5502-0009-4e4c-8f20-000000000009","parameters":{"httpMethod":"POST","path":"example/one-thought","authentication":"headerAuth","responseMode":"lastNode","options":{}},"credentials":{"httpHeaderAuth":{"id":"ob1trigger","name":"OB1 run trigger"}}},{"id":"5b0e5502-0002-4e4c-8f20-000000000002","name":"Fetch the input","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[220,0],"parameters":{"method":"POST","url":"http://run.ob1.internal:8001/v1/run-input","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendBody":true,"contentType":"json","specifyBody":"keypair","bodyParameters":{"parameters":[{"name":"handle","value":"={{ $json.body.handle }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0004-4e4c-8f20-000000000004","name":"List one thought","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[660,0],"parameters":{"method":"GET","url":"http://run.ob1.internal:8001/v1/thoughts?limit=1","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendHeaders":true,"headerParameters":{"parameters":[{"name":"x-brain-run","value":"={{ $('Fetch the input').item.json.run }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0005-4e4c-8f20-000000000005","name":"Answer","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[880,0],"parameters":{"assignments":{"assignments":[{"id":"5b0e5502-0006-4e4c-8f20-000000000006","name":"count","value":"={{ $json.total }}","type":"number"}]},"options":{}}}],"connections":{"Run":{"main":[[{"node":"Fetch the input","type":"main","index":0}]]},"Fetch the input":{"main":[[{"node":"List one thought","type":"main","index":0}]]},"List one thought":{"main":[[{"node":"Answer","type":"main","index":0}]]}}}`;
 
 /**
  * Each planted case run: the rules it broke, against the rules it names. Empty when every case is caught as itself, every

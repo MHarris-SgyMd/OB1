@@ -6,15 +6,20 @@
 // reached as api.ob1.internal on the mesh, and at /api only where the operator
 // names deploy/compose.api-public.yaml.
 
+import { lookup } from "node:dns/promises";
 import { networkInterfaces } from "node:os";
 import { agents, closeStore, db, env, hooks, initEnv, plugins, serveHere } from "./root.ts";
 import { listenHostFrom, routable } from "./auth.ts";
-import { createCore, installBackgroundSlots, mendIntervalFrom, reprobeIntervalFrom } from "./core/index.ts";
+import { createCore, installBackgroundSlots, mendIntervalFrom, reprobeIntervalFrom, runRetentionFrom } from "./core/index.ts";
 import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stoppable } from "./shutdown.ts";
 import { markRunningLost } from "./jobs.ts";
 import { createRestApp } from "./rest/app.ts";
 import { remoteChecker, tokenSettings, type TokenCheck } from "./oauth-token.ts";
+import { runListenFrom } from "./run-listener.ts";
 import { cutOpenRequests, cutTelemetry, flushTelemetry, markTelemetry, startTelemetry } from "./telemetry.ts";
+
+/** How long a stop gives the run sweep's close in hand to end and be said, in milliseconds, before the store is closed under it. */
+const RUN_STOP_MOMENT_MS = 100;
 
 /**
  * The door a write through this server names in its actor (`via`), which
@@ -74,13 +79,40 @@ export const app = restApp();
 // imports it.
 const SERVES_ON_BUN = typeof Bun !== "undefined" && import.meta.main === true;
 let bunServer: Stoppable | undefined;
+/** The run listener, where OB1_RUN_LISTEN_HOST asks for one (SMD-5670): started below, beside the main server. */
+let runServer: Stoppable | undefined;
+/** This host's addresses, each interface's. */
+const ADDRESSES = Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((a) => a.address));
 // Every address, or the one OB1_LISTEN_HOST names (SMD-3323): one that is no
 // IP address, a link-local IPv6 one, or none this host has, stops the server
 // before it starts, in words, as the MCP server's settings do.
-const listen = listenHostFrom(process.env.OB1_LISTEN_HOST, Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((a) => a.address)));
+const listen = listenHostFrom(process.env.OB1_LISTEN_HOST, ADDRESSES);
 if (SERVES_ON_BUN && listen.problem) {
   console.error(listen.problem);
   process.exit(2);
+}
+// The run listener (SMD-5670; run-listener.ts): run calls are n8n's alone, served on this second listener, bound to the
+// REST core's own address on the `runs` network, which compose names in OB1_RUN_LISTEN_HOST. A value that will not
+// serve stops the server before it starts, in words, as OB1_LISTEN_HOST's does.
+const runListen = SERVES_ON_BUN
+  ? await runListenFrom(process.env.OB1_RUN_LISTEN_HOST, process.env.OB1_RUN_PORT, async (name) => (await lookup(name, { all: true })).map((a) => a.address), Object.entries(networkInterfaces()).flatMap(([iface, list]) => (list ?? []).map((a) => ({ address: a.address, iface }))), Number(process.env.PORT || 8000))
+  : null;
+if (runListen && "problem" in runListen) {
+  console.error(runListen.problem);
+  process.exit(2);
+}
+/** What the stop stops: the main server and, where it listens, the run listener, as one. */
+function serving(): Stoppable | undefined {
+  const all = [bunServer, runServer].filter((s): s is Stoppable => s !== undefined);
+  if (all.length < 2) return all[0];
+  return {
+    stop: async (closeActive?: boolean) => {
+      await Promise.all(all.map((s) => s.stop(closeActive)));
+    },
+    get pendingRequests() {
+      return all.reduce((n, s) => n + s.pendingRequests, 0);
+    },
+  };
 }
 if (SERVES_ON_BUN) {
   // The store's first build wires the durable job store for this server: its
@@ -104,6 +136,14 @@ if (SERVES_ON_BUN) {
   const mend = mendIntervalFrom(process.env.OB1_VECTOR_MEND_INTERVAL);
   if (mend.problem) console.warn(mend.problem);
   const mender = mend.intervalS > 0 ? core.startVectorMender({ intervalS: mend.intervalS }) : undefined;
+  // The run sweep (SMD-5501 PR 2; docs/brain-coordinator.md, row 16): every run closes, and its input's row goes,
+  // whatever was lost. This server opens each run, so it is the one that closes those nothing else closed, at their
+  // deadline, and deletes the closed runs' rows past OB1_RUN_RETENTION_DAYS. Under a leader lock of its own, so of
+  // several REST cores over one database one sweeps at a time. With no database there is no run to sweep.
+  const retention = runRetentionFrom(process.env.OB1_RUN_RETENTION_DAYS);
+  if (retention.problem) console.warn(retention.problem);
+  // A setting that did not read gives no days: the sweep closes runs all the same, and deletes none.
+  const runSweeper = process.env.DATABASE_URL ? core.startRunSweep({ retentionDays: retention.days }) : undefined;
   // The provider's state (SMD-2890): for a local provider, a probe at once, so
   // a server started with its provider down says so on its keyed /health and
   // brain_info, then one each interval while it does not answer (none after
@@ -116,18 +156,25 @@ if (SERVES_ON_BUN) {
   drainOnSignal({
     drainBoundMs: grace.drainBoundMs,
     graceMs: grace.graceS * 1000,
-    server: () => bunServer,
+    server: serving,
     calls,
-    close: closeStore,
+    // The run sweep has said, at its stop (endOpen, below, which runs first), what its tick in flight had closed
+    // (SMD-5501 PR 2). The one close it has in hand is given a moment to end and be said, a tenth of a second of this
+    // close's own bound (shutdown.ts: 250 ms at the least), and then the store is closed whatever the tick is at.
+    close: async () => {
+      await Promise.race([runSweeper?.settled() ?? Promise.resolve(), Bun.sleep(RUN_STOP_MOMENT_MS)]);
+      return closeStore();
+    },
     // The telemetry still batched goes beside the pool's close, under a bound of its own, said on its own; cut short,
     // what each signal still held is said by count (SMD-2902).
     mark: markTelemetry,
     flush: flushTelemetry,
     unsent: cutTelemetry,
     // A record the runtime no longer counts but that is still open ends before that flush, on every path (PR 2c review pass 3).
-    // The mender stops beside it, before the pool closes: no further row starts.
+    // The mender and the run sweep stop beside it, before the pool closes: no further row starts, and no further close.
     endOpen: () => {
       mender?.stop();
+      runSweeper?.stop();
       reprober.stop();
       void slots?.uninstall();
       cutOpenRequests();
@@ -145,6 +192,18 @@ if (SERVES_ON_BUN) {
 
 /** The server's idle timeout, in seconds: Bun's ceiling. */
 export const IDLE_TIMEOUT_S = 255;
+
+// Started here, below IDLE_TIMEOUT_S, which it shares with the main server. Each request goes to the same app through
+// the run door (rest/app.ts), which serves run calls alone; the main server's door refuses them.
+if (runListen && "host" in runListen) {
+  runServer = Bun.serve({
+    hostname: runListen.host,
+    port: runListen.port,
+    idleTimeout: IDLE_TIMEOUT_S,
+    fetch: (req: Request) => calls.track(() => app.fetch(routable(req), { door: "run" })),
+  });
+  console.log(`the run listener serves run calls alone on the runs network's address, port ${runListen.port} (SMD-5670)`);
+}
 
 export default {
   // An empty PORT is unset, not port 0 (SMD-1799).

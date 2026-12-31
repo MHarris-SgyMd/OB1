@@ -30,9 +30,11 @@
  *     a list's first line cut beside an emoji keeping it whole;
  *   - browse (PR 2a) walks every thought a page of one at a time, newest and
  *     oldest first, each once, the one order the other's reverse; Previous
- *     and First page go back; a filter keeps its rows; a cursor the core
- *     refuses is a 400 in words; its data is each thought's id, first line,
- *     time, flag, type and trust alone;
+ *     and First page go back; a filter keeps its rows; a metadata key
+ *     (SMD-5527) lists the thoughts holding it, each page by Next keeping it,
+ *     and one the core refuses is a 400 in words whose way back drops it; a
+ *     cursor the core refuses is a 400 in words; its data is each thought's
+ *     id, first line, time, flag, type and trust alone;
  *   - search (PR 2a) finds the driven thought by meaning and by exact text,
  *     pages the exact-text matches, and sends each hit's fields alone;
  *   - the change feed (PR 2b) lists the driven thought's capture, walks every
@@ -54,7 +56,13 @@
  *     page's address (the link is read, not followed), answers a cursor the
  *     core refuses in words with the same list's first page a link away, and
  *     sends the page's, each part's, each side's and each quote's fields alone;
- *   - the read key signs in as a read key, browses, searches and reads the five
+ *   - the approvals page (SMD-5658 PR 2b) lists the open approvals or says
+ *     there are none, with the form that opens a ticket, in the nav; a ticket
+ *     the brain holds no copy of is said so, with nothing to approve; a read
+ *     key is offered no form there and has its approve refused, 403; and with
+ *     --writes an approve on that ticket reaches the brain and is refused in
+ *     the page's words, no decider or no copy, so nothing is approved;
+ *   - the read key signs in as a read key, browses, searches and reads the six
  *     operator views, and a thought the brain does not hold is a 404;
  *   - the example plugin's Notes page (PR 3): with `--notes on`, the write and
  *     read keys' navs name it, it lists the newest thoughts and a thought's
@@ -111,7 +119,7 @@
  * sentence added to the older thought of the planted stale part.
  */
 
-import { pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
+import { listInput, pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
 import { firstLine } from "./src/lib/format.ts";
 import { partDone, partRefusal, partReread } from "./src/lib/part-decision.ts";
 import { PART_INGESTED, PART_VERDICT_WORDS, PART_WAITS, PART_WAITS_KEY, partsIntro, partsPage, readParts, reasonSaid } from "./src/lib/parts.ts";
@@ -246,8 +254,10 @@ function shapeOf(json: string, field: string, inner: string, deeper: string): { 
   }
 }
 const toSignin = (r: { status: number; location: string }) => r.status === 303 && r.location === "/dashboard/signin";
+/** A ticket key no board-sync copies on CI's brain or a scratch one: the approvals page's rows read and post against it. */
+const NO_COPY_TICKET = "SMD-999999999";
 /** Every page the GUI renders, by its path under the base. */
-const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/parts", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
+const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/parts", "/approvals", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
 
 /** The thought ids a list page links to, in its order, within the element marked `testid`. */
 const listedIds = (html: string, testid: string) => {
@@ -261,6 +271,12 @@ const linkOf = (html: string, testid: string) => {
   const m = new RegExp(`<a href="([^"]+)"[^>]*data-testid="${testid}"`).exec(html);
   return m ? m[1].replaceAll("&amp;", "&").replace(/^\/dashboard/, "") : "";
 };
+/**
+ * The error page's way back, read whole: its address with the GUI's base, by the address and then its mark (the link's
+ * class stands before its href, so linkOf does not read it), attributes unescaped; "" when there is none. SMD-4650:
+ * test-parts-page.ts reads the rendered page the same way, offline.
+ */
+const wayBack = (html: string) => /href="([^"]*)" data-testid="restart"/.exec(html)?.[1].replaceAll("&amp;", "&") ?? "";
 /** Whether `key` is in any of `pages` — its text or a header — or in any script module they load, followed import by import. */
 async function keyIn(pages: { html: string; headers: Headers }[], key: string) {
   const queue = pages.flatMap((p) => [...p.html.matchAll(/["'](\/dashboard\/_app\/[^"']+\.js)["']/g)].map((m) => m[1]));
@@ -316,6 +332,21 @@ console.log(`▸ dashboard ${BASE}`);
   // An address holding more cursors than are kept is cut too, though it carries no mark (a hand-made one: review pass 2).
   const handMade = at(`/t?limit=1&after=c30&back=${Array.from({ length: TRAIL_MAX + 1 }, (_, i) => `c${i + 1}`).join(".")}`);
   assert(handMade.cut && handMade.trail.length === TRAIL_MAX, `…and an address with ${TRAIL_MAX + 1} cursors behind it is cut, keeping ${TRAIL_MAX}`);
+}
+// A metadata key rides the address as the other filters do (SMD-5527): read from it, sent to list_thoughts, kept by
+// Next, Previous and First page, dropped by Clear filters; and sent as given, trimmed, so the core's rule decides it.
+{
+  const at = (address: string) => readBrowse(new URL(address, "http://x").searchParams);
+  const sent = (address: string) => listInput(at(address)) as Record<string, unknown>;
+  const first = at("/t?has_metadata=gmail&limit=1");
+  const next = pageLinks("/t", first, "c1").next ?? "";
+  const links = pageLinks("/t", at(next), "c2");
+  assert(sent("/t?has_metadata=gmail&limit=1").has_metadata === "gmail" && next === "/t?has_metadata=gmail&limit=1&after=c1" && sent(next).has_metadata === "gmail" && sent(next).after === "c1"
+      && links.next === "/t?has_metadata=gmail&limit=1&after=c2&back=c1" && links.previous === "/t?has_metadata=gmail&limit=1" && links.clear === "/t?limit=1",
+    `browse by a metadata key sends it to list_thoughts, and its next page keeps it, as do that page's Next and Previous; Clear filters drops it (${next} → ${links.next})`);
+  const refusedKeys = ["a b", "k".repeat(65), "é", "gm\0ail"];
+  assert(refusedKeys.every((k) => sent(`/t?has_metadata=${encodeURIComponent(k)}`).has_metadata === k) && sent("/t?has_metadata=%20gmail%20").has_metadata === "gmail" && !("has_metadata" in sent("/t?has_metadata=%20")),
+    "…a key the core refuses (a space, 65 characters, not ASCII, a NUL) is sent as given, for its refusal; a key is trimmed, and white space alone is no key");
 }
 // A list's first line cut at its length never splits a surrogate pair (review pass 2: half an emoji was U+FFFD).
 {
@@ -599,6 +630,17 @@ let searchWord = "";
     const drivenTrusted = /<dt[^>]*>trust<\/dt>\s*<dd[^>]*>(?:operator|agent|ingested)</.test(thoughtPage);
     assert(trusted.status === 200 && metas.every((m) => / · (?:operator|agent|ingested)(?: ·|$)/.test(m)) && listedIds(trusted.html, "browse").includes(thoughtId) === drivenTrusted && (REQUIRE_PAGES ? metas.length < count : true),
       `browse at trust ingested and above lists ${metas.length} of ${count}, each with its trust, the driven thought ${drivenTrusted ? "among them" : "(no trust) left out"}`);
+    // SMD-5527: a metadata key lists the thoughts whose metadata holds it, whatever its value, a page of one at a time by
+    // the pages' own Next links, each keeping the key in its address and its field. Every thought with a trust word holds
+    // `trust`, and the driven thought does exactly where its page shows a trust row (fetch gives the metadata as stored).
+    const holdsTrust = /<dt[^>]*>trust<\/dt>/.test(thoughtPage);
+    const byKey = await walkBrowse("/thoughts?has_metadata=trust&limit=1");
+    const keyed = byKey.flatMap((p) => p.ids);
+    const keyKept = (p: { path: string; html: string }) =>
+      new URL(p.path, "http://x").searchParams.get("has_metadata") === "trust" && /name="has_metadata" value="trust"/.test(p.html) && linkOf(p.html, "clear") === "/thoughts?limit=1";
+    assert(byKey.length > 0 && byKey.every((p) => p.ids.length <= 1 && keyKept(p)) && new Set(keyed).size === keyed.length && keyed.every((k) => ids.includes(k))
+        && listedIds(trusted.html, "browse").every((k) => keyed.includes(k)) && keyed.includes(thoughtId) === holdsTrust,
+      `browse by the metadata key trust walks ${byKey.length} page(s) of one by Next, each keeping the key in its address and its field, listing ${keyed.length} of the ${count} thoughts once each: every one with a trust word, the driven thought ${holdsTrust ? "among them" : "(no trust key) left out"}`);
   } else if (count > 50) {
     if (REQUIRE_PAGES) bad(`the brain holds ${count} thoughts, past the 50 the walk reads, and --require-pages asks for the walk`);
     else console.log(`  ·  the brain holds ${count} thoughts: browse's walk of every page skipped`);
@@ -606,7 +648,25 @@ let searchWord = "";
   // A cursor the core refuses is a 400 in the GUI's words, with the way back to the first page — never a fault.
   const refused = await get("/thoughts?after=AAAAAAAAAAAA");
   assert(refused.status === 400 && refused.html.includes("not one the brain reads") && refused.html.includes('data-testid="restart"'), `a browse cursor the core refuses is a 400 in words, offering the first page (${refused.status})`);
-  // NUL, which no Postgres text holds, never reaches the core from a filter or a query: dropped, not a 500 (review pass 1).
+  // …and the way back keeps the list's filters and size, the cursor dropped (SMD-4650: it was the bare path, so a
+  // filtered list came back unfiltered at the default size).
+  const refusedFiltered = await get("/thoughts?topic=x&limit=50&after=AAAAAAAAAAAA");
+  assert(refusedFiltered.status === 400 && wayBack(refusedFiltered.html) === "/dashboard/thoughts?topic=x&limit=50",
+    `…from a filtered list, the first page of the same filters and size (${refusedFiltered.status}, ${wayBack(refusedFiltered.html) || "no link"})`);
+  // A metadata key no thought holds lists none, the key kept in its field; one the core refuses (a space, 65 characters,
+  // not ASCII, a NUL) is the core's 400 in words, its way back the first page of the other filters without it (SMD-5527).
+  // The NUL is sent as given, as the others are: the schema's rule refuses it before any query, so it is a 400, never
+  // the 500 a NUL in a text filter would meet (SMD-2534), and a key with one dropped would list another key's thoughts.
+  const unheld = await get("/thoughts?has_metadata=smd-5527.held-by-none");
+  assert(unheld.status === 200 && listedIds(unheld.html, "browse").length === 0 && unheld.html.includes("No thought matches these filters.")
+      && /name="has_metadata" value="smd-5527.held-by-none"/.test(unheld.html) && linkOf(unheld.html, "clear") === "/thoughts",
+    `browse by a metadata key no thought holds lists none, the key in its field and Clear filters offered (${unheld.status}, ${listedIds(unheld.html, "browse").length} listed)`);
+  const badKeys: { status: number; html: string }[] = [];
+  for (const k of ["a%20b", "k".repeat(65), "%C3%A9", "gm%00ail"]) badKeys.push(await get(`/thoughts?topic=x&has_metadata=${k}&limit=50`));
+  assert(badKeys.every((r) => r.status === 400 && r.html.includes("That metadata key is not one the brain takes") && wayBack(r.html) === "/dashboard/thoughts?topic=x&limit=50"),
+    `…and by one the core refuses is a 400 in words, the way back keeping the other filters without the key (${badKeys.map((r) => `${r.status} ${wayBack(r.html) || "no link"}`).join(", ")})`);
+  // NUL, which no Postgres text holds, never reaches the core from a text filter or a query: dropped, not a 500 (review
+  // pass 1). A metadata key is the one filter that sends it, for the schema's refusal, held above (SMD-5527).
   const [nulFilter, nulQuery] = [await get("/thoughts?type=%00"), await get("/search?q=a%00b&mode=text")];
   assert(nulFilter.status === 200 && nulQuery.status === 200, `a NUL in a browse filter or a search query is dropped, not the core's 500 (${nulFilter.status}, ${nulQuery.status})`);
   // Clear filters keeps the order and the size, and drops the filters alone (review pass 1).
@@ -661,6 +721,10 @@ let searchWord = "";
   }
   const badSince = await get("/changes?since=not-a-time");
   assert(badSince.status === 400 && badSince.html.includes("not a time the brain reads") && badSince.html.includes('data-testid="restart"'), `a start the change feed cannot read is a 400 in words, the newest changes a link away (${badSince.status})`);
+  // …and the way back keeps the feed's filters and size, the start dropped (SMD-4650).
+  const badSinceFiltered = await get("/changes?since=not-a-time&agent=k&action=delete&limit=10");
+  assert(badSinceFiltered.status === 400 && wayBack(badSinceFiltered.html) === "/dashboard/changes?agent=k&action=delete&limit=10",
+    `…from a filtered feed, the newest changes of the same filters and size (${badSinceFiltered.status}, ${wayBack(badSinceFiltered.html) || "no link"})`);
   // Next carries the page's cursor as `after`, never in `since`, which the form shows: a new filter starts again (review pass 1).
   const firstNext = linkOf((await get("/changes?since=2000-01-01&limit=1")).html, "next");
   // …and keeps the typed start beside it, so the form still shows it and a new filter after Next starts from it (review pass 2).
@@ -671,6 +735,10 @@ let searchWord = "";
   // A query-log start the core once took and Postgres did not is now the core's refusal, in words: not a 500 (review pass 1).
   const looseSince = await get("/query-log?since=1");
   assert(looseSince.status === 400 && looseSince.html.includes("not a time the brain reads"), `a query-log start of "1" is a 400 in words, not the store's 500 (${looseSince.status})`);
+  // …with the most recent searches a link away, at the size asked for, the start dropped (SMD-4650).
+  const looseSinceSized = await get("/query-log?since=1&limit=7");
+  assert(looseSinceSized.status === 400 && wayBack(looseSinceSized.html) === "/dashboard/query-log?limit=7",
+    `…from a page of another size, the most recent searches at that size (${looseSinceSized.status}, ${wayBack(looseSinceSized.html) || "no link"})`);
   const deletes = await get("/changes?action=delete");
   assert(deletes.status === 200 && !/captured by/.test(deletes.html), `…and the kinds filter keeps its kind: deletions alone list no capture (${deletes.status})`);
 
@@ -794,6 +862,18 @@ let searchWord = "";
     const EMPTY = partsPage({ status: "rejected", parts: [], cursor: null, remaining: 0, pastCursor: false }, readParts(new URLSearchParams("status=rejected")), "/dashboard/parts").empty;
     assert(none.status === 200 && marked(none.html, "empty") === 1 && EMPTY !== null && asText(saidBy(none.html, "empty")) === EMPTY && marked(none.html, "parts") === 0, `…and a status that lists none says so (${none.status}: ${EMPTY})`);
   }
+  // The approvals page (SMD-5658 PR 2b): the open approvals or the empty words, the form that opens a ticket, and the
+  // nav naming the page; a ticket the brain holds no copy of said in the page's words, with nothing to approve. What it
+  // prints for a ticket with a copy, and its actions, are dashboard/test-approvals-page.ts's to hold, offline: CI's
+  // brain holds no board copy.
+  const approvalsList = await get("/approvals");
+  const approvalsListed = marked(approvalsList.html, "approvals") === 1;
+  assert(approvalsList.status === 200 && (approvalsListed || marked(approvalsList.html, "empty") === 1) && marked(approvalsList.html, "ticket-form") === 1
+      && navOf(home.html).includes('href="/dashboard/approvals"'),
+    `the approvals render, or say there are none, with the form that opens a ticket, and the nav names their page (${approvalsList.status}, ${approvalsListed ? "rows" : "empty"})`);
+  const noCopy = await get(`/approvals?ticket=${NO_COPY_TICKET}`);
+  assert(noCopy.status === 200 && saidBy(noCopy.html, "copy-problem").startsWith("The brain holds no copy of this ticket") && marked(noCopy.html, "approve") === 0 && marked(noCopy.html, "copy-title") === 0,
+    `…a ticket the brain holds no copy of is said so in the page's words, with nothing to approve (${noCopy.status})`);
   // A page of one, then Next: another part, by the core's cursor; the first page offers no First page, the second does
   // and it is the first page's address.
   const partOne = await get("/parts?status=all&limit=1");
@@ -838,12 +918,12 @@ let searchWord = "";
   // The overview sends each thought's first line, not its content: ten large thoughts made it 18.8 MB (review pass 4).
   // Held by the data's structure — each listed thought's keys — not by a word, which a thought's own text can hold
   // (review pass 6: a first line reading `content:` failed a search for the word).
-  assert(listKeys(pages[2].html, "recent") === "created_at,id,line,superseded", `the overview's data lists each thought as its id, first line, time and flag alone (${listKeys(pages[2].html, "recent")})`);
+  assert(listKeys(pages[2].html, "recent") === "created_at,id,line,superseded,valid", `the overview's data lists each thought as its id, first line, time, flag and window's words alone (${listKeys(pages[2].html, "recent")})`);
   // Browse's and search's the same way (PR 2a): the fields each list shows, never a thought's content.
-  assert(listKeys(pages[4].html, "thoughts") === "created_at,id,line,superseded,trust,type", `browse's data lists each thought as its id, first line, time, flag, type and trust alone (${listKeys(pages[4].html, "thoughts")})`);
+  assert(listKeys(pages[4].html, "thoughts") === "created_at,id,line,superseded,trust,type,valid", `browse's data lists each thought as its id, first line, time, flag, window's words, type and trust alone (${listKeys(pages[4].html, "thoughts")})`);
   // The change feed's the same way (PR 2b): the core's fields for each change, its text one line.
   assert(listKeys(pages[8].html, "changes") === "action,at,changed,derivation,id,metadataKeys,metadataMore,present,supersedesAfter,supersedesBefore,text,thoughtId,who", `the change feed's data lists each change by its shown fields alone (${listKeys(pages[8].html, "changes")})`);
-  assert(searchWord === "" || listKeys(pages[6].html, "hits") === "created_at,exact,id,line,moved,occurrences,score,superseded,trust", `search's data lists each hit by its fields alone (${searchWord === "" ? "no word to search" : listKeys(pages[6].html, "hits")})`);
+  assert(searchWord === "" || listKeys(pages[6].html, "hits") === "created_at,exact,id,line,moved,occurrences,score,superseded,trust,valid", `search's data lists each hit by its fields alone (${searchWord === "" ? "no word to search" : listKeys(pages[6].html, "hits")})`);
   // The settled parts' the same way (SMD-4446 PR 3d-1): the page's own fields, each part's, each side's and each
   // quote's, and no other (review pass 1: the sides were never opened). Of a thought's text they hold what the page
   // prints: the part's quote with the context the listing gives, and the thought's first words, a hundred characters
@@ -908,8 +988,14 @@ if (READ_KEY) {
   assert(home.status === 200 && home.html.includes("read key"), `the overview renders for the read key and names its scope (${home.status})`);
   const [browse, search] = [await get("/thoughts"), await get(`/search?q=${encodeURIComponent(searchWord || "e")}&mode=text`)];
   assert(browse.status === 200 && search.status === 200, `…browses and searches by exact text (${browse.status}, ${search.status})`);
-  const views = await Promise.all(["/changes", "/workers", "/proposals", "/parts", "/query-log"].map(async (v) => (await get(v)).status));
-  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals, the settled parts and the query log (${views.join(", ")})`);
+  const views = await Promise.all(["/changes", "/workers", "/proposals", "/parts", "/approvals", "/query-log"].map(async (v) => (await get(v)).status));
+  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals, the settled parts, the approvals and the query log (${views.join(", ")})`);
+  // The approvals page (SMD-5658 PR 2b) offers a read key no form, and refuses its post before the brain is asked.
+  const readerTicket = await get(`/approvals?ticket=${NO_COPY_TICKET}`);
+  const readerApprove = await post(`/approvals?/approve&ticket=${NO_COPY_TICKET}`, { ticket: NO_COPY_TICKET, title_sha256: "0".repeat(64), description_sha256: "0".repeat(64) });
+  assert(readerTicket.status === 200 && !readerTicket.html.includes('data-testid="approve"') && !readerTicket.html.includes('data-testid="withdraw"') && readerTicket.html.includes('data-testid="read-only"')
+      && readerApprove.status === 403 && readerApprove.html.includes("This session cannot approve a ticket for the agent runner"),
+    `…is offered no approve or withdraw form on a ticket's page, and its approve is refused, 403 in words (${readerTicket.status}, ${readerApprove.status})`);
   const missing = await get("/thoughts/00000000-0000-0000-0000-000000000000");
   assert(missing.status === 404, `a thought the brain does not hold is a 404 (${missing.status})`);
   const out = await signOut();
@@ -961,6 +1047,19 @@ async function writesArm() {
     console.log("  ·  no --writes: the write verbs' arm skipped");
     return;
   }
+
+  // The approvals page (SMD-5658 PR 2b): an approve posted to a ticket the brain holds no copy of reaches the brain under
+  // the write key and comes back refused in the page's words: the key no decider (a key not of operator kind), or no
+  // copy (an operator key). Nothing is approved either way, so the arm writes nothing to the brain here.
+  {
+    await signIn(WRITE_KEY!);
+    const approved = await post(`/approvals?/approve&ticket=${NO_COPY_TICKET}`, { ticket: NO_COPY_TICKET, title_sha256: "0".repeat(64), description_sha256: "0".repeat(64), policy: "", reasons: "" });
+    const error = (/<p [^<>]*data-testid="error"[^<>]*>([^<]*)</.exec(approved.html)?.[1] ?? "").replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+    assert((approved.status === 403 && error.startsWith("This session’s key is of ") && error.includes("is not a decider")) || (approved.status === 422 && error.startsWith("The brain holds no copy of this ticket")),
+      `an approve from the approvals page reaches the brain under the write key and is refused in the page's words, no decider or no copy, and nothing is approved (${approved.status}: ${error.slice(0, 80)})`);
+    await signOut();
+    cookie = "";
+  }
   const marker = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
   // Only an edit's or a capture's post may carry more than 64 kB (hooks.server.ts, review pass 2): signed out, a sign-in's is refused.
@@ -985,7 +1084,8 @@ async function writesArm() {
   if (captured.status !== 303 || !id) return bad(`the write key's capture: 303 to the new thought's page (${captured.status} → ${captured.location})`);
   console.log(`  ·  the write arm's thought: ${id}`);
   const capturedFlash = captured.setCookies.find((c) => c.startsWith(`${COOKIE}_captured=`)) ?? "";
-  assert(new RegExp(`^${COOKIE}_captured=${id}\\.new(\\.novector)?$`).test(capturedFlash), `the write key's capture: 303 to the new thought's page, with a flash cookie naming it new (${capturedFlash.replace(/=.*/, "=…")})`);
+  // Tagged with the session that captured (SMD-5420): 16 hex digits, then the thought's id.
+  assert(new RegExp(`^${COOKIE}_captured=[0-9a-f]{16}\\.${id}\\.new(\\.novector)?$`).test(capturedFlash), `the write key's capture: 303 to the new thought's page, with a flash cookie tagged with its session naming it new (${capturedFlash.replace(/=.*/, "=…")})`);
   const withCaptured = async (flash: string) => {
     const r = await fetch(`${BASE}/thoughts/${id}`, { redirect: "manual", headers: { cookie: `${cookie}; ${flash}` } });
     return { status: r.status, html: await r.text(), cleared: (r.headers.getSetCookie?.() ?? []).some((c) => c.startsWith(`${COOKIE}_captured=;`) && /Max-Age=0/i.test(c) && attributesHold(c)) };
@@ -1324,7 +1424,8 @@ async function writesArm() {
   const spoofed = await get(`/thoughts?deleted=${id}`);
   assert(spoofed.status === 200 && !spoofed.html.includes('data-testid="deleted"'), "a link naming a thought as deleted makes the list say nothing");
   const deleted = await post(`/thoughts/${id}/delete?/delete`, {});
-  assert(deleted.status === 303 && deleted.location === "/dashboard/thoughts" && deleted.flash === `${FLASH}=${id}`, `the write key deletes it: 303 to the list, with a flash cookie naming it (${deleted.status} → ${deleted.location})`);
+  // Tagged with the session that deleted it (SMD-5420): 16 hex digits, then the thought's id.
+  assert(deleted.status === 303 && deleted.location === "/dashboard/thoughts" && new RegExp(`^${FLASH}=[0-9a-f]{16}\\.${id}$`).test(deleted.flash), `the write key deletes it: 303 to the list, with a flash cookie tagged with its session naming it (${deleted.status} → ${deleted.location})`);
   const withFlash = async () => {
     const r = await fetch(`${BASE}/thoughts`, { redirect: "manual", headers: { cookie: `${cookie}; ${deleted.flash}` } });
     // Cleared with the attributes it was set with, or the browser keeps it.

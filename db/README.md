@@ -394,8 +394,8 @@ guards against the accident (`plugins/README.md`).
 `./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and eighty-four (184) migrations applied, and
-`\d thoughts` shows twelve columns and thirteen indexes — twelve of our own plus
+Against a real database, `bun migrate.ts` reports one hundred and ninety (190) migrations applied, and
+`\d thoughts` shows thirteen columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
 
@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011, 188 SMD-3895, 189 SMD-5728, 190 SMD-3895).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -453,7 +453,7 @@ that writes its version as the last file of the range it freezes: 048 writes
 `1.8.0+upstream.9543c29`, the ninth (`084..089`), and 103 writes
 `1.9.0+upstream.9543c29`, the tenth (`090..103`), and 121 writes
 `2.0.0`, the eleventh (`104..121`), the first plain version (SMD-3317), and 146 writes
-`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`), and 178 writes `2.4.0`, the fifteenth (`169..178`). `preflight` prints the
+`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`), and 178 writes `2.4.0`, the fifteenth (`169..178`), and 186 writes `2.5.0`, the sixteenth (`179..186`). `preflight` prints the
 value beside the ledger's highest migration and warns when a server is older than
 the brain, or a brain has run past its version's range. Both are introduced by a
 fragment or a cut rather than a hand-numbered change, so they are named here by
@@ -485,7 +485,7 @@ and it stamps `backfilled_at`. Preflight's `audit events` counts the keys and
 rows still waiting. `source` keeps its name and now carries one vocabulary, the
 row's own `metadata.source`. The event rides `p_payload.event` on both
 inserting `upsert_thought` forms and a tenth, defaulted `p_event` on
-`update_thought`. Over MCP `capture_thought` sends `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); since 184 `capture_thought` and `update_thought` send `stance`, `cites` and `allow_ungrounded` too (SMD-1733); nothing sends the window (SMD-1725) or `actor_kind` yet.
+`update_thought`. Over MCP `capture_thought` sends `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); since 184 `capture_thought` and `update_thought` send `stance`, `cites` and `allow_ungrounded` too (SMD-1733), since 187 `valid_from` and `valid_until`, the window it states (SMD-2011), and since 188 `acquisition` (SMD-3895); nothing sends `actor_kind` yet.
 
 Migration 049 widens `ob1_agent_keys.scope`'s CHECK from `read, write` to
 `read, write, capture` (dropping every CHECK on the column first, whatever name a
@@ -2799,6 +2799,102 @@ call to tell 184's validator from 046's re-applied by hand, and 046's remedy
 names 184 last. Needs 032 and 046, refusing by name without them; a re-apply
 is a no-op. test-schema [167].
 
+Migration 188 records how a thought's content was obtained (SMD-3895 PR 1):
+`thought_audit.acquisition`, one of `observed`, `reported`, `copied`,
+`inferred` or `unknown` (a CHECK holds the five; NULL where a write declared
+none), beside the stance, not in place of it. The write event takes it as
+`acquisition`: 184's `validate_write_event` carried with the key and its five
+words; 184's `ob1_write_event_grounded` carried, an `inferred` acquisition
+held to the grounding rule as an inferred stance is (`OB007` with no cites,
+`allow_ungrounded` lets it through); 055's `ob1_append_thought_event` carried,
+writing the column. `capture_thought` and `update_thought` send it; a
+capture-only key may send every word but `inferred` (`REFUSED_GROUNDING_SCOPE`).
+And 187's `upsert_thought` inserting forms, `update_thought` and audit trigger
+carried, each counting `acquisition` a declared event as it counts a stance: a
+write that changes nothing and declares `acquisition` alone (an edit, a
+reader's re-capture, a raw UPDATE under the trigger) records an audit event
+with an empty diff; a capture-only key's re-capture still records nothing.
+Upstream references are 190's (PR 2); the derivation read is SMD-3895's PR 3.
+Preflight's `acquisition` row warns where the column stands and a by-hand file
+put back a body without it, naming each; every remedy naming a file that holds
+one of those bodies (046, 055, 060, 061, 073, 080, 148, 179, 184, 187) names
+188 after everything, 187 included. Needs 046, 055, the functions 080's bodies
+call, 148, 179, 184 and 187, refusing by name without them; a re-apply is a
+no-op. test-schema [170], test-rest-sql [52].
+
+Migration 189 ranks a fact that has ended, and one that hasn't started yet,
+below current ones (SMD-5728 PR 2): 077's `search_thoughts_current` carried
+whole, a row whose `valid_until` has come or whose stated start (`valid_from`)
+is still to come weighed `search_demote_weight()` as a superseded one is, once
+whatever the reasons. `plan_context` calls it for its knowledge and
+`search_thoughts` under `prefer_current`, so the two rank alike; the default
+search moves nothing. `demoted` says `expired` or `not started yet`, neither
+beside `superseded`. A thought counts as superseded there only once one that
+supersedes it has started, so a fact with a planned successor ranks as current
+until then. The clock is the
+transaction's, so nothing is stored and a fact moves on the first search after
+its time comes. The window is read by id for the hybrid's 100 rows at most (0.2 ms
+more at the median on 20,000 thoughts, 200 interleaved pairs).
+Preflight's remedies that apply 075 or 077 by hand name 189 after them. Needs
+068, 077 and 179, refusing by name without them; the signature, columns and
+privileges are unchanged, and a re-apply is a no-op. test-schema [171],
+test-upgrade [20dj], test-live [27], test-rest-sql [53].
+
+Migration 190 records where a thought's content came from (SMD-3895 PR 2):
+`thought_upstreams`, one row per upstream entry — the thought (deleted with
+it, so a forget erases its entries too), a kind (`url`, `document`,
+`dataset`, `instrument`, `import` or `thought`), a ref, and where given a
+version and `observed_at` — with a status the database sets, never the
+caller: `verified` for the brain's own import entry, which only the import
+path writes (`record_import_upstream`, and the backfill), its ref
+(`<system>:<identity>`) and version (the canonical's sha256) the thought's own
+`thought_sources` row; `asserted` for a key's entry (an import naming that row
+too); `unknown` for a write naming no key; a status the
+caller asked for that differs is kept beside it (`asked_status`), as 073
+files a raised trust. The writer is stamped from `ob1.actor` (117's
+`ob1_actor_maker`). Each key owns its set (176's rule), read by its agent id,
+or by its name where none was recorded (`ob1_upstream_mine`: a key whose
+agent id resolves later keeps one set, and a new key given an old key's name
+takes none of the entries the old key's agent id wrote): `record_thought_upstreams(thought, entries)` keeps the key's
+entries sent again the same in every field, closes `replaced` those it no
+longer sends and adds the new ones, never touching another key's; an entry
+the key closed `unavailable` stays in its set, kept as it is when sent again,
+and cannot be reopened; `withdraw_thought_upstream(id, reason, actor)` closes
+one entry, `withdrawn` or `unavailable`, an operator key any and any other key
+its own but never the brain's; `thought_upstreams(thought)` reads the open entries and those closed
+`unavailable`, then the newest 100 closed otherwise. A verified import entry
+is the brain's own (`ob1_upstream_brains`), one per source and in no key's
+set: `record_import_upstream(thought)`, which `ingest-structure.ts` calls for
+the board sync and the importers after the source row (under a savepoint, so
+a role short of the grant keeps its structure), closes `replaced` every open
+one on the thought that is not its source row now, and on any other thought
+that no longer holds that source (a take), whoever wrote it, and writes one
+unless one of that source and hash stands open or an operator closed one:
+one an operator withdrew or marked unavailable stays so for that source at
+that hash on that thought (a new hash is a new entry, and so is a take of the
+source to another thought), while one the import path replaced
+itself is written again when the source comes back to that hash (a revert, a
+take back). Each entry's mark is read, never stored:
+`gone` or `forgotten` for a thought entry whose thought is not there, `moved`
+for a verified import that is no longer its thought's source row (the
+canonical changed, the identity taken by another thought, or the row gone),
+`unavailable`. Append-only: a trigger refuses any UPDATE but a window's close,
+any DELETE but its thought's cascade, and TRUNCATE, for the owner too; a role
+holding INSERT on the table can still write a row directly, as with 173's
+and 176's records. The migration backfills a verified import entry for every
+`thought_sources` row without one open, its writer named `migration 190`,
+which the import path replaces when the source next moves. An
+`observed_at` is a day (its UTC midnight) or a time with its zone.
+`capture_thought` and `update_thought` take `upstreams` (at most 20),
+written after the thought in a write of their own as a support record is; a capture-only key may not name a `thought` or an `import` entry
+(`REFUSED_UPSTREAMS_SCOPE`). The derivation read and the backup are SMD-3895's
+PR 3. The support group gains SELECT, INSERT and UPDATE on the table and
+SELECT on `thought_sources`, the structure group the table's three, carried
+to the roles holding each; preflight's `upstreams` row checks the functions,
+the table and the grants. Needs 008, 053, 117, 139 and 173, refusing by name without
+them; a re-apply keeps the rows and re-creates none an operator closed. test-schema [172],
+test-rest-sql [54].
+
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
 runs: `docs/brain-coordinator.md`). A run is one call of a plugin operation,
 hook or task carried out as an n8n workflow, and `coordinator_runs` holds one
@@ -2854,8 +2950,16 @@ sweep refused for one run closes none. `prune_coordinator_runs(days)` (7 by
 default) deletes the runs closed longer ago, a root once every child of it is
 closed and as old. The `runs` group grants the four DML verbs on both tables to
 the REST core's role and no other group grants them; a plain `--grant` leaves
-it out, and nothing is carried to a role granted before 180. No server calls
-them yet: SMD-5501 opens, resolves and closes runs, and adds preflight's row.
+it out, and nothing is carried to a role granted before 180. The REST core
+opens a run, serves its input once per handle, and resolves a run's pair to its
+caller, holding the run's row through each of the pair's calls (SMD-5501 PR 1,
+`server-portable/core/runs.ts`). It closes a run, taking the input's row first
+and stamping the close after its wait for the run's calls in flight; makes a
+retry's handle; records the coordinator's report of an end; and its run sweep
+(`server-portable/core/run-sweep.ts`) closes each run past its deadline that
+nothing else closed and calls `prune_coordinator_runs` with
+`OB1_RUN_RETENTION_DAYS` (SMD-5501 PR 2). Preflight's `runs` row reads the
+tables and the role's grant.
 Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
 test-schema [163], test-upgrade [20dh].
 
@@ -3428,7 +3532,7 @@ and reads what the queue holds. It warns once the oldest row is a day old:
 sleep is not running, its pass stopped, or one period has held it that long.
 Sleep wants every group (`migrate.ts --grant <role>`), the pass the worker
 and capture groups among them. The reads label a closed window since 183;
-a valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
+187 lets a write state either end. A re-apply
 moves no window. test-schema [162].
 
 Migration 183 puts the valid window on the reads (SMD-2011's PR 2a).
@@ -3450,9 +3554,72 @@ one `until` came from; where the pass closed it, `until` is never before
 Preflight's validity row warns where `ob1_windows_of` is missing or closed to
 the server's role beside a body that carries the window (every page then
 carries `window: null`), and where the ledger records 183 and neither piece
-stands. 183 is `thought_validity`'s last definer: 149, 154 or 165 applied by
+stands. 187 is `thought_validity`'s last definer since: 149, 154 or 165 applied by
 hand over it puts back a read with no window, and preflight's validity row
 says so. A re-apply is a no-op. test-schema [166].
+
+Migration 187 lets a write state a thought's valid window (SMD-2011's PR 3).
+`capture_thought` and `update_thought` send `valid_from` and `valid_until` in the
+write event 046 validates; until 187 they reached the audit row alone. The stated
+end is kept in a column of its own, `thoughts.stated_until`, because the window
+has two things that can end it: `ob1_window_close` is the rule, the stated end or
+the earliest superseder's start, whichever comes first, and `valid_until` is what
+it gives. A write that states an end sets `valid_until` itself, reading the
+pointers standing and locking none of their rows; the pass, unchanged, reads the
+same rule, so a cleared pointer reopens the window to the stated end. In
+`update_thought` an absent key leaves an end, a JSON null clears it and a value
+states it; a start stated after the window's end moves the end with it
+(`end_moved` in the answer), and an end stated before the start the row states is
+refused, `WINDOW_ORDER`. A fresh capture's row takes the window its event states;
+a re-capture's keeps its own, as it keeps its provenance (035), and the answer
+says so (`window.written`). `ob1_windows_of` and `thought_validity` name no closer
+where the stated end came first, and give no start where none is stated and the
+window ended before the capture. No row is written and no grant moves. 187 is the
+last definer of `upsert_thought`'s two inserting forms, `update_thought`, the
+projector, the audit trigger, the queue's trigger, `ob1_window_close_of`,
+`ob1_windows_of` and `thought_validity`: an earlier file applied by hand over it
+puts back a body that drops a stated window, which preflight's `window pass` row
+names. A re-apply is a no-op. test-schema [169].
+
+Migration 185 holds an agent decider's approval to an operator's record of
+the text (SMD-5605, the maintainer's decisions of 2026-12-22). Since 176 an
+agent's record made a text trusted when every source it cites is, though none
+has to bear on the text: an agent manipulated by outside text could file a
+ticket from it and record it citing any operator-trust thought or vouched
+ticket, and an agent decider could approve text its own agent recorded.
+`ob1_agent_decider_rule` reads, for a text trusted by its sources, what an
+agent decider's approval of it breaks: `no_operator_record` when no open
+record of the text was written by a key of operator kind (the lower of the
+kind stored and the kind now) whose agent holds a key not revoked;
+`decider_recorded_text` when the decider's own agent has an open record of
+the text, or wrote one 176 would class outside and closed it itself (withdrew
+it, or replaced it with its own; `ob1_agent_decider_own_records`), with those
+records' ids; and `cited_ticket_breaks_rule` when a ticket any counted record
+of the text cites has copied text that breaks the rule itself for the same
+decider (no copy; or, not vouched for by the operator, no open operator-kind
+record, or one by the decider's agent that the second word counts), with the
+tickets' keys. Since the text is trusted by its sources, each such ticket is
+trusted already, so the rule reads only the ticket's records of two kinds, the
+operator's and the decider's agent's, with no class read and no recursion.
+None applies to a text the operator vouched for, whose vouch stands whatever
+another record says, nor to one not trusted, which `untrusted_text` already
+covers. A record of trusted sources the decider's agent withdrew counts for
+nothing, nor one another key withdrew: the operator's record is what keeps
+outside text out. 185 carries 176's `approve_ticket` and `ob1_approval_read`
+whole with the rule added, only for a decider not of operator kind: such a
+decider's approval of text trusted by its sources that breaks the rule is
+refused `AGENT_DECIDER_RULE`, with the words as `rules`, its agent's records,
+the cited tickets and the class, asked after `UNTRUSTED_TEXT`; and its
+approval is not live, the words in `not_live`, while the rule does not hold,
+so an operator's record withdrawn, a record by the decider's agent made after
+the approval, or a cited ticket's text that stops passing suspends it. An
+operator's approval reads no provenance, as before. A rule that an operator
+wrote a cited source would close nothing, an operator-trust thought being an
+operator key's by definition. Once 185 is applied, an open agent approval of
+text trusted by its sources reads not live unless the rule holds for it. Three
+new functions: the rule, the own-records helper and the cited-ticket test both
+call. Needs 115, 174 and 176; no grant is new; a re-apply is a no-op.
+test-schema [168], test-upgrade [20di].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
@@ -3995,7 +4162,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_facets` (042) | `SELECT, UPDATE` — the delete guard reads the citations that name a thought and, detaching, writes them, on every delete |
 | | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read resolves a bare key by it (SMD-3887 PR 3b-1). 153 carries it to every role reading or writing `thought_facets` |
 | | `ob1_agents` (046) | `SELECT` — the audit trigger reads the key's kind on every write that carries an actor (SMD-1730) |
-| | `ob1_window_queue` (179) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, and on a delete of a row holding one or named by one, and queues the thought whose valid window may move (SMD-2011). A write that moves no window returns before the insert, so without it those writes alone fail. 179 carries it to every role inserting into `thoughts` |
+| | `ob1_window_queue` (179) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, on a delete of a row holding one or named by one, and, since 187, on an edit that moves a stated end or a start beside one, and queues the thought whose valid window may move (SMD-2011). A write that moves no window returns before the insert, so without it those writes alone fail. 179 carries it to every role inserting into `thoughts` |
 | | `ob1_embedding_snapshot` (060) | `SELECT, INSERT, UPDATE` — the snapshot trigger upserts the row's vector under its key on every write of a vector, a label or a key (SMD-2116). `ob1_project_thought_event` and `ob1_refresh_thought_vector` keep PUBLIC's EXECUTE, as the SECURITY INVOKER writers that call them require; the audit trigger holds what either may do, and a replay is the owner's |
 | | `derivations` (061) | `SELECT, INSERT, UPDATE, DELETE` — the vector lineage trigger upserts the vector's row (and deletes it when the vector is cleared) on every write; the write functions upsert the windows' and the tags' rows and delete a replaced set's; `record_thought_entities` and `record_supersession_proposal` write theirs as the caller too, so the workers' role reads the same row (SMD-1731) |
 | | `ob1_ticket_head` (068) | `SELECT, INSERT, UPDATE, DELETE` — 068's triggers reconcile the node_state projection as the writer on a write that moves an issue key, a ticket's status or watermark, or a `supersedes` pointer, and `node_lifecycle()` reads it (SMD-2256); a plain capture never touches it |
@@ -4005,7 +4172,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | **server** — the server's soft extras, beyond capture; never fatal to a bare capture (the `SELECT` on `ob1_agents` 046 made hard is in capture, above), but `resolve_agent` *upserts* the agent tables, so attribution needs the writes, not just `SELECT` | `ob1_config` (006) | `SELECT` |
 | | `ob1_agents` (010) | `SELECT, INSERT, UPDATE` |
 | | `ob1_agent_keys` (010) | `SELECT, INSERT, UPDATE` |
-| | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
+| | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it. The approvals read needs it outright: 174's `ob1_approval_copy` reads a ticket's copy here under the caller's role, and since SMD-5658 the server's own `ticket_approvals` read with `include_text` reads the copy's text here too |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680), and the listing is refused — over MCP its reply names this grant, not the migrations (SMD-4632). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
 | | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through `review_settled_part` (151's, under 171's argument list), which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 163's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` and the search and list pages read the accepted parts standing on a thought through 164's function, which runs as the caller (SMD-4446 PR 3c); the validity read takes a part's lineage row by its part (154) and marks a thought with its accepted parts (165); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", a fetch and a page go on with `settled: null` (over MCP each also says the parts were not read), the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
@@ -4031,6 +4198,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `subject_repo_settings` (153) | `SELECT, INSERT, UPDATE` — the operator's subject-key repository (SMD-3887): a subject writer reads it to scope its keys (`record_thought_subjects` since 153, for the sweep and every subject pass), and `set_subject_repo`, which runs as the caller, writes it and maps the standing keys, a trigger holding the write to an operator key by its agent id. 153 carries these to every role writing both `thought_facets` and `thought_sources`, this group's mark |
 | | `board_findings_posted` (087) | `SELECT, INSERT` — board-sync's findings step (`board-findings.ts`, SMD-2681) reads it for the daily cap and to post nothing twice, and inserts a row per ticket pair and word after Linear answers |
 | | `supersession_proposals` (029) | `SELECT` — the proposal queue the findings step posts from (the server group holds it too, but with it UPDATE on `ob1_agent_keys`) |
+| | `thought_upstreams` (190, SMD-3895) | `SELECT, INSERT, UPDATE` — `ingest-structure.ts` keeps the thought's own import as a verified upstream entry after its source row (`record_import_upstream`), closing any writer's that no longer matches it, the backfill's included. Soft: without it the entry is not written (under a savepoint) and the structure stands, the run's summary counting it `not written no_upstreams_grant` |
 | **querylog** — the opt-in query log (`OB1_QUERY_LOG=on`, off by default, SMD-1295); the server writes it only when enabled, and only inserts | `query_log` (034) | `INSERT` |
 | **jobs** — the durable async job registry (069, SMD-2318): the server writes a row per long-running job as the in-memory registry moves it along (INSERT on start, UPDATE on each state change, SELECT for the poll's read-back after a restart or an eviction), and the owner or a scheduler prunes terminal rows with `prune_jobs` (DELETE). Soft like the query log — without it the async handles fall back to the in-memory registry (SMD-2273), so a role missing it is not refused, only less durable | `jobs` (069) | `SELECT, INSERT, UPDATE, DELETE` |
 | **pages** — the page store (064, SMD-1812): a role that writes pages through `upsert_page`, `write_page_section`, `accept_page_section`, `reject_page_section`, `release_page_section`, `lock_page_section` and `delete_page_section` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function) — beside `capture`, since a page is a thought and the store writes it through `upsert_thought` / `update_thought` and records lineage in `derivations`. A page's rows go with its thought's delete, whose cascade runs as the owner | `pages` (064) | `SELECT, INSERT, UPDATE` |
@@ -4064,7 +4232,9 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
-| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
+| | `thought_upstreams` (190, SMD-3895; a thought's upstream entries, written through `record_thought_upstreams` and `withdraw_thought_upstream` and read through `thought_upstreams` — append-only but for closing a window: any other UPDATE, a DELETE but its thought's cascade, and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` — capture_thought's and update_thought's `upstreams`, `withdraw_upstream` and `thought_upstreams` (SMD-3895 PR 2). Soft as the record: without it the entries are not written, the thought standing, its reply's `upstreams` saying `UNAVAILABLE`, `no_upstreams_grant` |
+| | `thought_sources` (053) | `SELECT` — every read of 190's entries reads it for a verified import's `moved` mark (the thought's own source row) |
+| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180: a REST core whose role lacks what closing a run needs on the two tables sweeps none, saying so once, and preflight's `runs` row names the group where a `run` or `coordinate` key is listed and the role lacks it (SMD-5501). Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `coordinator_run_inputs` (180; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
@@ -4324,7 +4494,7 @@ another writer moved and embeds it again, vector or not.
 OB1_EMBEDDING_MODEL=bge-m3 bun reembed.ts --url postgres://… --switch-model
 bun reembed.ts --url … --status              # where the pass stands
 bun reembed.ts --url … --dry-run             # what a run would do; writes nothing
-bun reembed.ts --url … --job reembed:x@1024:ctx   # a backfill under the same model (keep the reembed: prefix — preflight reports by it)
+bun reembed.ts --url … --job reembed:x@1024:ctx   # a backfill under the same model (the reembed: prefix is required — preflight reports by it)
 bun reembed.ts --url … --retry-failed        # failed rows back into the pool first
 bun reembed.ts --url … --retry-fallbacks     # …and the rows stored with a head window (below)
 bun reembed.ts --url … --follow [SECONDS]    # then poll every SECONDS (15 bare), pooling again at each, until a signal (SMD-2679); refused, exit 2, under a model name or --job its heartbeat row cannot carry — run it once instead (SMD-3486)
@@ -4432,9 +4602,15 @@ the server sends, and 009 or 036 re-applied by hand puts the two-argument form
 back beside it) — and `updated_at
 trigger` that 001's trigger is still enabled after 021's backfill held it off. `--status` and the end of a run print `preflight will
 warn until this finishes:` with the same counts, so the two never disagree. A
-`--job` key without the prefix is accepted and noted: preflight will not report
-it. A key whose model is no longer the recorded one — a switch abandoned or
-reverted — is reported as such, with its two remedies: finish that switch in
+`--job` key without the prefix is refused in every mode — a run,
+`--retry-failed`, `--retry-fallbacks`, `--accept-failed`, `--retire`,
+`--status` and `--dry-run` alike — with `--retire`'s words (`Refusing --job
+<key>: its key does not start with reembed:, so it is another tool's pass, not
+this one's. Nothing was written.`), exit 2, before anything is written: every
+reader and writer is scoped to the key alone, so another tool's key would put
+the requeues and the pool over that tool's rows (SMD-1311). A key whose model
+is no longer the recorded one — a switch abandoned or reverted — is reported as
+such, with its two remedies: finish that switch in
 its own environment, or retire its record with `--retire <key>`, which refuses
 the recorded model's keys, another tool's, an empty one and one with a live
 lease. A row the provider refuses permanently — a content filter, say — is the
@@ -4728,9 +4904,11 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
 `db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a
-second call) — ~29,000 estimated tokens of text at the default window, and
-under twice that at most for a thought of more than one window, since `chunk.ts`
-fills a window with whole words and the last may run past the size. The bound
+second call) — ~29,000 estimated tokens of text at the default window, since
+`chunk.ts` closes a window before the word that would pass the size and cuts a
+run with no whitespace by characters (SMD-1974); before SMD-1974 a window could
+run past the size by the word that filled it, and a thought of more than one
+window could send under twice that. The bound
 was sized at four times the longest thought on the maintainer's brain; ingested
 documents broke that, and on one pass 8 of 53 thoughts (PDFs and pages of 26
 to 74 windows) were failed before any call with nothing in the graph. A
@@ -4744,19 +4922,18 @@ prefix only), 0 failed`) and list each with its caveat; `--dump`'s line carries
 `coverage`. Raise `OB1_EXTRACT_MAX_WINDOWS` and run `--retry-partial`: the rows
 go back to the pool and `record_thought_entities` replaces the prefix's rows
 with the longer reading's. A row failed by the old rule (`over
-EXTRACT_MAX_WINDOWS (24); not extracted`) comes back with `--retry-failed`. A
-run `chunk.ts` cannot split (SMD-1974) — a whitespace-free blob — is sent
-whole however long, in one window or, carried by the overlap, in two, and
-nothing bounded it until this; the windows now meet a text bound,
+EXTRACT_MAX_WINDOWS (24); not extracted`) comes back with `--retry-failed`.
+Until SMD-1974 a whitespace-free run — a pasted blob — was one window to
+`chunk.ts` however long, sent whole in one window or, carried by the overlap,
+in two, and nothing bounded it until this; the windows meet a text bound,
 `OB1_EXTRACT_MAX_WINDOWS` windows' worth, in which a window of twice the size
-or more (only such a run makes one) counts its whole length and any other its
-length up to the size (a filling word past it, or unspaced CJK prose just over
-it, is not a run), and the window that passes it is cut there, with a caveat
-saying so. A single call's size over a window stays SMD-1974's. The prompt
+or more counts its whole length and any other its length up to the size, and
+the window that passes it is cut there, with a caveat saying so. Since
+SMD-1974 `chunk.ts` cuts such a run by characters, so every window it makes
+is within the size, a blob is extracted in windows like any long thought, and
+the text bound is a backstop no window of its making reaches. The prompt
 version is unchanged: a whole extraction is what it was. What changes is a
-thought over the count, which stored nothing and now stores its opening, and a
-thought whose runs pass the text bound, which was sent whole and is now cut at
-it.
+thought over the count, which stored nothing and now stores its opening.
 
 **A malformed window is left out, not the thought (SMD-2260).** A windowed
 thought some of whose windows the model answers with something other than JSON
@@ -5342,7 +5519,9 @@ covers preflight's probes and the evals' own diallers, which still run under it.
 **Identity.** The worker authenticates like any client: `OB1_WORKER_KEY` is a
 raw access key whose hash is in `MCP_ACCESS_KEYS`, resolved through
 `resolve_agent` to a stable agent id that every mention and edge it writes
-carries. A revoked key refuses to run. Without a key the rows carry NULL and the
+carries. It must be a `capture` or `write` key: a `read` key, which the server
+lets write nothing, exits 2 before anything is claimed, its message naming the
+key and its scope (SMD-2667). A revoked key refuses to run. Without a key the rows carry NULL and the
 run says so once. It writes no `thought_audit` rows, because it never mutates
 `thoughts`; the edit and delete that feed it are audited as the tools that made
 them.
@@ -5737,26 +5916,93 @@ tier gives each pair's verdict, not the judge:
   underscores at a word's edge and a `#` or `>` run opening a word go (not
   `#433`, whose hashes need a space, nor `>=`), an inline link keeps its text
   and loses its target, and struck text goes with its `~~`, read as withdrawn.
-- **Version 7 is the pass's** (`@p4d7`, SMD-4529): version 6, each quote
-  read back off one fold of the text that keeps where each folded character
-  came from ("How a run is found", below), where version 6 searched
-  candidate runs. The writer is asked the same. The run a part's row holds
-  changes for some quotes, and a part the search lost is recorded, so a
-  judgement records otherwise and the key moves: on a brain that runs decide
-  mode the upgrade starts a fresh pass over every thought. A part judged
-  again to the same run stands. One whose run changed is recorded anew
-  beside the earlier row, which stays pending where its texts have not
+- **Version 8 is the pass's** (`@p4d8`, SMD-5667): version 7, with two
+  rules more for the writer and one more test of a part.
+  - **The rules.** Work on a branch or in a local commit is not the change
+    made: a to-do, a bug, a request or a work item is settled when the other
+    thought reports the change merged, released or closed. And one statement
+    holds one claim: of a list, only the settled items are copied, each alone.
+    A review of the canary's 660 recorded parts had refused parts of both
+    kinds. The rules were frozen before their one full run (their sha256 is
+    `PARTS_RULES_SHA256`).
+  - **A statement that is the only run of its words.** A part is recorded
+    only when its statement stands once in its thought, read as the quote
+    check reads (`evidenceRuns`). A read shows a part at one run of its
+    words, the first in most texts (below, the listing's place). Of those 660
+    parts 16 quoted words with a second run: 12 said one claim twice, and 4
+    named another item at the other run (a status phrase used for four
+    tickets in one note). The maintainer chose that from version 8 such a
+    statement is dropped, whichever of the two it is; the 16 recorded stand.
+    A dropped part is in the dump (`more_runs`), and its statement is kept as
+    an aside, so a part that waits on that statement is not removed.
+  - **Measured** (2026-12-23, the 27B as the pass calls it, the canary's 381
+    marked pairs and version 5's 41): 8 of the 9 local-only parts and 2 of the
+    4 mixed lists are no longer named. All 13 are in the 40 pairs the wording
+    was tried on, and no other pair holds a part refused for either reason
+    (the first reading's 90 refusals carry no reason, and kept parts were not
+    classed), so this is not a held-out result. The rules also change which
+    other statements the writer names: 97 kept parts are not named again, and
+    110 new parts stand (163 are named). Read blind, once each, 96 of the 97
+    and 83 of the 110 were good, so the parts that stand went from 78% good to
+    80%. The run's two registered bars counted marked parts named again and
+    standing, and were missed (406 of 514; 18 of the maintainer's 29, where
+    version 7's rules reach 24). The maintainer shipped the rules over them on
+    that reading. A sentence telling the writer to copy until its words stand
+    once was tried and taken out: of 16 such statements the writer named 13 by
+    the same short quote and 1 by a longer one.
+  - **A whole and a second run.** The part that shows a whole must stand: the
+    whole is written beside that part's row, so a statement with a second run
+    shows none. A part against a whole need only pass both quotes and be read
+    back: one dropped for a second run still holds the whole back.
+  - **Not counted:** a run in struck text. The test counts runs in the pass's
+    fold, which drops struck words, and the listing places a statement in the
+    raw text, so it can show a part at a struck run.
+  - **The key moves:** on a brain that runs decide mode the upgrade starts a
+    fresh pass over every thought. A part an earlier version recorded stands,
+    a repeated statement among them: the store keys a part by its pair, its
+    side and its statement, and no migration removes one for a second run.
+    - A pending part at unmoved texts stays pending under its old key,
+      whether version 8 names its statement again or not: the 8 of 9
+      local-only parts and the kept parts it no longer names among them. The
+      run summary's "already held" count and the dump's `result: "stands"`
+      (`OB1_SLEEP_DUMP_DIR` or `--dump`, set before the first pass) are the
+      only record of which it named again, but for a pair whose relation or
+      proposal version 8 records: that row's recipe holds every part read.
+    - A part that waits, stale or pending at a moved text, is settled as
+      before: replaced where version 8 records its statement, removed where
+      it does not name it. Version 8 names fewer of the old statements, so
+      more are removed than a version 7 judgement would have removed.
+    - A waiting part version 8 names again with a second run is kept, and
+      its thought's claim fails, the second run among the causes its words
+      list. No run retries it of itself: `--retry-failed` or the
+      `retry_failed` tool does, and so does a rebuild that requeues the
+      thought under the part's own key. Each fails the same way until the
+      text is edited, the pair is no longer judged, or a reviewer decides
+      the part and the claim is retried. It is kept where its row holds the
+      run the pass reads back; where the edit added a shorter run, or an
+      earlier one as short, in other characters (a plain run beside the
+      row's bold one), the row is removed as one not named.
+- **Version 7** (`@p4d7`, SMD-4529), whose reading of a quote version 8
+  keeps: version 6, each quote read back off one fold of the text that keeps
+  where each folded character came from ("How a run is found", below), where
+  version 6 searched candidate runs. The writer is asked the same. The run a
+  part's row holds changes for some quotes, and a part the search lost is
+  recorded, so a judgement records otherwise and the key moves: on a brain
+  that runs decide mode the upgrade starts a fresh pass over every thought. A
+  part judged again to the same run stands. One whose run changed is recorded
+  anew beside the earlier row, which stays pending where its texts have not
   moved: migration 154 removes an undecided part only where they have, and
   leaves what a later decide version does with an earlier one's parts
   undecided. On the canary every pending part, 85 of 85, read back to its
   stored run, both quotes (2026-12-15).
-- **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer version 7 keeps:
-  version 5's tier call, floor and link step, and a writer that names the
-  settled parts. The maintainer marked every proposal version 5 had made on
-  the canary: of 41, 2 were right as a whole, 32 right about a part and 7 neither
-  (`docs/subject-anchored-claims.md`, rows 8 to 11).
-  - **The question** is SMD-3340's frozen rules, in the pass character for
-    character; a test holds their sha256 (`PARTS_RULES_SHA256`). It asks for a
+- **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer versions 7 and 8 keep
+  (8 with two rules more): version 5's tier call, floor and link step, and a
+  writer that names the settled parts. The maintainer marked every proposal
+  version 5 had made on the canary: of 41, 2 were right as a whole, 32 right
+  about a part and 7 neither (`docs/subject-anchored-claims.md`, rows 8 to 11).
+  - **The question** is SMD-3340's frozen rules (and since version 8
+    SMD-5667's two more), in the pass character for character; a test
+    holds their sha256 (`PARTS_RULES_SHA256`). It asks for a
     list of parts, each a statement in one thought that the other shows is no
     longer true or no longer open, with the words that show it, one of eight
     words and a reason; and for whether either thought falls whole, which the
@@ -5785,10 +6031,11 @@ tier gives each pair's verdict, not the judge:
     cap and not read.
   - **A part is recorded when both its quotes check out** (above; SMD-4442
     decides a rule for parts) **and both are read back in their thoughts' own
-    characters** (next). It is one call of `record_settled_part` (below) of
-    its own, at the fingerprints of the texts the pass read: a proposal for
-    review, both thoughts standing. A statement named twice in one answer is
-    written once.
+    characters** (next), and since version 8 when its statement stands once
+    in its thought ("A statement that is the only run of its words", above).
+    It is one call of `record_settled_part` (below) of its own, at the
+    fingerprints of the texts the pass read: a proposal for review, both
+    thoughts standing. A statement named twice in one answer is written once.
   - **A row holds its thoughts' own characters, or there is no row.** The
     writer types straight quotes for curly ones, a hyphen for a dash, and no
     markdown; the store reads a statement's exact characters, folding case
@@ -5939,18 +6186,21 @@ tier gives each pair's verdict, not the judge:
     the pool unrecorded; anything else is the thought's.
   - **A whole-thought proposal** is written only when the writer says a
     thought falls whole and a part in that thought stands: both its quotes
-    checked out and were read back. That part is the proposal's evidence, as
+    checked out and were read back, and since version 8 its statement stands
+    once in its thought. That part is the proposal's evidence, as
     the two quotes were through version 5, and the proposal is recorded as
     before, at the tier's P(outdates). Its reason is that part's, said to be
     one part's. The parts are recorded beside it: a reviewer who rejects the
     whole can still accept them. A whole said with no such part proposes
-    nothing. Nor does one said against a part of the other thought that
-    stands: such a part shows that the thought said to fall holds a later
-    statement, which the rules' own test for a whole excludes. The whole is
-    held back, its parts are recorded all the same, each one's lineage says
-    so (`against`), and the summary counts it (the maintainer's decision,
-    2026-11-22). A whole is still proposed when its only such part is one a
-    reviewer rejected before: that rule is put to the maintainer.
+    nothing. Nor does one said against a part of the other thought that is
+    shown (both quotes checked out and read back, whether it stands or,
+    since version 8, was dropped for a second run): such a part shows that
+    the thought said to fall holds a later statement, which the rules' own
+    test for a whole excludes. The whole is held back, its parts are recorded
+    all the same, each one's lineage says so (`against`), and the summary
+    counts it (the maintainer's decision, 2026-11-22). A whole is still
+    proposed when its only such part is one a reviewer rejected before: that
+    rule is put to the maintainer.
   - **Otherwise** the pair takes the tier's best verdict that proposes
     nothing, as a declined proposal did, and its relation under the same
     floor.
@@ -5975,13 +6225,14 @@ tier gives each pair's verdict, not the judge:
     - The summary has a line for the writer's calls: with a settled part,
       with no part named, with parts named and none that stands, unparsed,
       and the wholes it said: how many were proposed, and how many were held
-      back by a part that stands the other way. It counts judgements: a pair
+      back by a part shown the other way. It counts judgements: a pair
       judged again after a put-back is counted again.
     - A second line has the parts read, by what became of each: recorded
       (with those written in place of an earlier judgement, which leave one
       row for two writes), already held (with those a reviewer rejected), a
       quote that did not check out, not read back in the thought's own
-      characters, named twice, a thought gone, a text moved, refused, or a
+      characters, named twice, a statement that stands more than once in
+      its thought (version 8), a thought gone, a text moved, refused, or a
       write that failed. Those add up to the parts read. Items that were no
       part, and items past the twelve, are counted apart.
     - A thought the pass put back is counted on the run's first line, apart
@@ -5996,13 +6247,13 @@ tier gives each pair's verdict, not the judge:
       judges it again.
   - **Kept only in the dump:** an item that was no part and an unparsed
     answer are in no table. A part that was not recorded, its quote failed or
-    not read back, is in a table only where the pair's proposal or relation
-    is recorded: that row's recipe holds every part read. A pair the writer
-    is asked about usually holds no relation, the tier's outdates leaving the
-    relation words under the floor, so its judgement is then in the database
-    only through its recorded parts. Set `--dump`, or `OB1_SLEEP_DUMP_DIR`
-    for the sleep scheduler, before the upgrade to keep the rest: the fresh
-    pass judges each pair once.
+    not read back or its statement standing more than once, is in a table
+    only where the pair's proposal or relation is recorded: that row's recipe
+    holds every part read. A pair the writer is asked about usually holds no
+    relation, the tier's outdates leaving the relation words under the floor,
+    so its judgement is then in the database only through its recorded parts.
+    Set `--dump`, or `OB1_SLEEP_DUMP_DIR` for the sleep scheduler, before the
+    upgrade to keep the rest: the fresh pass judges each pair once.
   - **How long:** SMD-3340's test run asked the 27B for parts on 41 pairs in
     866 s, about 21 s a pair the writer is asked about, beside the link
     step's 14.3 s. It is asked only where the tier's top verdict is outdates
@@ -7254,7 +7505,8 @@ stale, which is a rebuild's mark, or pending at a text that has moved.
     step's;
   - a part whose statement the answer names again in an item that makes no
     row. Such an item is one whose quotes fail the check or are not read
-    back in the thought's own characters, one that is no part by its shape
+    back in the thought's own characters, one whose statement stands more
+    than once in its thought (version 8), one that is no part by its shape
     (a word outside the eight, no side, a quote or the reason missing), or
     one past the twelve an answer is read to. The writer still names the
     statement, the pass cannot record what it said of it, and a removal is
@@ -7420,8 +7672,11 @@ other pairs asked again at every run, and the pair was left once more.
   pair and so a decide-mode pass's. A status line that reads a failed claim
   under a decide-mode key says its retry is in decide mode.
 
-**Identity** as `extract-entities.ts`: `OB1_WORKER_KEY` a key whose hash is in
-`MCP_ACCESS_KEYS`; proposals carry the resolved agent id, and a decision is
+**Identity** as `extract-entities.ts`: `OB1_WORKER_KEY` a `capture` or `write`
+key whose hash is in `MCP_ACCESS_KEYS` — a `read` key exits 2 before anything
+is claimed, and before a decision (`--accept`, `--reject`, `--accept-part`,
+`--reject-part`) is recorded, so a person's own key given for a decision must be one of those
+two scopes too (SMD-2667); proposals carry the resolved agent id, and a decision is
 recorded on the proposal's row under the key's name, agent and kind (114,
 SMD-2608) — an accept, and a reject that clears a pointer, are audited under the
 key's name with the pass key as session too. Without it the run says so and
@@ -8678,7 +8933,7 @@ bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the pr
 bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
 bun bio-profile.ts --url postgres://…                                 # subject "self": every person's notes are sources
 #   --name TEXT (matched in each source's text, and the profile's subject, in any case; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 written, printed (--dry-run), nothing to write from, or the profile tiered restricted and left as it is · 1 nothing written: the egress gate refused every source, the previous profile or one of its sources, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused; also 1 when the profile was written but the run failed after it, or the database errors · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be in MCP_ACCESS_KEYS), or a sensitivity_tier column the role may not read
+#   exits 0 written, printed (--dry-run), nothing to write from, or the profile tiered restricted and left as it is · 1 nothing written: the egress gate refused every source, the previous profile or one of its sources, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused; also 1 when the profile was written but the run failed after it, or the database errors · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be a capture or write key in MCP_ACCESS_KEYS: a read key is refused, a dry run's too), or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
@@ -8757,8 +9012,8 @@ step 4) is still the plan. One run writes one subject's profile:
   `backfill_thought_types()` and its `source_type` column unset, as every core
   write leaves them; the vendored worker set them, and `importance`, by a raw
   write. The database URL is the authority, as for every `db/` script: the
-  worker key names the writer, and a read-scoped one writes too, where the
-  vendored worker took only a dry run from it.
+  worker key names the writer, and a read-scoped one is refused, exit 2, a dry
+  run included (SMD-2667), where the vendored worker took a dry run from it.
 - **Its support record** (SMD-3896 PR 3, `docs/support-records.md`), written
   once the profile's write has committed, in a write of its own as the worker
   key: relation `summarises` for each source the model was given this run, all
@@ -8793,7 +9048,7 @@ bun metadata-norm.ts --url postgres://…                    # a batch of 20 re-
 bun metadata-norm.ts --url … --limit 100 --max-calls 0     # a larger batch, no cap on rows asked
 bun metadata-norm.ts --url … --retry failed,unread         # ask again the rows those marks set aside
 #   --limit N (1–100, 20)   --max-calls N (rows asked a run, each with its retries, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --retry MARKS (failed, unread, unsure, held: those marks cleared first, so their rows are asked again; a dry run clears none)   --dry-run
-#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row refused by the model (its length, a content filter: marked failed), an answer with no JSON object or no confidence in it (marked unread), a fault every row would meet (a timeout, a body that is no JSON, a 4xx, an empty answer or one the token budget cut off: the run stops there, nothing marked but the row's count of stops), update_thought refusing a write for a reason other than a stale stamp or a deleted row (the run stops there), an empty batch with refused rows stopping the read short of older candidates, or, under deny with no allow term at all, the gate refusing every candidate · 2 usage (an unknown --retry mark among it), the URL or a database that does not answer, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list (or that is revoked, or set with MCP_ACCESS_KEYS unset), allow terms no call of this run carries (actor: with no worker key, plugin:) under deny with an endpoint not on this box, or a sensitivity_tier column the role may not read
+#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row refused by the model (its length, a content filter: marked failed), an answer with no JSON object or no confidence in it (marked unread), a fault every row would meet (a timeout, a body that is no JSON, a 4xx, an empty answer or one the token budget cut off: the run stops there, nothing marked but the row's count of stops), update_thought refusing a write for a reason other than a stale stamp or a deleted row (the run stops there), an empty batch with refused rows stopping the read short of older candidates, or, under deny with no allow term at all, the gate refusing every candidate · 2 usage (an unknown --retry mark among it), the URL or a database that does not answer, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list (or that is revoked, of read scope or a service's, a dry run's too, or set with MCP_ACCESS_KEYS unset), allow terms no call of this run carries (actor: with no worker key, plugin:) under deny with an endpoint not on this box, or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/metadata-norm`'s stopgap port (SMD-3319,
@@ -8885,8 +9140,9 @@ plan. One run re-types a batch:
   and the row's count of stops, through `update_thought`, before the run reads,
   so their rows are asked again. The worker key (or `metadata-norm`) is the
   actor and this script the door; as for every `db/` script, the database URL
-  is the authority, and a read-scoped worker key writes too, where the vendored
-  worker took only a dry run from it. On a brain that has
+  is the authority, and a read-scoped worker key is refused, exit 2, a dry run
+  included (SMD-2667), where the vendored worker took a dry run from it. On a
+  brain that has
   `schemas/entity-extraction`'s `consolidation_log`, each change also writes a
   row there, as the recipe's did: the change's shape (the old and new type,
   `type_raw`, the count of topics added, the confidence), none of the row's
@@ -8989,7 +9245,9 @@ needs `--key-from` beside it, as another brain refuses the canary's key, or
 `--key-file`, a file holding that brain's key alone (a scratch brain no
 connector names; SMD-3379 PR 3b-3b). A
 stack's own endpoint is `/mcp` on its `SERVER_PORT` (8000 by default). Stable's `/canary/mcp` is no canary's: it is the proxy's
-404 from v2.0.0 (SMD-3101).
+404 from v2.0.0 (SMD-3101). A redirect from the endpoint is not followed, so the
+key goes to no other origin: a 3xx at `initialize` is said as `refused initialize
+(HTTP 3xx)` and no probe is written (SMD-4380).
 
 Captures are real writes:
 - **Which brain:** it runs only against a brain whose `brain_info` says tier
@@ -10105,7 +10363,7 @@ and a `pg_dump`/`pg_restore`, `pg_dump` at a major version of at least both
 servers' (the source's for the dump, `--to`'s for the probe), and
 no image the stack runs has both — the pgvector image has the client and no Bun,
 `oven/bun` the reverse. **`deploy/tier.sh` is the runnable form** (SMD-2036): it
-builds `db/tier.Dockerfile` (`oven/bun:1.4.3-alpine` + `postgresql16-client`, the
+builds `db/tier.Dockerfile` (`oven/bun:1.5.0-alpine` + `postgresql16-client`, the
 stack server's major) as `<project>-tier` and runs this checkout's `tier.ts` in
 it (the code as git lists it, copied in, never mounted), so a refresh migrates
 forward with the tree it was run from —
@@ -10756,12 +11014,13 @@ page, which Brain Checks writes on every push to main (SMD-3614).
 ```bash
 ./with-postgres.sh bun test-schema.ts       # the migrations section by section, on a throwaway PostgreSQL 16 (on PGlite until SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
-OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
-OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
+OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard — [1] and every section SHARDS does not list (SMD-3048)
+OB1_LIVE_SHARD=restb ./with-postgres.sh bun test-live.ts    # each Brain Checks cell runs four shards side by side, each on its own Postgres (SMD-5765)
+OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts
 OB1_LIVE_SHARD=long ./with-postgres.sh bun test-live.ts
-OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38s], the subject sweep under sleep, alone at first (SMD-3306 PR 6b-2); since SMD-4882 [38p], [50]-[52] and four short sections, with [38s] back in the rest
-OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10] from the rest, which was the longest cell by ~110 s, and [38b] from long (SMD-4366); [38y] from sleep (SMD-4538)
-OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
+OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38p]; sweepb has [38q], its later cases (SMD-5764), [50]-[52] and four short sections
+OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10]; claimsb has [38b] and [38y]
+OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # [10h]; extractb has [10i], its later cases (SMD-5764); an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
 ./with-postgres.sh bun test-search-path.ts  # pgvector installed OFF the search_path (managed-Postgres shape)
 bun test-cli.ts                             # every script's flags through cli.ts — no database
 bun test-connect.ts                         # every script's connection through connect.ts — no database
@@ -10983,7 +11242,16 @@ sentence. **Identity** (`extract-entities.ts` and `consolidate.ts`):
 `workerIdentity` checks `OB1_WORKER_KEY` against `MCP_ACCESS_KEYS` and resolves
 it through the store's capped path (`SqlStore.resolveAgent`, which bounds
 `lock_timeout` — the raw call the workers ran did not), refusing a revoked key
-and warning when none is set. **Errors and actors:** one `classifyError`
+and warning when none is set. `OB1_WORKER_KEY` must be a `capture` or `write`
+key: a worker writes under its key's agent, and a `read` key, which the server
+registers no write tool for, is refused before the registry is asked, in every
+mode that resolves a key (`bio-profile.ts`'s and `metadata-norm.ts`'s
+`--dry-run` included; a claim pass's `--dry-run` and `--list` resolve none, as
+before), its message naming the key and its scope and that a `capture` or
+`write` key works; every worker that resolves a key exits 2 on it,
+as on a service's key (`forward`, `run`, `coordinate`). Where `MCP_ACCESS_KEYS`
+lists the key's hash twice, the first record of a `capture` or `write` scope is
+taken (SMD-2667). **Errors and actors:** one `classifyError`
 classifies a provider error into thought / transient / fatal for both workers
 (extract adds the `max_tokens`→fatal rule as an option; a `--follow` worker
 reads a provider error through `fault` instead, on `followClassify`, SMD-2636 PR 3a), and `consolidate.ts`,
@@ -11073,13 +11341,19 @@ first, and each says why it matters: its level and where it came from, its due
 time or overdue. A brain before migration 122, or a priority read that fails (a
 role without the priority group's grants, a refused operator's setting), leaves
 the share by recency, and the run says why; `importance`, which any key could
-set on its own rows, is retired (SMD-2653). `test-weekly-digest.ts` holds the pick, the
+set on its own rows, is retired (SMD-2653). Before the worker key is resolved
+(its registry write) or anything read, the run asks the connection which
+database it reached, and one that is not the URL's (an exported `PGDATABASE`
+beats it in Bun's client) is refused, exit 2, the refusal naming the two
+databases and nothing else of the URL (SMD-4505, as `lint-sweep.ts` does).
+`test-weekly-digest.ts` holds the pick, the
 priority read's fallbacks, each pick's reason, the
-chunking and the gate over a digest subject (the drop-the-gate mutant and each
-allow term); `test-live.ts` [36] the sink end to end — a stub that records zero
+chunking, the gate over a digest subject (the drop-the-gate mutant and each
+allow term) and that refusal over a stub connection, the key's lookup never
+called; `test-live.ts` [36] the sink end to end — a stub that records zero
 Telegram sends under deny and one when allowed, an Urgent ticket's row and an
-overdue item leading the prompt before newer rows, and a burst stated Urgent kept
-to its share.
+overdue item leading the prompt before newer rows, a burst stated Urgent kept
+to its share, and `PGDATABASE=template1` refused with no agent registered.
 
 ```bash
 bun weekly-digest.ts --url … --output stdout                 # synthesize + print; no send hop

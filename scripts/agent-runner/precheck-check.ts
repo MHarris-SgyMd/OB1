@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gql } from "../../db/linear-api.ts";
 import { sha256Text, type Config, type Fetch, type Runner } from "./facts.ts";
-import { DEFAULT_LIMITS } from "./gates.ts";
+import { DEFAULT_LIMITS, HOURS } from "./gates.ts";
 import { REASON_CAP, REASONS_SAID, REWORK_ADDED_AGAIN, entityNotFound, prePublishCheck, preRoundPushCheck, roundLabelsOf, roundTicketReasons, roundWorkReasons, sayReasons, ticketReasons, withoutOwnWork, withoutRoundWork, workReasonsFor, type Briefed, type LeftIn, type OwnWork, type RoundLabelIds, type RoundLabels, type RoundPrecheckDeps, type RoundWork } from "./precheck.ts";
 import { RUN_RECORDS_LIMIT, type BranchPrs, type Claim, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
@@ -136,7 +136,7 @@ export async function selfCheck(): Promise<number> {
   await ok(() => { const r = withoutOwnWork(facts({}, { unreadable: "down" }), OWN_WORK).claims("SMD-9"); return "unreadable" in r && r.unreadable === "down"; }, "claims that couldn't be read stay unreadable");
 
   console.log("the reads before a publish, end to end (prePublishCheck)");
-  const cfg: Config = { team: "SMD", initiative: "Initiative", maintainerLinearId: MAINTAINER, repo: "MHarris-SgyMd/OB1", githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3", mainCheckout: "/home/x/src/repo", restUrl: "http://127.0.0.1:8010/api", maintainerGithubLogin: null, limits: { ...DEFAULT_LIMITS } };
+  const cfg: Config = { team: "SMD", initiative: "Initiative", maintainerLinearId: MAINTAINER, repo: "MHarris-SgyMd/OB1", githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3", mainCheckout: "/home/x/src/repo", restUrl: "http://127.0.0.1:8010/api", maintainerGithubLogin: null, limits: { ...DEFAULT_LIMITS }, hours: HOURS };
   const node = (over: Record<string, unknown> = {}) => ({
     identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, priority: 3, createdAt: "2026-10-01T00:00:00.000Z", state: { name: "In Progress", type: "started" }, assignee: null, delegate: null, labelIds: [],
     inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },

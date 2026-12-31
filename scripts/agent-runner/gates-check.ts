@@ -10,7 +10,7 @@
 import { chmodSync, closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAFFEINATE, DEFAULT_LIMITS, HOURS, KILL_SWITCH, LIMITS_HIGH, OUTAGES_FILE, OUTAGE_TICKS, SESSION_MIN_USD, TICK_LOCK, ceilingsOf, central, checkGates, clearOutages, dayAdmits, dayUse, holdAwake, holderOf, inHours, isDefaultLimits, killSwitch, limitsText, limitsWarnings, lockTick, noteOutage, parseLimits, readOutages, runSpend, UNRECORDED_CEILINGS, usd, writeKillSwitch, type DayUse, type Limits } from "./gates.ts";
+import { CAFFEINATE, DEFAULT_LIMITS, HOURS, KILL_SWITCH, LIMITS_HIGH, OUTAGES_FILE, OUTAGE_TICKS, SESSION_MIN_USD, TICK_LOCK, UNRECORDED_CEILINGS, ceilingsOf, central, checkGates, clearOutages, dayAdmits, dayUse, holdAwake, holderOf, hoursText, inHours, isDefaultHours, isDefaultLimits, killSwitch, limitsText, limitsWarnings, lockTick, noteOutage, parseHours, parseLimits, readOutages, runSpend, usd, writeKillSwitch, type DayUse, type Limits } from "./gates.ts";
 import { RUN_LIMITS, lockBareRepo, runLimitsOf } from "./live-run.ts";
 import { readRecord, recordFile, runDir, runsDir, SESSION_UNENDED, startRecord, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
@@ -272,24 +272,66 @@ export async function selfCheck(): Promise<number> {
     await section("the hours: weekdays, 09:00 to 16:00 Central, by the zone's own rules", () => {
       ok(HOURS.timeZone === "America/Chicago" && HOURS.from === "09:00" && HOURS.to === "16:00" && HOURS.days.join(",") === "Mon,Tue,Wed,Thu,Fri", "the window is decision 7's");
       // 2026-12-07 is a Monday; Central is UTC-6 in December (CST).
-      ok(inHours(new Date("2026-12-07T15:00:00Z")).ok, "Monday 09:00:00 CST: in");
-      ok(!inHours(new Date("2026-12-07T14:59:59Z")).ok, "Monday 08:59:59 CST: out");
-      ok(inHours(new Date("2026-12-07T22:00:00Z")).ok, "Monday 16:00:00 CST: in (a run started then ends by 17:00)");
-      const late = inHours(new Date("2026-12-07T22:00:01Z"));
+      ok(inHours(new Date("2026-12-07T15:00:00Z"), HOURS).ok, "Monday 09:00:00 CST: in");
+      ok(!inHours(new Date("2026-12-07T14:59:59Z"), HOURS).ok, "Monday 08:59:59 CST: out");
+      ok(inHours(new Date("2026-12-07T22:00:00Z"), HOURS).ok, "Monday 16:00:00 CST: in (a run started then ends by 17:00)");
+      const late = inHours(new Date("2026-12-07T22:00:01Z"), HOURS);
       ok(!late.ok && late.why.includes("outside 09:00 to 16:00 Central"), "Monday 16:00:01 CST: out, said");
-      const sat = inHours(new Date("2026-12-12T18:00:00Z"));
+      const sat = inHours(new Date("2026-12-12T18:00:00Z"), HOURS);
       ok(!sat.ok && sat.why.includes("Sat"), "Saturday noon: out, naming the day");
-      ok(!inHours(new Date("2026-12-13T18:00:00Z")).ok, "Sunday noon: out");
-      ok(inHours(new Date("2026-12-11T21:59:00Z")).ok, "Friday 15:59 CST: in");
+      ok(!inHours(new Date("2026-12-13T18:00:00Z"), HOURS).ok, "Sunday noon: out");
+      ok(inHours(new Date("2026-12-11T21:59:00Z"), HOURS).ok, "Friday 15:59 CST: in");
       // 2026-07-06 is a Monday; Central is UTC-5 in July (CDT).
-      ok(inHours(new Date("2026-07-06T14:00:00Z")).ok && !inHours(new Date("2026-07-06T13:59:59Z")).ok, "in July (CDT) 09:00 is 14:00 UTC, not 15:00");
-      ok(inHours(new Date("2026-07-06T21:00:00Z")).ok && !inHours(new Date("2026-07-06T21:00:01Z")).ok, "and 16:00 CDT is 21:00 UTC");
+      ok(inHours(new Date("2026-07-06T14:00:00Z"), HOURS).ok && !inHours(new Date("2026-07-06T13:59:59Z"), HOURS).ok, "in July (CDT) 09:00 is 14:00 UTC, not 15:00");
+      ok(inHours(new Date("2026-07-06T21:00:00Z"), HOURS).ok && !inHours(new Date("2026-07-06T21:00:01Z"), HOURS).ok, "and 16:00 CDT is 21:00 UTC");
       // Monday 2026-12-07 at 03:00 UTC is Sunday 21:00 CST.
       const c = central(new Date("2026-12-07T03:00:00Z"));
       ok(c.day === "2026-12-06" && c.weekday === "Sun", "the Central day and weekday are Central's, not UTC's");
-      ok(!inHours(new Date("2026-12-07T03:00:00Z")).ok, "so Monday 03:00 UTC is Sunday evening, out");
+      ok(!inHours(new Date("2026-12-07T03:00:00Z"), HOURS).ok, "so Monday 03:00 UTC is Sunday evening, out");
       // 2026-11-01 is the end of daylight saving time: 01:00 to 02:00 CDT repeats as CST.
       ok(central(new Date("2026-11-01T06:30:00Z")).seconds === 1 * 3600 + 30 * 60 && central(new Date("2026-11-01T07:30:00Z")).seconds === 1 * 3600 + 30 * 60, "the hour repeated when daylight saving time ends is read as the zone reads it");
+    });
+
+    await section("config.json's hours read (SMD-4962): the default, each key, each bad value named, and the gate at the hours it sets", () => {
+      const got = (v: unknown) => { const r = parseHours(v); return "hours" in r ? r.hours : null; };
+      const why = (v: unknown): string => { const r = parseHours(v); return "error" in r ? r.error : ""; };
+      ok(got(undefined) === HOURS && isDefaultHours(HOURS), "no hours: the default whole");
+      const empty = got({});
+      ok(empty !== null && isDefaultHours(empty) && hoursText(empty) === "weekdays, 09:00 to 16:00 Central", "an empty hours: the default, said as weekdays, 09:00 to 16:00 Central");
+      const late = got({ to: "22:00" });
+      ok(late !== null && late.to === "22:00" && late.from === "09:00" && late.timeZone === "America/Chicago" && late.days.join() === "Mon,Tue,Wed,Thu,Fri" && !isDefaultHours(late) && hoursText(late) === "weekdays, 09:00 to 22:00 Central", "to alone: the last start moves to 22:00, the rest the default's");
+      // Monday 2026-12-07: 22:00 CST is Tuesday 04:00 UTC. In July (CDT) it is 03:00 UTC.
+      if (late) {
+        ok(inHours(new Date("2026-12-08T04:00:00Z"), late).ok && inHours(new Date("2026-12-07T22:00:01Z"), late).ok, "Monday 22:00:00 CST: in, and so is 16:00:01, which the default refuses");
+        const past = inHours(new Date("2026-12-08T04:00:01Z"), late);
+        ok(!past.ok && past.why === "it is outside 09:00 to 22:00 Central, when runs start", "Monday 22:00:01 CST: out, the refusal saying the config's hours");
+        ok(inHours(new Date("2026-07-07T03:00:00Z"), late).ok && !inHours(new Date("2026-07-07T03:00:01Z"), late).ok, "and in July 22:00 CDT is 03:00 UTC");
+        ok(!inHours(new Date("2026-12-07T14:59:59Z"), late).ok && !inHours(new Date("2026-12-12T18:00:00Z"), late).ok, "its first start and its days are still the default's");
+      }
+      const york = got({ timeZone: "America/New_York", days: ["Sun", "Sat"], from: "10:30", to: "11:00" });
+      ok(york !== null && york.days.join() === "Sat,Sun" && hoursText(york) === "Sat, Sun, 10:30 to 11:00 America/New_York", "a zone, days and times of the config's own, the days in the week's order");
+      if (york) {
+        ok(inHours(new Date("2026-12-12T15:30:00Z"), york).ok && !inHours(new Date("2026-12-12T15:29:59Z"), york).ok && inHours(new Date("2026-12-12T16:00:00Z"), york).ok && !inHours(new Date("2026-12-12T16:00:01Z"), york).ok, "its edges are its own zone's: 10:30 EST is 15:30 UTC");
+        ok(inHours(new Date("2026-07-11T14:30:00Z"), york).ok && !inHours(new Date("2026-07-11T15:30:00Z"), york).ok, "by that zone's own daylight saving time: 10:30 EDT is 14:30 UTC");
+        const monday = inHours(new Date("2026-12-07T15:45:00Z"), york);
+        ok(!monday.ok && monday.why === "it is Mon in America/New_York time, and runs start on Sat, Sun alone", "a day it leaves out: out, naming the zone and the days");
+      }
+      const week = got({ days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], from: "00:00", to: "23:59" });
+      ok(week !== null && hoursText(week) === "every day, 00:00 to 23:59 Central" && inHours(new Date("2026-12-13T18:00:00Z"), week).ok && inHours(new Date("2026-12-13T06:00:00Z"), week).ok, "every day, all day, midnight included");
+      ok(got({ timeZone: "america/chicago" })?.timeZone === "America/Chicago" && got({ timeZone: "UTC" })?.timeZone === "UTC", "a zone's name is read in any case, and UTC is one");
+      ok(why(null).startsWith("hours must be an object") && why([]).startsWith("hours must be an object") && why("22:00").startsWith("hours must be an object"), "an hours that isn't an object is refused");
+      const strange = why({ until: "22:00" });
+      ok(strange.startsWith("hours has 1 key(s) the runner doesn't know") && !strange.includes("until"), "an unknown key is counted, not named");
+      for (const bad of ["Mars/Olympus", "", "-06:00", "+00:00", 6, null]) ok(why({ timeZone: bad }).startsWith("hours.timeZone must be"), `timeZone ${JSON.stringify(bad)}: refused, naming it`);
+      for (const bad of [[], ["Mon", "Mon"], ["Monday"], ["mon"], "Mon", [1], null, { 0: "Mon" }]) ok(why({ days: bad }).startsWith("hours.days must be"), `days ${JSON.stringify(bad)}: refused, naming it`);
+      for (const key of ["from", "to"]) for (const bad of ["24:00", "9:00", "09:60", "22", "10 pm", "22:00:00", " 22:00", 22, null]) ok(why({ [key]: bad }).startsWith(`hours.${key} must be a time`), `${key} ${JSON.stringify(bad)}: refused, naming it`);
+      ok(why({ from: "22:00", to: "06:00" }) === "hours.from (22:00) must be before hours.to (06:00): a window doesn't cross midnight" && why({ from: "16:00" }).startsWith("hours.from (16:00) must be before hours.to (16:00)"), "a window across midnight, or of no length, is refused, saying why");
+      // The gate itself, at the hours it is given.
+      const { runner, state } = dirs();
+      const evening = new Date("2026-12-08T03:00:00Z");
+      const shut = checkGates({ runnerDir: runner, state, now: evening, hours: HOURS, limits: LIM });
+      const wide = checkGates({ runnerDir: runner, state, now: evening, hours: late ?? HOURS, limits: LIM });
+      ok(!shut.open && shut.gate === "hours" && wide.open && wide.use.day === "2026-12-07", "Monday 21:00 CST: the gate refuses by the default and opens by hours to 22:00, the run counted on Monday");
     });
 
     await section("a run's spend: what it reported, and a role it can't vouch for at no less than its ceiling", () => {
@@ -337,8 +379,13 @@ export async function selfCheck(): Promise<number> {
       updateRecord(runDir(state, "r-round-ran"), (r) => { r.round = { ...ROUND, n: 2 }; });
       addRun(state, "r-round-done", "2026-12-07T18:00:00.000Z", "gate", [worker(1), review(1)]);
       updateRecord(runDir(state, "r-round-done"), (r) => { r.round = { ...ROUND, n: 3 }; r.outcome = "work-failure"; });
+      // Its worker session left unanswered by the API before its first tool call (SMD-5327 PR 2c-1 review pass 1).
+      addRun(state, "r-round-outage", "2026-12-07T18:30:00.000Z", "work", [{ ...worker(0), ended: "api-error", unansweredBeforeCall: true }]);
+      updateRecord(runDir(state, "r-round-outage"), (r) => { r.round = { ...ROUND, n: 4 }; r.outcome = "env-failure"; });
       const rounds = dayUse(state, now);
       ok(rounds.ok && rounds.use.runs.includes("r-round-ran") && rounds.use.runs.includes("r-round-done") && !rounds.use.runs.includes("r-round-early") && rounds.use.usd === 22, "a round whose worker session started counts, with its spend, running or finished (review pass 4); one that ended before its session doesn't");
+      ok(rounds.ok && !rounds.use.runs.includes("r-round-outage"), "nor one whose only worker session the API left unanswered before its first tool call (review pass 1 of PR 2c-1)");
+      rmSync(runDir(state, "r-round-outage"), { recursive: true });
       rmSync(runDir(state, "r-round-early"), { recursive: true });
       rmSync(runDir(state, "r-round-ran"), { recursive: true });
       rmSync(runDir(state, "r-round-done"), { recursive: true });
@@ -431,27 +478,27 @@ export async function selfCheck(): Promise<number> {
       const { state, runner } = dirs();
       const inside = new Date("2026-12-07T18:00:00Z");
       const outside = new Date("2026-12-12T18:00:00Z");
-      const open = checkGates({ runnerDir: runner, state, now: inside, limits: LIM });
+      const open = checkGates({ runnerDir: runner, state, now: inside, hours: HOURS, limits: LIM });
       ok(open.open && open.use.runs.length === 0, "all open: the day's use comes back");
       writeFileSync(join(runner, KILL_SWITCH), "stop", { mode: 0o600 });
-      const sw = checkGates({ runnerDir: runner, state, now: outside, limits: LIM });
+      const sw = checkGates({ runnerDir: runner, state, now: outside, hours: HOURS, limits: LIM });
       ok(!sw.open && sw.gate === "kill switch" && sw.why === "the kill switch is on: stop", "the kill switch is read first, even out of hours");
       rmSync(join(runner, KILL_SWITCH));
       addRun(state, "r-torn", "2026-12-07T15:10:00.000Z", "gate", []);
       writeFileSync(recordFile(runDir(state, "r-torn")), "{", { mode: 0o600 });
-      const hours = checkGates({ runnerDir: runner, state, now: outside, limits: LIM });
+      const hours = checkGates({ runnerDir: runner, state, now: outside, hours: HOURS, limits: LIM });
       ok(!hours.open && hours.gate === "hours", "the hours before the day: out of hours, the records aren't read");
-      const torn = checkGates({ runnerDir: runner, state, now: inside, limits: LIM });
+      const torn = checkGates({ runnerDir: runner, state, now: inside, hours: HOURS, limits: LIM });
       ok(!torn.open && torn.gate === "day" && torn.why.includes("can't be counted"), "a day that can't be counted refuses");
       rmSync(runDir(state, "r-torn"), { recursive: true });
       for (const i of [0, 1, 2]) addRun(state, `r-${i}`, "2026-12-07T15:10:00.000Z", "gate", [worker(5)]);
-      const full = checkGates({ runnerDir: runner, state, now: inside, limits: LIM });
+      const full = checkGates({ runnerDir: runner, state, now: inside, hours: HOURS, limits: LIM });
       ok(!full.open && full.gate === "day" && full.why.includes("3 run(s)"), "a day at its cap refuses");
       // The same day under a config's limits (SMD-4963): four runs a day admit a fourth; $27 a day doesn't fit $15
       // spent and $13 of ceilings.
-      const four = checkGates({ runnerDir: runner, state, now: inside, limits: { ...LIM, runsPerDay: 4 } });
+      const four = checkGates({ runnerDir: runner, state, now: inside, hours: HOURS, limits: { ...LIM, runsPerDay: 4 } });
       ok(four.open && four.use.runs.length === 3 && four.use.usd === 15, "four runs a day admit a fourth on the same records");
-      const tight = checkGates({ runnerDir: runner, state, now: inside, limits: { ...LIM, runsPerDay: 4, usdPerDay: 27 } });
+      const tight = checkGates({ runnerDir: runner, state, now: inside, hours: HOURS, limits: { ...LIM, runsPerDay: 4, usdPerDay: 27 } });
       ok(!tight.open && tight.gate === "day" && tight.why.includes("$27"), "$27 a day refuses a fourth: $15 spent and $13 of ceilings pass it");
     });
 
@@ -538,9 +585,9 @@ export async function selfCheck(): Promise<number> {
       // The day under other limits counts a record from before at the defaults, not at the limits now (review pass 1).
       const { state: old, runner } = dirs();
       addRun(old, "r-old", "2026-12-07T15:10:00.000Z", "work", [unended("worker"), review(1)]);
-      const lowered = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 5, reviewUsd: 2, runsPerDay: 3, usdPerDay: 17, reworkRounds: 2 } });
+      const lowered = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), hours: HOURS, limits: { workerUsd: 5, reviewUsd: 2, runsPerDay: 3, usdPerDay: 17, reworkRounds: 2 } });
       ok(lowered.open === false && lowered.gate === "day" && lowered.why.includes("$11.00"), "limits lowered to $5 count a run from before at the $10 it ran under: $11 spent and $7 of ceilings pass $17");
-      const raised = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 20, reviewUsd: 5, runsPerDay: 3, usdPerDay: 36, reworkRounds: 2 } });
+      const raised = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), hours: HOURS, limits: { workerUsd: 20, reviewUsd: 5, runsPerDay: 3, usdPerDay: 36, reworkRounds: 2 } });
       ok(raised.open && raised.use.usd === 11, "and limits raised to $20 count it at $10 too: $11 spent and $25 fit $36");
       ok(usd(1.1 + 2.2) === "$3.30" && usd(13) === "$13" && usd(12.5) === "$12.50", "dollars are said to the cent, a whole one bare: $1.10 + $2.20 is $3.30 (review pass 1)");
       ok(ceilingsOf(LIM).workerUsd === 10 && ceilingsOf(LIM).reviewUsd === 3, "a run's ceilings are the limits' worker and review amounts");

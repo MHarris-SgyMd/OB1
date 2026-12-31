@@ -5,29 +5,47 @@
 //
 // Pure: no session and no environment. `base` is the GUI's own (`$app/paths`), given by the caller.
 
+import { METADATA_KEY } from '../../../server-portable/core/filter.ts';
+import { browseFirstOf, readBrowse, type BrowseQuery } from './browse';
+import { newestOf, readChanges } from './change-feed';
 import { firstPageOf, readParts } from './parts';
+import { readQueryLog, recentOf } from './query-log';
 
 /**
- * The views a refusal can be walked back from, by their path under the GUI's base: the link's words, and the
- * refusals it answers. A refused start or cursor is a 400. A 403 is the core's refusal of the key's scope: the three
- * older views offer their start for it too, as they did, and the settled parts do not, since the same list from its
- * first page answers the same 403 (review pass 4).
+ * Browse's address with its metadata key where the core's rule takes it, and without one it refuses: the rule the
+ * core's schema holds `has_metadata` to, imported, not copied (SMD-5527 review pass 1). Not applied to what browse
+ * sends, which the core decides.
  */
-const RESTARTS: Record<string, { label: string; statuses: readonly number[] }> = {
-	'/thoughts': { label: 'Browse from the first page', statuses: [400, 403] },
-	'/changes': { label: 'The newest changes', statuses: [400, 403] },
-	'/query-log': { label: 'The most recent searches', statuses: [400, 403] },
-	'/parts': { label: 'The settled parts from their first page', statuses: [400] },
+const takenKey = (q: BrowseQuery): BrowseQuery => (q.has_metadata === undefined || METADATA_KEY.test(q.has_metadata) ? q : { ...q, has_metadata: undefined });
+
+/**
+ * The views a refusal can be walked back from, by their path under the GUI's base: the link's words, and the address
+ * it opens, made from the refused address by the view's own reader. A refused start or cursor is a 400, and the link
+ * answers it alone. A 403 is the core's refusal of the key's scope, answered before the input is read, so the same
+ * list from its start answers the same 403: no view offers its start for one (review pass 4 for the settled parts;
+ * SMD-4650 for the three older views, which offered it).
+ */
+const RESTARTS: Record<string, { label: string; from: (params: URLSearchParams, path: string) => string }> = {
+	// Browse with its filters, sort and size, without the cursor and its trail, and without a metadata key the core
+	// refuses: it is sent as given, so the way back keeping it would answer the same refusal (SMD-5527).
+	'/thoughts': { label: 'Browse from the first page', from: (params, path) => browseFirstOf(path, takenKey(readBrowse(params))) },
+	// The change feed with its filters and size, without the start and the cursor.
+	'/changes': { label: 'The newest changes', from: (params, path) => newestOf(path, readChanges(params)) },
+	// The query log at its size, without the start.
+	'/query-log': { label: 'The most recent searches', from: (params, path) => recentOf(path, readQueryLog(params)) },
+	// The settled parts with their status and size, without the cursor.
+	'/parts': { label: 'The settled parts from their first page', from: (params, path) => firstPageOf(readParts(params), path) },
 };
 
 /**
- * The way back for a refusal at `pathname`, or null: none for a fault, for a status the view does not answer, and
- * for any other page. The settled parts' keeps the list's status and size, as that page's own First page does (review
- * pass 2: the bare path opened the pending list at 25 whatever list was refused); the older views' is their bare path.
+ * The way back for a refusal at `pathname`, or null: none for a status other than a 400 (a scope's refusal or a
+ * fault) and for any other page. Each keeps the list's filters, as that view's own first page does, and drops the
+ * part that was refused (review pass 2 of SMD-4446 PR 3d-1 for the settled parts: the bare path opened the pending
+ * list at 25 whatever list was refused; SMD-4650 for the three older views, whose link was their bare path).
  */
 export function restartOf(base: string, pathname: string, status: number, params: URLSearchParams): { href: string; label: string } | null {
-	if (!pathname.startsWith(`${base}/`)) return null;
+	if (status !== 400 || !pathname.startsWith(`${base}/`)) return null;
 	const view = pathname.slice(base.length);
-	if (!Object.hasOwn(RESTARTS, view) || !RESTARTS[view].statuses.includes(status)) return null;
-	return { href: view === '/parts' ? firstPageOf(readParts(params), pathname) : pathname, label: RESTARTS[view].label };
+	if (!Object.hasOwn(RESTARTS, view)) return null;
+	return { href: RESTARTS[view].from(params, pathname), label: RESTARTS[view].label };
 }

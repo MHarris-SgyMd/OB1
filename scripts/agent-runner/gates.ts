@@ -13,8 +13,8 @@
  *   * **The kill switch** (`killSwitch`, `writeKillSwitch`): a `disabled` file beside the secrets stops new runs, while
  *     step 0 goes on renewing and releasing. Anything at that path counts, a link or a file that can't be read
  *     included.
- *   * **The hours** (`inHours`): a run starts on a weekday from 09:00 to 16:00 Central, so one started at 16:00
- *     ends by 17:00.
+ *   * **The hours** (`inHours`): a run starts on a weekday from 09:00 to 16:00 Central, by default, so one started at
+ *     16:00 ends by 17:00; config.json's `hours` sets them (`parseHours`, SMD-4962).
  *   * **The day's runs and spend** (`dayUse`, `dayAdmits`): at most 3 runs a day, and a run starts only if the day's
  *     spend plus its ceilings fits within $40, by default; config.json's `limits` sets them (`parseLimits`, SMD-4963).
  *     Both are read from the run records started on the Central day: the spend is each session's reported cost, and a
@@ -29,7 +29,7 @@
 import { closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { lockFile, readPlain } from "./lock.ts";
-import { isRound, listRuns, readRecord, runDir, runsDir, SESSION_UNENDED, STEPS, type RunRecord } from "./record.ts";
+import { isRound, listRuns, readRecord, roundWorkerBegan, runDir, runsDir, SESSION_UNENDED, STEPS, type RunRecord } from "./record.ts";
 import { markerAt } from "./session.ts";
 import { shownText } from "./guard.ts";
 
@@ -175,25 +175,83 @@ export function writeKillSwitch(runnerDir: string, reason: string, now: Date): {
 
 // ── The hours and the Central day ───────────────────────────────────────────────────────────────────────────────
 
-/** The hours a run may start in: weekdays, 09:00 to 16:00 inclusive, Central (decision 7). */
-export const HOURS = { timeZone: "America/Chicago", days: ["Mon", "Tue", "Wed", "Thu", "Fri"], from: "09:00", to: "16:00" } as const;
+/** The zone the runner's day is counted in, whatever zone its hours are set in: the day's runs and spend, and a report's days. */
+const CENTRAL_ZONE = "America/Chicago";
+const WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const WEEKDAYS = WEEK.slice(0, 5);
 
-const CENTRAL = new Intl.DateTimeFormat("en-US", { timeZone: HOURS.timeZone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+/**
+ * The hours a run may start in: the days, and the first and last time of day, both inclusive, in a time zone. A run
+ * may take 60 minutes, so one started at `to` ends by an hour after it.
+ */
+export type Hours = { timeZone: string; days: readonly string[]; from: string; to: string };
+/** The default: weekdays, 09:00 to 16:00, Central (decision 7). config.json's optional `hours` sets any of the four (SMD-4962). */
+export const HOURS: Readonly<Hours> = Object.freeze({ timeZone: CENTRAL_ZONE, days: Object.freeze([...WEEKDAYS]), from: "09:00", to: "16:00" });
+const HOUR_KEYS = Object.keys(HOURS) as (keyof Hours)[];
 
-/** A moment's Central date, weekday and time, by the time zone's own rules (daylight saving time included). */
-export function central(at: Date): { day: string; weekday: string; seconds: number } {
+const clockOf = (timeZone: string): Intl.DateTimeFormat =>
+  new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+const CENTRAL = clockOf(CENTRAL_ZONE);
+
+/** A moment's date, weekday and time by a zone's clock, by the zone's own rules (daylight saving time included). */
+function readClock(clock: Intl.DateTimeFormat, at: Date): { day: string; weekday: string; seconds: number } {
   const parts: Record<string, string> = {};
-  for (const p of CENTRAL.formatToParts(at)) parts[p.type] = p.value;
+  for (const p of clock.formatToParts(at)) parts[p.type] = p.value;
   return { day: `${parts.year}-${parts.month}-${parts.day}`, weekday: parts.weekday, seconds: Number(parts.hour) * 3600 + Number(parts.minute) * 60 + Number(parts.second) };
 }
 
+/** A moment's Central date, weekday and time. */
+export const central = (at: Date): { day: string; weekday: string; seconds: number } => readClock(CENTRAL, at);
+
 const secondsOf = (hhmm: string): number => Number(hhmm.slice(0, 2)) * 3600 + Number(hhmm.slice(3, 5)) * 60;
 
-/** Whether a run may start at `now`: a weekday, from 09:00:00 to 16:00:00 Central. */
-export function inHours(now: Date): { ok: true } | { ok: false; why: string } {
-  const c = central(now);
-  if (!(HOURS.days as readonly string[]).includes(c.weekday)) return { ok: false, why: `it is ${c.weekday} in Central time, and runs start on weekdays alone` };
-  if (c.seconds < secondsOf(HOURS.from) || c.seconds > secondsOf(HOURS.to)) return { ok: false, why: `it is outside ${HOURS.from} to ${HOURS.to} Central, when runs start` };
+/**
+ * config.json's `hours`, the default for each key left out (absent, HOURS whole). Refused, naming the setting at fault:
+ * anything but an object of the four keys; a `timeZone` that is no zone's name Intl takes; `days` not a list of one or
+ * more of Mon to Sun, each once; `from` or `to` not HH:MM on the 24-hour clock; or `from` not before `to`. So a window
+ * never crosses midnight: an evening's runs end the day they start, and one past midnight would be two days' windows.
+ */
+export function parseHours(given: unknown): { hours: Hours } | { error: string } {
+  if (given === undefined) return { hours: HOURS };
+  if (typeof given !== "object" || given === null || Array.isArray(given)) return { error: `hours must be an object of ${HOUR_KEYS.join(", ")}, each optional` };
+  const raw = given as Record<string, unknown>;
+  const unknown = Object.keys(raw).filter((k) => !(HOUR_KEYS as string[]).includes(k));
+  if (unknown.length) return { error: `hours has ${unknown.length} key(s) the runner doesn't know (it knows ${HOUR_KEYS.join(", ")})` };
+  const { timeZone = HOURS.timeZone, days = HOURS.days, from = HOURS.from, to = HOURS.to } = raw;
+  const zone = zoneNamed(timeZone);
+  if (zone === null) return { error: "hours.timeZone must be a time zone's name, such as America/Chicago" };
+  if (!Array.isArray(days) || days.length === 0 || days.some((d) => !WEEK.includes(d)) || new Set(days).size !== days.length) return { error: `hours.days must be a list of one or more of ${WEEK.join(", ")}, each once` };
+  const time = (v: unknown): v is string => typeof v === "string" && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(v);
+  if (!time(from)) return { error: "hours.from must be a time as HH:MM on the 24-hour clock" };
+  if (!time(to)) return { error: "hours.to must be a time as HH:MM on the 24-hour clock" };
+  if (secondsOf(from) >= secondsOf(to)) return { error: `hours.from (${from}) must be before hours.to (${to}): a window doesn't cross midnight` };
+  return { hours: { timeZone: zone, days: WEEK.filter((d) => days.includes(d)), from, to } };
+}
+
+/** A time zone by its name as Intl writes it (`america/chicago` is America/Chicago), or null for what is no zone's name. An offset (`-06:00`) is none: it holds no daylight saving time. */
+function zoneNamed(v: unknown): string | null {
+  if (typeof v !== "string" || !/^[A-Za-z]/.test(v)) return null;
+  try {
+    return clockOf(v).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+}
+
+const zoneText = (h: Hours): string => (h.timeZone === CENTRAL_ZONE ? "Central" : h.timeZone);
+const daysText = (h: Hours): string => (h.days.join() === WEEKDAYS.join() ? "weekdays" : h.days.length === WEEK.length ? "every day" : h.days.join(", "));
+
+/** The hours in words, for --plan, `setup.ts verify` and a tick whose config sets them. */
+export const hoursText = (h: Hours): string => `${daysText(h)}, ${h.from} to ${h.to} ${zoneText(h)}`;
+
+/** Whether `h` holds the default's values, so a reader can say the config sets none. */
+export const isDefaultHours = (h: Hours): boolean => HOUR_KEYS.every((k) => String(h[k]) === String(HOURS[k]));
+
+/** Whether a run may start at `now`, by the hours the config sets: one of their days, from `from` to `to` on the second, by their zone's clock. */
+export function inHours(now: Date, hours: Hours): { ok: true } | { ok: false; why: string } {
+  const c = readClock(clockOf(hours.timeZone), now);
+  if (!hours.days.includes(c.weekday)) return { ok: false, why: `it is ${c.weekday} in ${zoneText(hours)} time, and runs start on ${daysText(hours)} alone` };
+  if (c.seconds < secondsOf(hours.from) || c.seconds > secondsOf(hours.to)) return { ok: false, why: `it is outside ${hours.from} to ${hours.to} ${zoneText(hours)}, when runs start` };
   return { ok: true };
 }
 
@@ -398,8 +456,10 @@ export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { 
     if (started > now.getTime() + FUTURE_SLACK_MS) return { ok: false, problem: `the run record ${shownText(name, 60)} started at ${r.startedAt}, more than a day after now: the clock was wrong when it was written, so mend its start or remove it before the day's runs can be counted` };
     if (started <= now.getTime() && central(new Date(started)).day !== day) continue;
     // A rework round counts once its worker session started (run.ts writes the session's entry before it starts it):
-    // one that ended before, at a conflict or a service not answering, spent nothing (SMD-5327 PR 2a).
-    if (isRound(r) && !r.sessions.some((s) => s.role === "worker")) continue;
+    // one that ended before, at a conflict or a service not answering, spent nothing (SMD-5327 PR 2a); nor did one
+    // whose worker session Anthropic left unanswered before its first tool call (record.ts `roundWorkerBegan`, PR 2c-1
+    // review pass 1).
+    if (isRound(r) && !roundWorkerBegan(r)) continue;
     runs.push(name);
     usd += runSpend(r);
   }
@@ -433,10 +493,10 @@ export type Gate = "kill switch" | "hours" | "day";
  * the tick quietly with its reason; a day that can't be counted refuses too. Whether GitHub and Linear answer is the
  * tick's to read (an outage, `noteOutage`), after these.
  */
-export function checkGates(a: { runnerDir: string; state: string; now: Date; limits: Limits }): { open: true; use: DayUse } | { open: false; gate: Gate; why: string } {
+export function checkGates(a: { runnerDir: string; state: string; now: Date; hours: Hours; limits: Limits }): { open: true; use: DayUse } | { open: false; gate: Gate; why: string } {
   const sw = killSwitch(a.runnerDir);
   if (sw.on) return { open: false, gate: "kill switch", why: `the kill switch is on: ${sw.reason}` };
-  const hours = inHours(a.now);
+  const hours = inHours(a.now, a.hours);
   if (!hours.ok) return { open: false, gate: "hours", why: hours.why };
   // Each run counted by its own ceilings, not the limits now: a.limits judge only the run to come (dayAdmits).
   const use = dayUse(a.state, a.now);

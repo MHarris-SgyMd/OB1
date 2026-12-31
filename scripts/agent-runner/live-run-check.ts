@@ -158,6 +158,36 @@ export async function selfCheck(): Promise<number> {
       rmSync(repo, { recursive: true, force: true });
     }
   }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
+  await ok(() => {
+    // A call's own env reaches git for that call alone (gate.ts `GitRun`, the gate's remade merge tree: SMD-5327 PR 2c-2).
+    const repo = mkdtempSync(join(tmpdir(), "obr-env-"));
+    try {
+      const g = gitRunner(repo);
+      g(["init", "-q", "--bare", repo]);
+      const own = join(repo, "elsewhere");
+      mkdirSync(own);
+      const told = g(["-C", repo, "rev-parse", "--git-path", "objects"], { env: { GIT_OBJECT_DIRECTORY: own } }).stdout.trim();
+      const after = g(["-C", repo, "rev-parse", "--git-path", "objects"]).stdout.trim();
+      return told === own && after !== own && after.endsWith("objects");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, "gitRunner adds a call's own env over the runner's for that call alone: git's object store pointed elsewhere, then not");
+  await ok(() => {
+    // A call's own env wins over the runner's own (gitEnv sets GIT_CONFIG_GLOBAL=/dev/null): the gate's remake sets HOME
+    // over the runner user's this way (gate.ts `remadeTree`; the tidy: the row above set only a key gitEnv never sets).
+    const dir = mkdtempSync(join(tmpdir(), "obr-env-wins-"));
+    try {
+      const file = join(dir, "global");
+      writeFileSync(file, "[obr]\n\tseen = yes\n");
+      const g = gitRunner(dir);
+      const told = g(["config", "--global", "--get", "obr.seen"], { env: { GIT_CONFIG_GLOBAL: file } }).stdout.trim();
+      const plain = g(["config", "--global", "--get", "obr.seen"]).stdout.trim();
+      return told === "yes" && plain === "";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, "gitRunner lets a call's own env win over the runner's own for that call: GIT_CONFIG_GLOBAL pointed at a file, then back at none");
 
   console.log("sessionLimitsFor builds a session's limits from its request's turns and budget, which its brief names (SMD-5313)");
   await ok(() => {
@@ -977,6 +1007,13 @@ export async function selfCheck(): Promise<number> {
     const highPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: highOut, rules: [rule("draft", "In Review")] });
     writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
     await ok(() => highPlan.code === 0 && highOut.join("\n").includes("limits:   high: limits.runsPerDay is 40, ten times its default (3) or more"), "a limit past ten times its default: the plan warns of it, and plans all the same");
+    // The hours a tick starts a run in (SMD-4962): the default, and the config's own.
+    await ok(() => planText.includes("  hours:    a tick starts one on weekdays, 09:00 to 16:00 Central (the default)"), "the plan says the hours a tick starts a run in: here, the default");
+    writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ ...JSON.parse(configText), hours: { to: "22:00" } }), { mode: 0o600 });
+    const hoursOut: string[] = [];
+    const hoursPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: hoursOut, rules: [rule("draft", "In Review")] });
+    writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
+    await ok(() => hoursPlan.code === 0 && hoursOut.join("\n").includes("  hours:    a tick starts one on weekdays, 09:00 to 22:00 Central (set in config.json)"), "and with hours in config.json, the plan says them");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     await ok(() => planText.includes("  packages: not read here: this checkout (") && planText.includes(`is not the runner's install, and the record is of the install's packages alone. There is no install at ${join(planState, INSTALL_DIR)} yet: \`setup.ts checkout\` makes one.`) && planText.includes("loads this checkout's own node_modules, which nothing checks") && !planText.includes("  packages: NO"), "the plan's line for the install's packages: from this checkout, which is not the state directory's install, it says they are not read here, that the state directory the plan was given has no install yet, and what a run from here would load (SMD-5376)");
     await ok(() => /\n {2}CLAUDE\.md: (imports no file: the sessions may load it|NO — .+)\n/.test(`${planText}\n`), "the plan says what an execute will make of main's CLAUDE.md, before the claim (SMD-5562 review pass 2)");

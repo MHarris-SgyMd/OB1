@@ -601,7 +601,8 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
         ? `none pending${stale}`
         : `${p.pending} pending review, the oldest judged ${p.oldestPendingS === null ? "at an unknown time" : `${ago(p.oldestPendingS)} ago`}${board}${stale}`;
       const old = p.pending > 0 && p.oldestPendingS !== null && p.oldestPendingS > knob.days * 86400;
-      const review = `cd db && bun consolidate.ts --url $DATABASE_URL --list${p.stale ? " (--list stale for the stale ones)" : ""}, or the list_supersession_proposals tool, then --accept or --reject each`;
+      // The stale ones' flag after a comma: in parentheses after the command, bash refused it pasted with it (SMD-4584).
+      const review = `cd db && bun consolidate.ts --url $DATABASE_URL --list${p.stale ? ", --list stale for the stale ones" : ""}, or the list_supersession_proposals tool, then --accept or --reject each`;
       // A knob that is not whole days and a refused board count warn on
       // their own; an old queue still says so beside them, with its remedy.
       const backlog = `A backlog, not a fault: review them — ${review}. OB1_PROPOSALS_WARN_DAYS (${knob.days}) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock.`;
@@ -979,7 +980,13 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
                    EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                             WHERE n.nspname = 'public' AND p.proname = 'ob1_project_thought_event' AND p.prosrc LIKE '%ob1:valid-window-projected%') AS projector_body,
                    EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.thoughts'::regclass AND t.tgname = 'thoughts_window_queue'
-                              AND t.tgenabled <> 'D') AS queue_trigger`) as { has179: boolean; audit_body: boolean; projector_body: boolean; queue_trigger: boolean }[];
+                              AND t.tgenabled <> 'D') AS queue_trigger,
+                   to_regprocedure('public.ob1_window_close(uuid, timestamptz, timestamptz, timestamptz)') IS NOT NULL AS has187,
+                   ARRAY(SELECT DISTINCT p.proname::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.prosrc !~ 'stated_until|ob1_capture_window|ob1_window_close[(]'
+                            AND (p.proname IN ('thoughts_write_audit', 'ob1_project_thought_event', 'thoughts_queue_window', 'ob1_window_close_of', 'update_thought', 'ob1_windows_of', 'thought_validity')
+                                 OR p.proname = 'upsert_thought' AND p.pronargs < 4)
+                          ORDER BY 1) AS before_187`) as { has179: boolean; audit_body: boolean; projector_body: boolean; queue_trigger: boolean; has187: boolean; before_187: string[] }[];
     const APPLY_179 = "Apply db/migrations/179_valid_window.sql: cd db && bun migrate.ts --url <the owner's connection string> applies it, or re-runs it where the ledger records it.";
     if (!w.has179) {
       add("window pass", "skip", "not checked — ob1_close_windows does not exist (migration 179 not applied)");
@@ -990,6 +997,10 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
     } else if (!w.queue_trigger) {
       add("window pass", "warn", "the trigger thoughts_window_queue is missing or disabled: a pointer set, moved or cleared queues no window, so the older thought's valid_until stays where it was",
           ledgerRemedy("179", APPLY_179));
+    } else if (w.has187 && w.before_187.length > 0) {
+      // SMD-2011 PR 3: 187 stands and a file it carries was applied by hand over it.
+      add("window pass", "warn", `${w.before_187.join(", ")} ${w.before_187.length === 1 ? "is" : "are"} from before 187 (an earlier file applied by hand over it): a valid window a write states is dropped, or read by the rule before it`,
+          ledgerRemedy("187", "Apply db/migrations/187_stated_window.sql: cd db && bun migrate.ts --url <the owner's connection string> applies it where the ledger does not record it."));
     } else {
       const queued = await sql`SELECT count(*)::int AS n, extract(epoch FROM now() - min(queued_at))::bigint AS oldest_s FROM ob1_window_queue`
         .then((r) => (r as { n: number; oldest_s: number | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));

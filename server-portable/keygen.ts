@@ -10,8 +10,8 @@
  *   bun keygen.ts --name chatgpt --scope read
  *   bun keygen.ts --name session-hook --scope capture   # may add a thought, and state a priority on its own (SMD-1298, SMD-3664)
  *   bun keygen.ts --name mcp-forwarder --scope forward  # no caller's; names who forwarded a client's key (SMD-2284)
- *   bun keygen.ts --name run-example --scope run        # no caller's; n8n's for one plugin's runs, read by nothing yet (SMD-5499)
- *   bun keygen.ts --name coordinator --scope coordinate # no caller's; the coordinator's, read by nothing yet (SMD-5499)
+ *   bun keygen.ts --name run-example --scope run        # no caller's; n8n's for one plugin's runs, listed for a plugin whose workflows provisioning loads (SMD-5501, SMD-5502)
+ *   bun keygen.ts --name coordinator --scope coordinate # no caller's; the coordinator's, for its report of a run's end (SMD-5501); no stack needs one until the coordinator dispatches runs (SMD-5504)
  */
 
 import { randomBytes } from "node:crypto";
@@ -38,8 +38,10 @@ const key = randomBytes(32).toString("hex");
 
 console.log(`\n  Key for "${name}" (${scope}) — shown once, not recoverable:\n`);
 console.log(`    ${key}\n`);
-console.log(minted === "run" || minted === "coordinate"
-  ? `  Its line for MCP_ACCESS_KEYS, once runs are built (the hash, never the key):\n`
+console.log(minted === "coordinate"
+  ? `  Its line for MCP_ACCESS_KEYS, once the coordinator dispatches runs (the hash, never the key):\n`
+  : minted === "run"
+  ? `  Its line for MCP_ACCESS_KEYS, for a plugin whose n8n workflows provisioning loads (the hash, never the key):\n`
   : `  Add this line to MCP_ACCESS_KEYS (the hash, never the key):\n`);
 console.log(`    ${name}:${scope}:${hashKey(key)}\n`);
 if (minted === "read") {
@@ -67,21 +69,26 @@ if (minted === "read") {
 } else if (minted === "run") {
   console.log(`  Run: this key calls no tool — every server refuses it as a caller. It is for`);
   console.log(`  n8n, on the run path the coordinator's record draws (SMD-3215, SMD-3477), one`);
-  console.log(`  key per plugin, held by that plugin's workflows alone (SMD-5535):`);
-  console.log(`  with an open run's id beside it, it will act as that run's caller, held to the`);
-  console.log(`  run's bound, and alone it will grant nothing. Nothing reads it yet (SMD-5499):`);
-  console.log(`  until runs are built it is refused wherever it is presented. Never a client's.`);
-  console.log(`  Do not list it yet: a release before this one fails its preflight on a run`);
-  console.log(`  line and its api does not start, so a rollback past this release would be down.`);
+  console.log(`  key per plugin, held by that plugin's workflows alone (SMD-5535). The REST`);
+  console.log(`  core reads it in two places (SMD-5501): beside an open run's id, where the`);
+  console.log(`  pair is that run's caller, held to the run's bound, and at the fetch of a`);
+  console.log(`  run's input. Alone it grants nothing. Never a client's.`);
+  console.log(`  List it only for a plugin whose n8n workflows provisioning loads: the key in`);
+  console.log(`  OB1_RUN_KEYS as <plugin>=<key>, this line in MCP_ACCESS_KEYS, then recreate the`);
+  console.log(`  REST core (plugins/README.md, "Loading into n8n"). Nothing starts a plugin's`);
+  console.log(`  workflow yet (SMD-5504). A release from before the run scope fails its`);
+  console.log(`  preflight on a run line and its api does not start: take the line out before`);
+  console.log(`  rolling back to one.`);
   console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
 } else if (minted === "coordinate") {
   console.log(`  Coordinate: this key calls no tool — every server refuses it as a caller. It is`);
   console.log(`  for the coordinator, on the run path the coordinator's record draws`);
   console.log(`  (SMD-3215, SMD-3477): it will open the runs of declared tasks and report`);
-  console.log(`  a run's end. Nothing reads it yet (SMD-5499): until runs are built it is refused`);
-  console.log(`  wherever it is presented. Never a client's.`);
-  console.log(`  Do not list it yet: a release before this one fails its preflight on a`);
-  console.log(`  coordinate line and its api does not start, so a rollback would be down.`);
+  console.log(`  a run's end. The REST core reads it at that report alone (SMD-5501), and the`);
+  console.log(`  coordinator makes none yet (SMD-5504). Never a client's.`);
+  console.log(`  Do not list it yet: no stack needs it, and a release before the run and`);
+  console.log(`  coordinate scopes fails its preflight on a coordinate line and its api does`);
+  console.log(`  not start, so a rollback to one would be down.`);
   console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
 } else {
   console.log(`  Write scope: this key can capture and modify thoughts. Prefer --scope read`);

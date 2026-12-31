@@ -37,7 +37,7 @@ const EMB_MODEL = "nomic-embed-text";
 const META_MODEL = "llama3.2";
 
 // ── A stand-in for Ollama's /v1 surface ─────────────────────────────────────
-type Seen = { path: string; auth: string | null; model: string; jsonMode: boolean };
+type Seen = { method: string; path: string; auth: string | null; model: string; jsonMode: boolean };
 const seen: Seen[] = [];
 
 /**
@@ -60,9 +60,10 @@ let replyType = "idea";
 const provider = stubProvider({
   dim: DIM,
   metadata: () => ({ topics: ["local"], type: replyType, people: [] }),
-  // Every request is recorded, a GET (the decide tier's /info, [11]) with no body among them.
+  // Every request is recorded, a GET (the decide tier's /info, [11], which reads that it lands here) with no body among them.
   answer: ({ path, body, request }) => {
     seen.push({
+      method: request.method,
       path,
       auth: request.headers.get("authorization"),
       model: body.model,
@@ -496,6 +497,8 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
   let prose = false;
   /** Set, a window whose text it matches is answered in prose, and the others as usual (SMD-2260). */
   let proseIf: RegExp | null = null;
+  /** Set, every window is answered with empty arrays: a model that found nothing to extract (SMD-1974's blob). */
+  let answerEmpty = false;
   /** Set, every answer is held this long after the request is counted (the hard stop, SMD-1794). */
   let holdMs = 0;
   const providerD = Bun.serve({
@@ -511,6 +514,7 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
       if (holdMs) await Bun.sleep(holdMs);
       if (estimateTokens(text) > CEILING) return new Response(JSON.stringify({ error: { message: `input too long: ${estimateTokens(text)} tokens` } }), { status: 400 });
       if (prose || proseIf?.test(text)) return Response.json({ choices: [{ message: { content: "I cannot help with that." } }] });
+      if (answerEmpty) return Response.json({ choices: [{ message: { content: JSON.stringify({ entities: [], relationships: [] }) } }] });
       // The subject "Daemonic Brain" is in every window; each window also names
       // one person of its own — Anita in the first, Dev in the second, and so on.
       const person = /(Anita|Dev|Priya|Sam)/.exec(text)?.[1];
@@ -658,27 +662,40 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
   const wide = await extractEntities(enormous, cfgCap("40"), undefined, { kind: "extraction" });
   assert(reqs.length === enormousWindows && wide.coverage === undefined, `…and widened to 40 the ${enormousWindows}-window thought is extracted whole (${reqs.length} calls)`);
 
-  // A thought that is one whitespace-free blob (SMD-1974) is one window
-  // chunk.ts cannot split, however long — until SMD-2240 it went to the model
-  // whole. The text bound (the bound's windows × the window) holds it: one
-  // call, cut to the bound.
+  // A thought that is one whitespace-free blob (SMD-1974) was one window
+  // chunk.ts could not split, however long: until SMD-2240 it went to the
+  // model whole, and since then the text bound cut it to one call of the
+  // bound's text. chunk.ts cuts such a run by characters now, so the blob is
+  // windows that each fit, sent as any windowed thought is, and a model that
+  // finds nothing in it answers empty arrays: an empty extraction of the
+  // whole thought, not a malformed or a refused one.
   reqs.length = 0;
-  const blobCfg = cfgCap("1");
-  const blob = "x".repeat(4 * 600 * 5); // ~3,000 estimated tokens, one "word"
-  assert(chunkContent(blob, { maxTokens: 600, overlapTokens: 75 }).length === 1, "the blob is one window to chunk.ts — the SMD-1974 shape");
+  const blob = "x".repeat(40_000); // ~10,000 estimated tokens, one "word"
+  const blobWindows = chunkContent(blob, { maxTokens: 600, overlapTokens: 75 });
+  assert(blobWindows.length === Math.ceil(blob.length / (600 * 4)) && blobWindows.every((c) => estimateTokens(c.content) <= 600),
+         `the 40,000-character blob is ${blobWindows.length} windows to chunk.ts, each within the 600-token window — no longer one`);
   let blobEx: Awaited<ReturnType<typeof extractEntities>> | undefined;
   let blobErr = "";
-  try { blobEx = await extractEntities(blob, blobCfg, undefined, { kind: "extraction" }); } catch (e) { blobErr = (e as Error).message; }
-  assert(reqs.length === 1 && estimateTokens(reqs[0].text) <= 600 && reqs[0].text === blob.slice(0, reqs[0].text.length) && reqs[0].text.length > 2000,
-         `…is one call of at most the bound's text, its opening (${reqs[0]?.text.length} characters sent of ${blob.length}${blobErr ? `; ${blobErr.slice(0, 80)}` : ""})`);
-  assert(blobEx?.coverage?.windows === 1 && blobEx.coverage.of === 1 && blobEx.coverage.cut === true && reqs[0].part === undefined,
-         `…and its answer says it was cut (${JSON.stringify(blobEx?.coverage)})`);
-  assert(/^partial: 1 of 1 window sent, the last cut short at the text bound, 600 estimated tokens \(1 windows' worth under OB1_EXTRACT_MAX_WINDOWS \(1\)\), which runs chunk\.ts cannot split \(SMD-1974\) used up; the rest/.test(partialCaveat(blobEx!.coverage!, windowingFor(blobCfg))),
-         `…with a caveat saying the window was sent cut short at the text bound, which the run used up (${partialCaveat(blobEx!.coverage!, windowingFor(blobCfg)).slice(0, 80)})`);
-  // Review pass 2's cases. Unspaced prose chunk.ts cannot split at a
-  // sentence (CJK: 。 is no sentence end to it) sits one token a paragraph,
-  // just over the window: under twice the size it counts no more than the
-  // size, and a thought of the bound's windows so is whole.
+  answerEmpty = true;
+  try { blobEx = await extractEntities(blob, cfgD, undefined, { kind: "extraction" }); } catch (e) { blobErr = (e as Error).message; }
+  answerEmpty = false;
+  assert(reqs.length === blobWindows.length && reqs.every((r) => estimateTokens(r.text) <= 600 && r.part !== undefined),
+         `…is ${reqs.length} calls, one a window, each of at most the window's text and none refused at the stub's ${CEILING}-token ceiling${blobErr ? ` (${blobErr.slice(0, 80)})` : ""}`);
+  assert(reqs.reduce((a, r) => a + r.text.length, 0) === blob.length, "…which between them send the whole blob once: no character left out, none twice");
+  assert(blobEx !== undefined && !blobEx.malformed && blobEx.coverage === undefined && blobEx.windows === blobWindows.length && blobEx.entities.length === 0 && blobEx.relations.length === 0,
+         `…and its answer is an empty extraction of the whole thought: not malformed, no coverage, nothing extracted (${JSON.stringify(blobEx ? { malformed: blobEx.malformed, windows: blobEx.windows, coverage: blobEx.coverage, entities: blobEx.entities.length } : blobErr)})`);
+  // The text bound stays, for windows given that chunk.ts no longer makes: a
+  // window of twice the size or more counts its whole length, and one past
+  // the bound is sent cut to it, with a caveat saying so.
+  const large = boundedWindows("", [{ index: 0, content: "y".repeat(4 * 600 * 5) }], { windowTokens: 600, maxWindows: 1 });
+  assert(large.windows.length === 1 && estimateTokens(large.windows[0].content) <= 600 && large.windows[0].content.length > 2000 && large.coverage?.cut === true && large.coverage.of === 1,
+         `a given window five times the size, under a bound of one, is sent cut to the bound (${large.windows[0].content.length} characters, ${JSON.stringify(large.coverage)})`);
+  assert(/^partial: 1 of 1 window sent, the last cut short at the text bound, 600 estimated tokens \(1 windows' worth under OB1_EXTRACT_MAX_WINDOWS \(1\)\), which windows of twice the size or more used up; the rest/.test(partialCaveat(large.coverage!, { windowTokens: 600, maxWindows: 1 })),
+         `…with a caveat saying the window was sent cut short at the text bound, which large windows used up (${partialCaveat(large.coverage!, { windowTokens: 600, maxWindows: 1 }).slice(0, 80)})`);
+  // Review pass 2's cases. Unspaced prose given as paragraphs each just over
+  // the window — a window chunk.ts made before SMD-1974, when it could not
+  // cut CJK, whose 。 is no sentence end to it — under twice the size counts
+  // no more than the size, and a thought of the bound's windows so is whole.
   const unspaced = Array.from({ length: 3 }, (_, i) => ({ index: i, content: "字".repeat(1236) })); // 309 estimated tokens, one "word"
   assert(boundedWindows("", unspaced, { windowTokens: 300, maxWindows: 3 }).coverage === undefined,
          "three unspaced paragraphs each just over the window, under a bound of three, are whole — not charged as runs");
@@ -693,13 +710,18 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
          `a run of exactly the bound is sent whole and the next window not at all — no empty call (${exact.windows.length} window(s), ${JSON.stringify(exact.coverage)})`);
   assert(/^partial: 1 of 2 windows extracted, stopped at the text bound, 900 estimated tokens/.test(partialCaveat(exact.coverage!, { windowTokens: 300, maxWindows: 3 })),
          "…its caveat: extracted, stopped at the text bound — not \"over OB1_EXTRACT_MAX_WINDOWS\", which it was not");
-  // A cut never ends between the halves of a surrogate pair.
+  // The text bound's cut never ends between the halves of a surrogate pair. The
+  // window is given whole, as chunk.ts no longer makes one (it cuts the run
+  // itself, SMD-1974, held in test-thoughts.ts [7]), so the cut here is
+  // boundedWindows' own.
   const emoji = `a${"😀".repeat(5000)}`;
-  const emojiCut = boundedWindows(emoji, chunkContent(emoji, { maxTokens: 600, overlapTokens: 75 }), { windowTokens: 600, maxWindows: 1 }).windows[0].content;
-  assert(emojiCut.length > 2000 && !/[\uD800-\uDBFF]$/.test(emojiCut), `a cut at 2,400 units lands mid-pair and drops the lone half (${emojiCut.length} units, last ${emojiCut.charCodeAt(emojiCut.length - 1).toString(16)})`);
-  // A window chunk.ts packed from words may pass the size by the word that
-  // filled it; a thought of exactly the bound's windows, each so, is whole —
-  // the text bound is not a cut of what the count admits (review pass 1).
+  const emojiB = boundedWindows(emoji, [{ index: 0, content: emoji }], { windowTokens: 600, maxWindows: 1 });
+  const emojiCut = emojiB.windows[0].content;
+  assert(emojiB.coverage?.cut === true && emojiCut.length > 2000 && emojiCut.length < 2400 && !/[\uD800-\uDBFF]$/.test(emojiCut), `a cut at 2,400 units lands mid-pair and drops the lone half (${emojiCut.length} units, last ${emojiCut.charCodeAt(emojiCut.length - 1).toString(16)})`);
+  // A window given that passes the size by the word that filled it — as
+  // chunk.ts's could until SMD-1974, when its packer began closing before
+  // that word — in a thought of exactly the bound's windows, each so, is
+  // whole: the text bound is not a cut of what the count admits (review pass 1).
   const overshot = Array.from({ length: 3 }, (_, i) => ({ index: i, content: "word ".repeat(236).trim() })); // 236 words: 307 estimated tokens, 7 over a 300 window
   assert(overshot.every((c) => estimateTokens(c.content) > 300) && boundedWindows("", overshot, { windowTokens: 300, maxWindows: 3 }).coverage === undefined,
          "three windows each a word past the size, under a bound of three, are extracted whole — no coverage");
@@ -1568,12 +1590,18 @@ console.log("\n[11] Every model call goes through the model-call seam, live insi
     await probeChat({ base: PROVIDER, headers: {} }, META_MODEL, 5000);
     const jev = resolveJevConfig({ OB1_JEV_BASE_URL: PROVIDER, OB1_JEV_LOCAL: "1", OB1_JEV_MODEL: "stub-decider" })!;
     // The stand-in answers the tier's /info in its contract: the call is read whole inside the seam.
+    const beforeInfo = seen.length;
     const info = await jevInfo(jev).then((i) => i, (e: unknown) => String(e));
+    const infoSeen = seen.slice(beforeInfo);
     const seen11 = calls.map((c) => `${c.call.type}/${c.call.purpose}/${c.call.cls}/${c.call.model}`);
     assert(seen11.includes(`chat/extraction/background/${META_MODEL}`) && seen11.includes(`chat/judge/background/${META_MODEL}`) && seen11.includes(`chat/probe/background/${META_MODEL}`)
       && seen11.includes("decide/info/background/stub-decider") && typeof info === "object" && info.contract === "ob1-jev/1"
       && calls.every((c) => c.answer !== undefined && !(c.answer instanceof Response)),
       `extraction, the judge, a worker's probe and the decide tier each go through the seam, background, each run returning what it read (${JSON.stringify(seen11)})`);
+    // The stand-in's record holds a GET as it holds a POST: the tier's /info, with no body, is the one request the
+    // call made, read off the stub's own record and not the seam's (SMD-5362).
+    assert(infoSeen.length === 1 && infoSeen[0].method === "GET" && infoSeen[0].path.endsWith("/info") && infoSeen[0].model === undefined,
+      `the decide tier's GET /info reaches the stand-in's record of every request, bodiless, as a POST does (${JSON.stringify(infoSeen)})`);
     // The seam is the way through, not a witness: a hook that refuses sends nothing to the provider.
     const before = seen.length;
     refuse = true;
@@ -2824,6 +2852,30 @@ console.log("\n[13] A redirect is never followed: each call that sends brain tex
     const linBareMsg = linBare instanceof Error ? linBare.message : String(linBare);
     assert((linBare as { status?: number }).status === 307 && !linBareMsg.includes("redirecting to") && /never followed/.test(linBareMsg),
       `a Linear 3xx with no Location names no target (${linBareMsg})`);
+    // bench-live.ts, whose every call carries the brain's key in a header, run with the stand-in as its --mcp (SMD-4380):
+    // it says the 307 as the endpoint's refusal and writes no probe, and the far origin is sent nothing. Followed, the
+    // far origin got the POST, key and all, and the run printed its status as the brain's: refused initialize (HTTP 200).
+    {
+      const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const dir = mkdtempSync(join(tmpdir(), "bench-live-redirect-"));
+      const seenBefore = farSeen.length;
+      try {
+        writeFileSync(join(dir, "key"), "not-a-real-key\n");
+        const child = Bun.spawn([process.execPath, join(import.meta.dir, "../db/bench-live.ts"), "--label", "redirect",
+          "--out", join(dir, "out.jsonl"), "--ids", join(dir, "ids.txt"), "--mcp", `http://127.0.0.1:${near.port}/mcp`, "--key-file", join(dir, "key")], {
+          cwd: dir, stdout: "pipe", stderr: "pipe",
+          env: { PATH: process.env.PATH ?? "", HOME: dir, OB1_LLM_LOCAL: "1", OB1_LLM_BASE_URL: NEAR, OB1_METADATA_MODEL: META_MODEL, OB1_EMBEDDING_MODEL: EMB_MODEL, OB1_EMBEDDING_DIM: String(DIM) },
+        });
+        const timer = setTimeout(() => child.kill(), 30_000);
+        const [code, , err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+        clearTimeout(timer);
+        assert(code === 2 && err.includes("refused initialize (HTTP 307)") && err.includes("no probe was written") && farSeen.length === seenBefore,
+          `bench-live.ts, its endpoint answering 307 to another listener, says HTTP 307 and writes no probe, and that listener is sent nothing (exit ${code}; ${err.trim().slice(-300)}; ${JSON.stringify(farSeen.slice(seenBefore)).slice(0, 300)})`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
     assert(farSeen.length === 0, `the far origin received nothing from any of them (${JSON.stringify(farSeen).slice(0, 300)})`);
     // How a target prints: a protocol-relative one's userinfo masked, a query's key not printed, a long one capped.
     const hostile = refuseRedirect("Embeddings", NEAR, new Response(null, { status: 302, headers: { location: `//user:pass@evil.example/v1/x?key=private-query-key&pad=${"a".repeat(5000)}` } }));
@@ -2925,14 +2977,13 @@ console.log("\n[13] A redirect is never followed: each call that sends brain tex
     `the guard's scanner counts each shape a cold read found passing as unguarded or an alias, and a guarded call as guarded (${JSON.stringify(teeth.filter((t) => t.got.unguarded !== t.want.unguarded || (t.want.aliases !== undefined && t.got.aliases !== t.want.aliases)))})`);
   /** Calls and aliases that dial no brain text, by repository path and kind, with the count there and why. */
   const NOT_DIALLERS = new Map<string, { calls?: number; aliases?: number }>([
-    ["db/bench-live.ts", { calls: 1 }], // the benchmark's calls to the brain's own /mcp
     ["server-portable/oauth-edge.ts", { calls: 1 }], // a pass-through: its caller passes redirect: "manual"
     ["mcp-server/exchange.ts", { calls: 1 }], // globalThis.fetch(request): the Request it builds carries redirect: "manual"
     ["mcp-server/ended-grants.ts", { calls: 1 }], // the same, of the pass's question to the authorization server (SMD-4493): test-mcp.ts holds that a redirect is not followed
     ["db/linear-api.ts", { aliases: 1 }], // fetchImpl's default, whose every call is read above
     ["db/board-findings.ts", { aliases: 2 }], // handed to linearClient as its fetchImpl, whose calls are read above
     ["db/sync-linear.ts", { aliases: 4 }], // a local array named fetch (the identifiers to fetch), not the global
-    ["server-portable/api.ts", { calls: 1 }], // app.fetch: the REST core's own Hono app, in process
+    ["server-portable/api.ts", { calls: 2 }], // app.fetch twice: the REST core's own Hono app, in process, from the main server and the run listener (SMD-5670)
     ["mcp-server/index.ts", { calls: 1 }], // app.fetch: the MCP server's own app, in process
     ["mcp-server/app.ts", { calls: 1 }], // modern.fetch: the SDK's handler for the 2026-07-28 revision, in process (SMD-4345)
     ["mcp-server/stack.ts", { calls: 2 }], // restCore.fetch and app.fetch: the stack's servers, in process

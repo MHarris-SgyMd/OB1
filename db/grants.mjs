@@ -35,7 +35,11 @@ import { quoteIdent } from "./plan-config.mjs";
  * `migrate.ts --grant` issues every group but NAMED_ONLY_GRANT_GROUPS through
  * grantStatements(), and db/README.md's "Grants for a capturing role" is kept
  * to the same groups — a check-consistency check asserts the README names each
- * table.
+ * table. Check 69 holds each `since` to the files (SMD-2378): a migration's
+ * number is a file there, never before the first migration creating the row's
+ * object, and a later one names the object outside its comments; a table
+ * migrate.ts makes before any migration is "001"; a recipes/ or schemas/
+ * directory holds a .sql file creating it.
  *
  * Privileges are the DML a group's functions actually run, no more: SELECT where
  * a function reads, and only the write verbs its statements use.
@@ -67,8 +71,9 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "subject_repo_settings", privileges: Object.freeze(["SELECT"]),                        since: "153" }),
     // 179's queue trigger (SMD-2011) runs as the caller on every write that
     // sets, moves or clears a supersedes pointer, and on a delete of a row
-    // holding one or named by one: it inserts the thought whose window may
-    // move. A write that moves no window returns before the INSERT, so a role
+    // holding one or named by one (and, since 187, on an edit that moves a
+    // stated end, or a start beside one): it inserts the thought whose window
+    // may move. A write that moves no window returns before the INSERT, so a role
     // without it still captures and edits, and those writes alone fail. 179
     // carries it to every role inserting into thoughts. INSERT alone: the
     // pass, not the writer, reads and deletes.
@@ -302,6 +307,12 @@ export const ROLE_GRANTS = Object.freeze({
     // …and reads the proposal queue it posts from (review pass 2: through the
     // server group it also took UPDATE on ob1_agent_keys, for one SELECT).
     Object.freeze({ table: "supersession_proposals", privileges: Object.freeze(["SELECT"]),                     since: "029" }),
+    // The thought's own import as a verified upstream entry (190, SMD-3895 PR
+    // 2): ingest-structure.ts keeps it after the source row
+    // (record_import_upstream), closing any writer's that no longer matches,
+    // the backfill's included. Soft: without it the entry is
+    // not written, under a savepoint, and the structure stands.
+    Object.freeze({ table: "thought_upstreams", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]),     since: "190" }),
   ]),
   // The opt-in query log (034, SMD-1295): the server writes one row per search
   // and one per follow-up touch, but ONLY when OB1_QUERY_LOG=on. INSERT is all
@@ -489,6 +500,13 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "ob1_superseded_by", privileges: Object.freeze(["SELECT"]), since: "068" }),
     Object.freeze({ table: "thought_forgotten", privileges: Object.freeze(["SELECT"]), since: "139" }),
     Object.freeze({ view: "thought_support_entries", privileges: Object.freeze(["SELECT"]), since: "173" }),
+    // Upstream entries (190, SMD-3895 PR 2): written by capture_thought's and
+    // update_thought's `upstreams` after the thought, closed by the next set or
+    // withdraw_upstream, read by thought_upstreams; every read's `moved` mark
+    // reads the thought's own source row. Soft as the record: without it the entries are
+    // not written (the reply's upstreams UNAVAILABLE), the thought standing.
+    Object.freeze({ table: "thought_upstreams", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "190" }),
+    Object.freeze({ table: "thought_sources",   privileges: Object.freeze(["SELECT"]), since: "053" }),
   ]),
   // Coordinator runs (180, SMD-5500): the REST core's alone. It opens and
   // closes each run (coordinator_runs), keeps an open run's input and its
@@ -497,9 +515,12 @@ export const ROLE_GRANTS = Object.freeze({
   // four DML verbs on both. No other group grants either table, so no other
   // role reads a run's input. A plain `--grant` leaves this group out
   // (NAMED_ONLY_GRANT_GROUPS): the REST core's role is granted it by
-  // `--groups … ,runs`. Nothing is carried to a role granted before 180: no
-  // server calls these tables yet, and SMD-5501's preflight row will name the
-  // group. The identity `seq` needs no sequence grant.
+  // `--groups … ,runs`. Nothing is carried to a role granted before 180: the
+  // REST core uses them only for runs (SMD-5501), and nothing opens a run
+  // outside the suites until SMD-5503. Preflight's `runs` row names the group
+  // where a run or coordinate key is listed and the role lacks it; a REST
+  // core whose role lacks what a close needs sweeps nothing, and says so once
+  // (SMD-5501 PR 2). The identity `seq` needs no sequence grant.
   runs: Object.freeze([
     Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
     Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),

@@ -13,7 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { strict, type Gql } from "../../db/linear-api.ts";
-import type { Limits } from "./gates.ts";
+import type { Hours, Limits } from "./gates.ts";
 import { CLAIMS_LIMIT, DEFAULT_BRANCH, TICKET_ID, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type Neighbour, type NeighboursRead, type OpenPr, type Ticket, type Worktree } from "./select.ts";
 
 /** Runs a command and answers its exit code and output: dry-run.ts's spawner, or a stub in the self-check. */
@@ -65,6 +65,11 @@ export type Config = {
    * values (gates.ts `parseLimits`). Always whole once read: a key the file leaves out holds its default.
    */
   limits: Limits;
+  /**
+   * The hours a run may start in (SMD-4962): the file's optional `hours` over the default, weekdays from 09:00 to 16:00
+   * Central (gates.ts `parseHours`). Always whole once read, as the limits are.
+   */
+  hours: Hours;
 };
 
 /** Linear issues are read this many at a time: a page with its relations and history stays under Linear's query complexity cap. */
@@ -89,10 +94,13 @@ export const SAFE_REQUEST = { redirect: "manual", verbose: false, tls: { rejectU
  * the runner's bare repository would otherwise show the gate and the review one blob while the push sends another
  * (SMD-4087 cut 3b-1 review pass 4). The graft file is a path that can't exist (under /dev/null, not a directory): git
  * then reads no grafts and says nothing, where an existing empty file makes it print a deprecation hint on every
- * command, which the bundle import's one-line error then showed in place of git's real refusal (review pass 5).
+ * command, which the bundle import's one-line error then showed in place of git's real refusal (review pass 5). No
+ * system attributes file (GIT_ATTR_NOSYSTEM), as no system config: a merge driver or line-ending rule there would make
+ * a merge or a checkout other than the one checked (SMD-5327 PR 2c-2 review pass 2; live-run.ts LOCAL_GIT and round.ts
+ * ROUND_GIT turn off the global attributes file).
  */
 export function gitEnv(home: string): Record<string, string> {
-  return { PATH: "/usr/bin:/bin", HOME: home, LANG: "C", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null/no-grafts" };
+  return { PATH: "/usr/bin:/bin", HOME: home, LANG: "C", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null/no-grafts", GIT_ATTR_NOSYSTEM: "1" };
 }
 /**
  * Arguments every git call starts with: no credential helper, https as the only transport, no redirect followed,

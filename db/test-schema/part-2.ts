@@ -1963,13 +1963,13 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
 
   // The differential against 046's trigger: one scripted set of writes under
   // 055's trigger and under 046's, every audit column outside the three keys
-  // equal (SMD-1999's comparableEvent is the rule). 046 re-applied by hand
+  // and 187's window keys equal (SMD-1999's comparableEvent is the rule). 046 re-applied by hand
   // puts its trigger and its refusal trigger back — the state preflight warns
   // about — and restoreShipped puts 055's back after.
   type Shape = Omit<Ev, "id" | "created_at" | "seq"> & { thought: string };
   const comparable = (rows: (Ev & { thought_id: string })[], names: Map<string, string>): Shape[] => rows.map(({ id: _id, created_at: _c, seq: _s, thought_id, ...e }) => {
     const diff: Diff = { ...e.diff };
-    if (e.action === "capture") { delete diff.content; delete diff.created_at; }
+    if (e.action === "capture") { delete diff.content; delete diff.created_at; for (const k of ["valid_from", "valid_until", "stated_until"]) delete diff[k as keyof Diff]; }  // 187: and the window the event states, now the row's
     if (e.action === "update") delete diff.content_fingerprint;
     return { ...e, diff, thought: names.get(thought_id) ?? "?" };
   });
@@ -2253,8 +2253,9 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
   // restore below repairs and preflight's audit events check names. Nor are
   // the stamp trigger and its two arms, which 073 last defines (SMD-1724):
   // the same restore puts 073's back. Nor is the refusal trigger, which 139
-  // last defines with its redact arm (SMD-1723): the restore puts 139's back.
-  const bodiesBefore = JSON.stringify(await q<{ f: string; s: string }>(`SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS f, p.prosrc AS s FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE ns.nspname = 'public' AND p.proname IN ('ob1_thought_diff', 'ob1_append_thought_event', 'ob1_capture_payload', 'backfill_thought_payloads') ORDER BY 1`));
+  // last defines with its redact arm (SMD-1723): the restore puts 139's back. Nor is ob1_append_thought_event, which
+  // 188 last defines with the acquisition column (SMD-3895): the restore puts 188's back.
+  const bodiesBefore = JSON.stringify(await q<{ f: string; s: string }>(`SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS f, p.prosrc AS s FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE ns.nspname = 'public' AND p.proname IN ('ob1_thought_diff', 'ob1_capture_payload', 'backfill_thought_payloads') ORDER BY 1`));
   // An index under the name with an earlier revision's predicate — pass 4's,
   // two clauses — is what the re-apply replaces (sixth review pass's drop,
   // the seventh's test); one already carrying this file's is left standing.
@@ -2263,10 +2264,11 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
   await reapply("055");
   const pidxAfter = (await one<{ d: string }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'thought_audit_awaiting_payload_idx'`))?.d ?? "";
   assert(/jsonb_typeof\(COALESCE\(diff, '\{\}'::jsonb\)\) = 'object'::text/.test(pidxAfter) && /\(created_at, seq\)/.test(pidxAfter), `re-applying 055 over an index carrying an earlier revision's two-clause predicate replaces it with this file's three-clause one, and the index stands after (${pidxAfter})`);
-  assert(JSON.stringify(await q<{ f: string; s: string }>(`SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS f, p.prosrc AS s FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE ns.nspname = 'public' AND p.proname IN ('ob1_thought_diff', 'ob1_append_thought_event', 'ob1_capture_payload', 'backfill_thought_payloads') ORDER BY 1`)) === bodiesBefore
+  assert(JSON.stringify(await q<{ f: string; s: string }>(`SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS f, p.prosrc AS s FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE ns.nspname = 'public' AND p.proname IN ('ob1_thought_diff', 'ob1_capture_payload', 'backfill_thought_payloads') ORDER BY 1`)) === bodiesBefore
     && (await audits()) === n && (await waiting()) === strangers + 2, "re-applying 055 keeps every body it last defines byte for byte, writes no audit row, and its own backfill call finds nothing to fill");
   assert(!/ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()")), "…while it puts 055's audit trigger back over 060's — the last definer's restore below repairs it, and a hand re-apply of 055 is a state preflight names (SMD-2116)");
-  await restoreShipped("thoughts_write_audit", "thought_audit_refuse_mutation");
+  await restoreShipped("thoughts_write_audit", "thought_audit_refuse_mutation", "ob1_append_thought_event");
+  assert(/acquisition/.test(await src("ob1_append_thought_event(uuid,text,text,jsonb,jsonb)")), "…and the restore brings back 188's append, which writes the acquisition (SMD-3895)");
   // 073's stamp functions come back too: 088 carries 073's body, and the
   // helper restores 073 beside it (review pass 5 of SMD-2744 PR 2: without
   // that, the sections after this ran on 055's stamp bodies).

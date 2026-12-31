@@ -439,13 +439,16 @@ Nothing more. Give it to no client.
 
 Two more, `--scope run` and `--scope coordinate`, are no caller's either: they
 are for the run path the coordinator's record draws
-([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n will
-hold a run key per plugin. Alone, it will grant nothing; with an open run's
-id, it will act as that run's caller, held to the run's bound. The coordinator
-will hold the coordinate key: it will open the runs of declared tasks and report
-a run's end. Nothing reads either yet (SMD-5499): every server refuses each as
-it refuses an unknown key, so a stack needs neither until runs are built. Add
-neither line to `MCP_ACCESS_KEYS` before then. A release from before these
+([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n
+holds a run key per plugin. Alone, it grants nothing; with an open run's id,
+it acts as that run's caller, held to the run's bound, and it fetches a run's
+input (SMD-5501). The coordinator will hold the coordinate key: it will open
+the runs of declared tasks and report a run's end. The REST core reads that
+one at the report of a run's end alone (SMD-5501), which the coordinator does
+not make yet, and every server refuses it as a caller's key. List a run
+key's line in `MCP_ACCESS_KEYS` only for a plugin whose n8n workflows
+provisioning loads ([`plugins/README.md`](plugins/README.md), "Loading into
+n8n"), and no coordinate line: a stack needs neither otherwise. A release from before these
 scopes fails its preflight on either line, and its `api` does not start. So a
 rollback to one, or a brain still on one, would be down. Take the lines out
 before rolling back.
@@ -701,8 +704,11 @@ not `localhost`, which it refuses.
 For ingestion that runs on its own — a mailbox polled on a schedule, a
 tracker synced — the `orchestration` profile runs n8n beside the stack
 (`docs/orchestration-tool.md`). n8n reaches the brain through its REST
-core, `http://api:8000` (SMD-2295), with no write key; its brain credential
-is pinned to `api`, and provisioning refuses one pinned anywhere else. The profile's
+core, `http://api:8000` (SMD-2295), with no write key; a template's brain credential
+is pinned to `api`, and provisioning refuses one pinned anywhere else. A
+plugin's workflow, where provisioning loads one, calls the REST core's run
+listener with its plugin's `run` key, in a credential pinned to
+`run.ob1.internal` (SMD-5502). The profile's
 import runner is the one part that writes brain tables, as the pipeline
 does from a checkout, behind a key its allowlist bounds. Two kinds of template ship (SMD-2212):
 - **An act tool:** `linear_file_issue` on `/mcp/ob1-act`. It loads when
@@ -764,8 +770,9 @@ The same stack, on a host you keep: a VPS, a home server or a cloud VM runs
 shape. The MCP server is a client of the REST core on the stack's internal
 network and the proxy is the one way in, so neither a server container run
 alone against a managed Postgres nor a single process can be the brain
-(SMD-2282's decision 6, SMD-2288). As shipped the stack has no TLS, no backups
-and no resource limits. For something durable:
+(SMD-2282's decision 6, SMD-2288). As shipped the stack has no TLS and no
+resource limits, and takes no backup until you set one up. For something
+durable:
 
 - **TLS:** a tunnel or proxy in front of the stack's one published port, as
   "Connect a client" above says. The `auth` profile's OAuth needs a name that
@@ -774,8 +781,11 @@ and no resource limits. For something durable:
   digest (`deploy/README.md`, "Pinning a release").
 - **Several brains on one host:** one env file each (`deploy/README.md`, "One
   env file is one brain").
-- **The rest:** backups, limits and log shipping are yours (`deploy/README.md`,
-  "What this does not cover").
+- **Backups:** `deploy/backup.sh` takes a checked dump nightly, keeps an
+  encrypted copy in a bucket of yours off the machine, and warns when either
+  goes stale (`deploy/README.md`, "Backups").
+- **The rest:** limits and log shipping are yours (`deploy/README.md`, "What
+  this does not cover").
 
 ## Two things this does not fix
 

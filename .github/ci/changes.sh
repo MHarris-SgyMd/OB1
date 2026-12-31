@@ -80,7 +80,7 @@ scripts/check-consistency.ts	data-layer replay-gate:list
 .github/ci/full-stack-up.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/auth-settings.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/held-cases.sh	deploy-stack
-.github/ci/legs.sh	portable-server db-schema data-layer
+.github/ci/legs.sh	portable-server db-schema data-layer db-live
 .github/ci/changes.sh
 .github/ci/test-counts-page.ts	replay-gate:list
 .github/workflows/release.yml
@@ -104,7 +104,7 @@ db/ci-parity.sh	replay-gate"
 # back). Check 56 holds each name
 # to a gated job and its cells, and each gated job to this list or to its
 # reason.
-MAP_LISTS="portable-server db-schema replay-gate data-layer preflight-rest db-live.rest db-live.sleep db-live.long db-live.extract db-live.sweep db-live.claims deploy-stack-auth deploy-stack-observability auth-poc"
+MAP_LISTS="portable-server db-schema replay-gate data-layer preflight-rest db-live.rest-long db-live.sleep-extract db-live.claims-sweep deploy-stack-auth deploy-stack-observability auth-poc"
 # The jobs whose marker also watches (reads.sh mark --watch, PR 3c-1), mapped
 # or not: each runs containers, and one handed a path of the checkout reads it
 # through a read-only bind mount, where no access time moves and the watch is
@@ -659,7 +659,7 @@ self_check() {
   CHARGED='data-layer replay-gate:list' check partial pull_request scripts/check-consistency.ts
   CHARGED=replay-gate check partial pull_request db/ci-parity.sh
   CHARGED='deploy-stack deploy-stack-auth deploy-stack-brains deploy-stack-observability' check partial pull_request .github/ci/full-stack-up.sh
-  CHARGED='data-layer db-schema portable-server' check partial pull_request .github/ci/legs.sh
+  CHARGED='data-layer db-live db-schema portable-server' check partial pull_request .github/ci/legs.sh
   CHARGED='db-schema:list deploy-stack portable-server' check partial pull_request changes/smd-1.md .github/ci/typecheck.sh docs/a.md
   CHARGED='db-schema:list deploy-stack' check partial pull_request changes/smd-1.md .github/workflows/brain-checks.yml
   check true pull_request changes/smd-1.md server-portable/api.ts
@@ -788,7 +788,7 @@ EOF
     BASE_OPS=$wfb run true pull_request main 'mkdir -p scripts && echo x > scripts/check-consistency.ts; sub "echo g" "echo g2"'
     # The record of main's reads (PR 3b-2): a path off every list above runs the jobs that read something
     # that differs, and skips the mapped jobs that did not. The workflow here gates g, which no list
-    # names, and three MAP_LISTS does: data-layer, db-schema and db-live, a matrix job of six lists.
+    # names, and three MAP_LISTS does: data-layer, db-schema and db-live, a matrix job of three lists.
     {
       printf 'name: f\non: push\njobs:\n  changes:\n    runs-on: x\n'
       for v in g data-layer db-schema db-live; do
@@ -815,9 +815,9 @@ EOF
         for row in "$@"; do printf '%s\t%s\n' "${row%% *}" "${row#* }"; done
       } > "$dir/map/$name.txt"
     }
-    # live ROW...: db-live's six lists, each of the rows.
+    # live ROW...: db-live's three lists, each of the rows.
     # shellcheck disable=SC2317,SC2329 # as list
-    live() { local c; for c in rest sleep long extract sweep claims; do list "db-live.$c" "$@"; done; }
+    live() { local c; for c in rest-long sleep-extract claims-sweep; do list "db-live.$c" "$@"; done; }
     # nul NAME WHERE: a NUL in NAME's list: after its header's end (head), for each a in its rows' paths
     # (row), or for its last newline (end). Its counts and its header's words are as they were.
     # shellcheck disable=SC2317,SC2329 # as list
@@ -867,12 +867,12 @@ EOF
     # A list a job did not vouch for skips nothing of that job: one that failed, one blind, one of a matrix
     # job's missing, one whose header names another job.
     BASE_OPS=$mb LISTS="$std; STATUS=failure list db-schema" SKIP='data-layer db-live' run true pull_request main 'echo x >> db/tool.sh'
-    BASE_OPS=$mb LISTS="$std; SIGHT=blind list db-live.rest" SKIP='db-schema data-layer' run true pull_request main 'echo x >> db/tool.sh'
+    BASE_OPS=$mb LISTS="$std; SIGHT=blind list db-live.rest-long" SKIP='db-schema data-layer' run true pull_request main 'echo x >> db/tool.sh'
     # shellcheck disable=SC2016 # as above
-    BASE_OPS=$mb LISTS="$std"'; rm "$dir/map/db-live.sweep.txt"' SKIP='db-schema data-layer' SAYS='its list db-live.sweep is not here' run true pull_request main 'echo x >> db/tool.sh'
+    BASE_OPS=$mb LISTS="$std"'; rm "$dir/map/db-live.claims-sweep.txt"' SKIP='db-schema data-layer' SAYS='its list db-live.claims-sweep is not here' run true pull_request main 'echo x >> db/tool.sh'
     # …and with two of its cells missing, the job is named once in the answer, by its own name.
     # shellcheck disable=SC2016 # as above
-    BASE_OPS=$mb LISTS="$std"'; rm "$dir/map/db-live.sweep.txt" "$dir/map/db-live.rest.txt"' SKIP='db-schema data-layer' WHY='; no list to go by for: portable-server replay-gate preflight-rest db-live deploy-stack-auth ' run true pull_request main 'echo x >> db/tool.sh'
+    BASE_OPS=$mb LISTS="$std"'; rm "$dir/map/db-live.claims-sweep.txt" "$dir/map/db-live.rest-long.txt"' SKIP='db-schema data-layer' WHY='; no list to go by for: portable-server replay-gate preflight-rest db-live deploy-stack-auth ' run true pull_request main 'echo x >> db/tool.sh'
     BASE_OPS=$mb LISTS="$std; AS=data-layer list db-schema" SKIP='data-layer db-live' run true pull_request main 'echo x >> db/tool.sh'
     # …nor does one cut short: a header that counts two files over one row.
     BASE_OPS=$mb LISTS="$std; FILES=2 list db-schema 'f db/migrations/1.sql'" SKIP='data-layer db-live' run true pull_request main 'echo x >> db/tool.sh'
@@ -940,8 +940,8 @@ EOF
     # A watch's ok or none on a job that does not watch is not the list expected of it: that job runs, a cell's
     # too, and the job that watches still skips.
     BASE_OPS=$mbw LISTS="$stdw; WATCH=ok list db-schema 'f db/migrations/1.sql' 'd db/migrations/'" SKIP='data-layer db-live auth-poc' SAYS='its list db-schema is not one to skip by: # reads v1 job=db-schema ' run true pull_request main 'echo x >> db/tool.sh'
-    BASE_OPS=$mbw LISTS="$stdw; WATCH=ok list db-live.rest 'f db/a.ts'" SKIP='db-schema data-layer auth-poc' run true pull_request main 'echo x >> db/tool.sh'
-    BASE_OPS=$mbw LISTS="$stdw; WATCH=none list db-live.rest 'f db/a.ts'" SKIP='db-schema data-layer auth-poc' SAYS='its list db-live.rest is not one to skip by: # reads v1 job=db-live cell=rest ' run true pull_request main 'echo x >> db/tool.sh'
+    BASE_OPS=$mbw LISTS="$stdw; WATCH=ok list db-live.rest-long 'f db/a.ts'" SKIP='db-schema data-layer auth-poc' run true pull_request main 'echo x >> db/tool.sh'
+    BASE_OPS=$mbw LISTS="$stdw; WATCH=none list db-live.rest-long 'f db/a.ts'" SKIP='db-schema data-layer auth-poc' SAYS='its list db-live.rest-long is not one to skip by: # reads v1 job=db-live cell=rest-long ' run true pull_request main 'echo x >> db/tool.sh'
     # A watching job that failed with its watch lost runs, and the log says the header back, its status with the
     # rest. So does a job whose list is broken (reads.sh: a command that names the paths failed), which holds no
     # row and says so: one that watches, its watch ok, and one that does not.

@@ -4,7 +4,7 @@ import { base } from '$app/paths';
 import { oneLine } from '$lib/format';
 import { codeOf, may, read, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
-import { FLASH_MAX_AGE, notAnswered, notYours, workersCookie } from '$lib/server/writes';
+import { FLASH_MAX_AGE, flashAs, flashOf, notAnswered, notYours, workersCookie } from '$lib/server/writes';
 import type { WorkerStatusResult } from '$lib/types';
 
 // The worker queue (SMD-2280 PR 2b, SMD-2131): worker_status, one row per
@@ -43,13 +43,15 @@ export const load: PageServerLoad = async (event) => {
 	const flash = workersCookie(event.locals.sessionCookie);
 	const said = event.cookies.get(flash);
 	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
+	// Said only to the session that acted (SMD-5420): one another session set, or one with no tag, is cleared and not said.
+	const mine = said ? flashOf(session.id, said) : null;
 	const v = (await read(event, session, 'worker_status', {})) as WorkerStatusResult;
 	// A pool's name and a stale lease's worker are written by the workers: each on one line, cut.
 	return {
 		pools: v.pools.map((p) => ({ ...p, workType: oneLine(p.workType, 120), staleWorkerId: p.staleWorkerId === null ? null : oneLine(p.staleWorkerId, 80), name: p.workType })),
 		canRetry: may(session, 'retry_failed'),
 		canRelease: may(session, 'release_stale_leases'),
-		done: said ? doneFrom(said) : null,
+		done: mine ? doneFrom(mine) : null,
 	};
 };
 
@@ -76,7 +78,7 @@ async function act(event: RequestEvent, op: keyof typeof ACTS) {
 	const answer = await write(event, session, tool, { work_type: workType });
 	if (answer.ok) {
 		const count = (answer.body as Record<string, number>)[moved];
-		event.cookies.set(workersCookie(event.locals.sessionCookie), `${op}.${count}.${encodeURIComponent(workType)}`, { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
+		event.cookies.set(workersCookie(event.locals.sessionCookie), flashAs(session.id, `${op}.${count}.${encodeURIComponent(workType)}`), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
 		redirect(303, `${base}/workers`);
 	}
 	const code = codeOf(answer.body);

@@ -24,3 +24,7 @@ export function supabaseIsmsIn(text: string): { rule: string; line: number; msg:
 export const DESTRUCTIVE_SQL_RULES: readonly { name: string; msg: string }[];
 /** Every DESTRUCTIVE_SQL_RULES hit in `text`, comments excepted, statements read whole, with the source line number. */
 export function destructiveSqlIn(text: string): { rule: string; line: number; msg: string }[];
+/** What blankSqlLiterals writes over the inside of a quoted identifier (`~`), so a caller can tell one from a string literal, whose inside is blanked to spaces. */
+export const IDENT_FILL: string;
+/** `sql` (comments already stripped) with the inside of every string literal blanked to spaces and of every quoted identifier to IDENT_FILL, quotes and positions kept, a dollar-quoted body scanned within its own bounds: stripSqlComments's quote rules (SMD-1936, SMD-5690). */
+export function blankSqlLiterals(sql: string): string;

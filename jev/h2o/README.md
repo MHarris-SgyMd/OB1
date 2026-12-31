@@ -20,11 +20,13 @@ tier, `OB1_CONSOLIDATE_DECIDER_URL` for decide mode's own.
 
 ## Run
 
-It runs in decider-4b's venv (`jev/decider/README.md`): torch, transformers
-5.17 or later, fastapi and uvicorn, plus decider-ai for its MPS kernels.
+It runs in an environment of its own, which `jev/h2o/install.sh` makes from
+what this directory pins ("The environment", below): torch, transformers,
+fastapi and uvicorn, plus decider-ai for its MPS kernels. `<python>` in this
+file is that environment's Python, which `jev/h2o/install.sh --check` prints.
 
 ```bash
-JEV_PORT=8022 <venv>/bin/python -I jev/h2o/serve.py    # serves ob1-jev/1 on 127.0.0.1:8022
+JEV_PORT=8022 <python> -I jev/h2o/serve.py    # serves ob1-jev/1 on 127.0.0.1:8022
 ```
 
 The first start downloads the revision's weights (9.1 GB), configuration and
@@ -48,6 +50,55 @@ Knobs:
 - `JEV_MAX_QUEUED` (8) and `JEV_MAX_QUEUED_BYTES` (33554432, 32 MiB):
   SMD-2082's admission bound, below. A value that isn't a positive whole number
   stops the start, naming it.
+
+## The environment (SMD-5704)
+
+The tier's first environment was made by hand, on a Python another tool
+owned. That Python was uninstalled on 2026-12-26. The running tier outlived it
+until the Mac restarted two days later, when `launchd` could not start the tier
+(exit code 78) and the canary's consolidation decided nothing for about 85
+minutes while every container read healthy. The repository now pins the whole
+environment, and one script makes it. A tier set up before that script keeps
+its hand-made environment until the script is run on its machine.
+
+- **The Python** is a standalone CPython, python-build-standalone's
+  `cpython-3.14.11+20261215-aarch64-apple-darwin-install_only`, fetched from
+  that project's GitHub release and unpacked only when its sha256 is
+  `1484d8e95022ead98930a7adb668a33f318c23e99ac148b416d8b9c31f37fcd9`. It sits
+  in the tier's own directory, so it goes only when that directory does (the
+  weights are elsewhere: "Where things go", under "Deploy").
+  Homebrew's Python and uv's are each removed by a clean-up of that tool's (an
+  uninstall, an autoremove), and nothing there knows the tier needs one.
+  Python 3.15 can't run the tier yet: torch 2.14.0, mlx 0.32.2, pydantic-core
+  2.46.5 and httptools 0.8.0 have no wheels for it.
+- **The packages** are `requirements-macos-arm64.txt`: 52, each by exact
+  version and by the hashes of its files. The script installs them with
+  `pip install --no-deps --require-hashes --only-binary :all:`, so the list is
+  the whole environment and a file that is not the pinned one is refused.
+- **One pin is outside another's stated range.** decider-ai 1.5.0 asks for
+  `numpy<2`, and numpy 1.26 has no wheel for Python 3.14, so numpy is 2.6.0.
+  It is kept as a tested exception, on the two runs below (SMD-5704).
+  decider-ai's releases through 1.7.0 keep the bound, and 1.10.0 has dropped
+  it. A move to one that allows numpy 2 would bring that release's MPS
+  kernels, which every read goes through, so it waits for the model's own move
+  (SMD-4369), which measures the read again anyway.
+- **The model** is `h2oai/h2o-lightning-4b` at `v1.2.3`, which is commit
+  `acaf0d4ea251e54de928c75ef4352670d33192d3`, with weights of sha256
+  `2d51561f221e1549d91bd1c38b3512a1435dd32950d454a9f040f1d4d11497b6`. The
+  script holds a started tier's `/info` to both. It asks for the weights, and
+  starts the agent, by the commit (`H2O_REVISION` in the plist): a tag can be
+  moved where it is published, and a start reads the cache by the name it is
+  given. A start by hand without `H2O_REVISION` asks for the tag.
+- **Tested on it** (2026-12-29, an environment `install.sh` made in a scratch
+  directory, serving on a spare port): `test_serve.py` passes, 104 of 104, and
+  on 302 questions `conformance.py` passes: top answers agree on all 302, the
+  largest probability gap per question has a median of 0.0009 and a 99th
+  percentile of 0.0196, and both reads are right on 254, the figures
+  "Conformance" records for the environment made by hand.
+- **To move a pin,** change it in the list (its header says how the hashes are
+  made) or in `install.sh`, run `test_serve.py` and `conformance.py` on the
+  environment a scratch install makes (`--dir`, `--label`, `--port` and
+  `--agents` keep it off the live tier), and record the result here.
 
 ## Serving: one read at a time, a bounded queue (SMD-3326)
 
@@ -154,7 +205,7 @@ and uses it as given, so the full-attention layers get an all-attend mask.
 
 ```bash
 H2O_REVISION=v1.4.2 H2O_ATTENTION=two-way JEV_PORT=8023 \
-  ~/decider-probe/.venv/bin/python jev/h2o/serve.py
+  <python> -I jev/h2o/serve.py
 ```
 
 - **The default is one-way, at `v1.2.3`.** Nothing changes until
@@ -236,7 +287,7 @@ made at v1.2.3). `conformance.py` reads a stratified sample through `serve.py`'s
 reader and compares top answers and probabilities.
 
 ```bash
-<venv>/bin/python -I jev/h2o/conformance.py <routing_reproducibility dir> --n 300
+<python> -I jev/h2o/conformance.py <routing_reproducibility dir> --n 300
 ```
 
 On 302 questions (2026-10-17, float16 with decider's kernels):
@@ -265,7 +316,7 @@ about a hundred tokens; this holds it at the length of the pairs decide mode
 sends.
 
 ```bash
-H2O_REVISION=v1.4.2 <venv>/bin/python -I jev/h2o/conformance.py \
+H2O_REVISION=v1.4.2 <python> -I jev/h2o/conformance.py \
   --two-way runs/h2o-lightning-4b/results.jsonl.gz
 ```
 
@@ -395,35 +446,173 @@ then name the decider; brains set up before SMD-3326 keep working that way.
 and fails the start when it is down, and capture's genre facet keeps asking
 it. Unset, the genre facet is off.
 
-**Keep it running.** `com.openbrain.h2o-tier.plist.example` is a LaunchAgent
-for it. It starts the adapter at login, restarts it when it exits, and logs to
-`~/Library/Logs/ob1-h2o-tier.log`. Point it at a `serve.py` that won't move
-under it: a checkout pinned to a release, not a worktree you work in.
-
-The template starts the adapter offline (`HF_HUB_OFFLINE=1`), so a start never
-reaches the network. That only works once the weights are cached, so fetch them
-first with one start by hand. It prints a ready line once the 9.1 GB are down
-and checked; stop it then. Then install the agent:
+**Keep it running.** `jev/h2o/install.sh` installs the tier as a LaunchAgent
+(SMD-5704). The agent starts the adapter at login, restarts it when it exits,
+and logs to `~/Library/Logs/ob1-h2o-tier.log`.
 
 ```bash
-VENV=<decider-4b's venv>; CHECKOUT=<a stable checkout>              # absolute paths
-JEV_PORT=8023 "$VENV/bin/python" -I "$CHECKOUT/jev/h2o/serve.py"   # once: wait for "ready", then Ctrl-C
-sed -e "s|__PYTHON__|$VENV/bin/python|" \
-    -e "s|__SERVE_PY__|$CHECKOUT/jev/h2o/serve.py|" \
-    -e "s|__HOME__|$HOME|" "$CHECKOUT/jev/h2o/com.openbrain.h2o-tier.plist.example" \
-  > ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
-curl -s http://127.0.0.1:8022/health                          # ok once the weights are loaded
+jev/h2o/install.sh            # make the environment, install the agent, start the tier, check its answer
+jev/h2o/install.sh --check    # change nothing: is what runs what this checkout pins?
 ```
 
-To move it to another `serve.py`, rewrite the plist, then `launchctl bootout
-gui/$(id -u)/com.openbrain.h2o-tier` and bootstrap it again. To remove it,
-boot it out and delete the plist. One adapter serves every brain on the
-machine (stable and the canary reach the same :8022), and its queue bound
-holds them all. A compose service for Linux hosts stays a later option.
+Run it from a checkout at the commit the brain runs: a release's tree, not a
+worktree with work in progress. It installs that checkout's `serve.py` and
+pins. Where two brains share the tier (stable and the canary reach the same
+:8022), it is one tier with one set of pins: install it, and check it, from
+the checkout you mean it to follow, since `--check` from the other brain's
+checkout reads its pins and an install from there moves the shared tier.
+
+Before a first install, or one that changes the list: about 1.2 GB of disk for
+the environment (and 9.1 GB for the weights where they are not cached), the
+network for github.com and pypi.org (and huggingface.co for those weights),
+and no one-shot consolidation run in progress (the switch, below).
+
+**Where things go.** The plist goes to `~/Library/LaunchAgents` and the log to
+`~/Library/Logs`. What the tier runs, the weights apart, goes into
+`~/.local/share/open-brain/h2o-tier`, outside any checkout, so a worktree that
+moves or goes takes nothing with it:
+
+- `env-<id>/python/` is the standalone Python with the pinned packages, where
+  `<id>` names the Python's pin and the list;
+- `app-<id>/` is this checkout's `serve.py` and `contract.py`, laid out as a
+  checkout lays them (`h2o/serve.py` under `contract.py`), where `<id>` names
+  their bytes. `serve.py` reads `contract.py` beside itself and one directory
+  up, and refuses two that differ, so both places are inside this directory;
+- `backups/` holds each plist an install replaced.
+
+The weights, 9.1 GB, are in Hugging Face's cache, `~/.cache/huggingface`, where
+`serve.py` reads them. A clean-up of `~/.cache` takes them, and the running
+tier goes on answering until its next start, which then fails: the agent starts
+offline (`HF_HUB_OFFLINE=1`). `--check` reads the cache for that reason: it
+asks for `serve.py`'s list of files offline and by the pinned commit, as the
+agent's start does, and looks for `model.safetensors` in the answer.
+
+**What an install does,** in order. One install runs in a directory at a time:
+a lock, `install.lock`, a link whose text is the run's process id. It is never
+taken over. A run that was killed outright leaves it, the next run says so
+with whether that process is still there, and you remove it.
+
+1. **The environment.** One that is as pinned is kept. Otherwise one is made
+   whole under a name nothing has: the Python fetched and checked, then the
+   packages. A directory that is there and is not as pinned (its Python
+   removed, a package moved, a build that was killed) is never changed, since a
+   plist may still run it: the next name is used, `env-<id>-2`.
+2. **The copies** of `serve.py` and `contract.py`, by the same rule: an
+   installed copy that was edited is left, and `app-<id>-2` is made.
+3. **The weights,** fetched when the cache does not answer for them, by
+   `serve.py`'s own list of files.
+4. **The switch.** It fills `com.openbrain.h2o-tier.plist.example`, copies the
+   plist in place to `backups/`, unloads the agent, loads the new plist, and
+   waits for `/health` (`--wait`, 300 s; the unload itself is waited on for
+   20 s, or `--wait` when that is less). Then `/info` must name the pinned
+   revision and weights, and `launchd` must be running this plist's program.
+   The tier is down from the unload until the new one has loaded the model,
+   and the install says so before it unloads. "Run" gives about 7 s for a
+   start with the weights cached; on the dogfood Mac on 2026-12-29, beside
+   the live tier and Ollama's models, one start of a second tier took 87 s
+   and another under 40 s. Sleep's consolidation waits an outage out. A one-shot
+   run retries for 65 s, then records its thought failed ("When the tier is
+   down"), so let one end before a switch.
+
+**When the new tier does not answer as pinned,** the plist it replaced is put
+back and started again, and the script exits 1. That covers a program that
+ends at its start (it gives up at once, naming the exit code or the signal), a
+tier that does not answer within `--wait`, one that names another revision or
+other weights, another process answering on the port, and a plist `launchd`
+refuses. A hangup, an interrupt or a termination while it waits does the same
+and exits 129, 130 or 143 (131 for a quit); a second signal does not cut the
+way back short,
+and neither does output nobody reads (a closed terminal, a pipe whose reader
+left). An install never changes a directory an earlier one finished, so the
+old plist still runs what it ran. With no plist before, none is left. A switch
+that fails at the end of `--wait` leaves the machine without a tier for that
+wait and then the old tier's own load: over five minutes at the default, and
+up to eleven when the old tier is as slow to load as the wait allows.
+
+**Run again, it does nothing** when the environment, the copies, the weights
+and the plist are as pinned, `launchd` runs that plist's program on that copy
+of `serve.py`, and the tier answers. The plist file alone is not enough: it
+says what `launchd` would load next, not what it runs now.
+
+**The check** prints a line each for the Python, the packages, `serve.py`,
+`contract.py`, the weights, the plist, the agent and the tier's answer, and
+exits 1 when any differs. An install makes them as the checkout pins, starting
+the tier again where it has to; where the `agent` row says the label is loaded
+from another plist, or on another port, the install refuses and says what to
+do. A Python that is gone is named by its path. The packages are read by name
+and version; their hashes were held when they were installed.
+
+**After a restart of the machine, check that the tier answers:**
+`jev/h2o/install.sh --check`, or `curl -s http://127.0.0.1:8022/health`. Give
+it a minute or two after login: it answers once it has loaded the model, and
+until then the check's `tier` row differs while its `agent` row reads ok. The
+stack's containers read healthy while it is down. In `launchctl print
+gui/$(id -u)/com.openbrain.h2o-tier`, a `last exit code` of 78 means the
+program the plist names can't be run, and nothing reaches the log because the
+program never started. Nothing tells the operator of an outage yet: that is
+SMD-5704's second pull request.
+
+**A tier set up by hand before the script** has its `serve.py`,
+`contract.py` and environment directly in `~/.local/share/open-brain/h2o-tier`.
+The first install leaves them where they are and copies the hand-made plist to
+`backups/`, so that plist can be put back. Remove them once you no longer mean
+to go back to it. The install's last lines name the directories of its own
+making that the label no longer uses; these hand-made files are not among
+them. To go back: the hand-made plist is the oldest file in `backups/`.
+
+```bash
+cp ~/.local/share/open-brain/h2o-tier/backups/<the oldest> ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
+launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist    # again, if launchd refuses it at once
+```
+
+The copy comes first: launchd does not read the file again until it is
+loaded, so the tier is down only from the second line to the end of the old
+tier's own load.
+
+**Another tier, for a trial,** needs a label of its own: `--label`, with
+`--port`, and `--dir`, `--agents` and `--log` to keep its files apart.
+
+```bash
+jev/h2o/install.sh --label com.openbrain.h2o-tier-trial --port 8029 \
+  --dir ~/.cache/h2o-trial/tier --agents ~/.cache/h2o-trial/agents --log ~/.cache/h2o-trial/tier.log
+launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier-trial    # when done: it is kept alive, about 9.8 GB, until this
+```
+
+`launchd` knows an agent by its label alone, so an install whose label is
+loaded from another plist than the one it would write is refused before it
+makes anything. So is one that would move a loaded label to another port (a
+trial that forgot its `--label`), one whose label is loaded from a plist that
+is gone, one whose plist is a symbolic link, and one run as root. A trial that
+forgets its `--port` stops at the switch, since the first tier still answers
+there. A directory named through a link, or with a doubled slash, is the same
+directory: the script writes each as its real path, which is how `launchd`
+reports the plist it loaded.
+
+To move the tier to another `serve.py` or another pin, run the install from
+the checkout that holds it. Directories nothing uses any more are left, and
+named by every `--check` and by an install that ends well or finds nothing to
+do: never one that a plist in `~/Library/LaunchAgents` names or `launchd` is
+running, whatever checkout the check is run from, and none at all while
+another install is at work. Each is said with whether a plist in `backups/`
+still names it. One that none names can go; one that a copied plist names can
+go with that copy, once you no longer mean to put it back. A second tier whose
+plist is kept somewhere else, sharing the directory, is not seen by that list.
+
+To remove the tier: unset `OB1_CONSOLIDATE_DECIDER` and its `_URL` and `_LOCAL`
+in each brain's env file first (left set, the pass decides nothing while the
+containers read healthy). Then `launchctl bootout
+gui/$(id -u)/com.openbrain.h2o-tier`, delete the plist from
+`~/Library/LaunchAgents`, the tier's directory, its log
+(`~/Library/Logs/ob1-h2o-tier.log`) and, when no other tier reads them, the
+weights (`~/.cache/huggingface/hub/models--h2oai--h2o-lightning-4b`). A trial
+tier goes the same way, under its own label and paths. One adapter serves every
+brain on the machine (stable and the canary reach the same :8022), and its
+queue bound holds them all. The script makes the tier of a Mac with Apple
+silicon; a compose service for Linux hosts is SMD-5705.
 
 To try it by hand instead:
-`JEV_PORT=8022 <venv>/bin/python -I jev/h2o/serve.py`.
+`JEV_PORT=8022 <python> -I jev/h2o/serve.py`.
 
 - **When the tier is down.** Preflight's decide tier row dials
   `OB1_CONSOLIDATE_DECIDER_URL` on every server start and warns when nothing
@@ -443,7 +632,7 @@ To try it by hand instead:
 - **An outage mid-pass** is handled like the judge's: a follower checks the
   writer's chat endpoint and then the tier's `/info` before it claims anything,
   and waits out an outage of either.
-- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d7`, so turning
+- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d8`, so turning
   decide mode on, or moving to a new decide version, starts a fresh pass over
   the pool. Since version 6 (SMD-4446) the writer names the settled parts of
   a pair the tier calls outdates, each recorded as a proposal for review

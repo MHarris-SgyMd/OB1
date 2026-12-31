@@ -710,10 +710,11 @@ const FIRST_REFUSAL: Record<string, string> = {
     ["--workers 0", { url: AT, workers: 0 }, ["--url", AT, "--workers", "0"], {}],
     ["--batch 1.5", { url: AT, batch: 1.5 }, ["--url", AT, "--batch", "1.5"], {}],
     // --ttl and --heartbeat are read after the configuration, as the script read them:
-    // a bare key's note and the configuration's own refusal come first, the banner after.
+    // the configuration's own refusal comes first, the banner after.
     ["--ttl not a number (the CLI hands run() NaN)", { url: AT, ttl: NaN }, ["--url", AT, "--ttl", "abc"], LOCAL],
     ["--heartbeat past 2^53", { url: AT, heartbeat: 2 ** 60 }, ["--url", AT, "--heartbeat", String(2 ** 60)], LOCAL],
-    ["a bare --job key's note, then --ttl 0", { url: AT, job: "bare", ttl: 0 }, ["--url", AT, "--job", "bare", "--ttl", "0"], LOCAL],
+    // A --job key without the reembed: prefix is refused before the configuration and --ttl (SMD-1311; until it, a note).
+    ["a bare --job key, refused before --ttl 0", { url: AT, job: "bare", ttl: 0 }, ["--url", AT, "--job", "bare", "--ttl", "0"], LOCAL],
     ["a configuration refused, before --ttl", { url: AT, ttl: NaN }, ["--url", AT, "--ttl", "abc"], BADDIM],
     ["two modes", { url: AT, status: true, retire: "reembed:x@1024" }, ["--url", AT, "--status", "--retire", "reembed:x@1024"], {}],
     ["--accept-failed with --retry-failed", { url: AT, acceptFailed: [], retryFailed: true }, ["--url", AT, "--accept-failed", "--retry-failed"], {}],
@@ -754,6 +755,29 @@ const FIRST_REFUSAL: Record<string, string> = {
     ok(r.out === cli.out && r.err === cli.err && r.err !== "", `…in the CLI's words, the whole of both streams (${JSON.stringify(cli.err.trim().split("\n")[0].slice(0, 90))}${r.err === cli.err ? "" : ` — run() said ${JSON.stringify(r.err.slice(0, 90))}`})`);
     ok(r.seen === 0 && cli.seen === 0 && !(r.out + r.err + cli.out + cli.err).includes(MARK), `…before connecting, and without the password (${r.seen}, ${cli.seen})`);
   }
+  // SMD-1311: a --job key without the reembed: prefix is refused in every mode, in --retire's shape, exit 2, before
+  // connecting — so nothing is written — by run() and the CLI alike. The key's refusal comes after the modes' rule.
+  const BARE_REFUSAL = "\n  Refusing --job other:key: its key does not start with reembed:, so it is another tool's pass, not this one's. Nothing was written.\n";
+  const bareModes: [string, Record<string, unknown>, string[]][] = [
+    ["a plain run", {}, []],
+    ["--retry-fallbacks", { retryFallbacks: true }, ["--retry-fallbacks"]],
+    ["--retry-failed", { retryFailed: true }, ["--retry-failed"]],
+    ["--accept-failed <id>", { acceptFailed: [ID] }, ["--accept-failed", ID]],
+    ["--accept-failed --all", { acceptFailed: [], all: true }, ["--accept-failed", "--all"]],
+    ["--switch-model", { switchModel: true }, ["--switch-model"]],
+    ["--retire", { retire: "reembed:x@1024" }, ["--retire", "reembed:x@1024"]],
+    ["--status", { status: true }, ["--status"]],
+    ["--dry-run", { dryRun: true }, ["--dry-run"]],
+    ["--follow", { follow: 5 }, ["--follow", "5"]],
+  ];
+  for (const [mode, opts, argv] of bareModes) {
+    const r = await inProcess({ url: AT, job: "other:key", ...opts, env: { ...BASE_ENV, ...LOCAL } });
+    const cli = await counted(["reembed.ts", "--url", AT, "--job", "other:key", ...argv], LOCAL);
+    ok(r.code === 2 && cli.code === 2 && r.err === BARE_REFUSAL && cli.err === BARE_REFUSAL && r.out === "" && cli.out === "" && r.seen === 0 && cli.seen === 0,
+       `reembed --job other:key with ${mode}: refused, exit 2, in --retire's shape and nothing else, before connecting (${r.code}, ${cli.code}; ${JSON.stringify(cli.err.trim().slice(0, 90))}; ${r.seen + cli.seen} connection(s))`);
+  }
+  ok((await inProcess({ url: AT, job: "other:key", acceptFailed: [ID], retryFailed: true })).err.includes("--accept-failed and --retry-failed do not combine"),
+     "…the modes' rule said first, where the command breaks both");
   // modeProblem is pure and the rule itself: null for what the CLI admits, null as absent.
   ok(modeProblem({}) === null && modeProblem({ status: true }) === null && modeProblem({ acceptFailed: [], all: true }) === null && modeProblem({ retire: "k" }) === null && modeProblem({ switchModel: true, retryFailed: true, retryFallbacks: true }) === null && modeProblem({ acceptFailed: null, retire: null, all: null } as never) === null,
      "reembed's modeProblem admits what the CLI admits, null as absent");
@@ -1509,6 +1533,18 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const waitedLookup = await waitingLookup.catch((e: Error) => `threw ${e.message}`);
   ok(JSON.stringify(waitedLookup) === JSON.stringify({ code: 130 }) && /the database is not answering .* — waiting for it/.test(w10.errs.join("|")) && w10.errs.at(-1) === "STOPPED",
      `…a follower's lookup waits the database out where its start waits, and a stop ends the wait, 130 (${JSON.stringify(waitedLookup)}, ${JSON.stringify(w10.errs.map((l) => l.slice(0, 60)))})`);
+  // A read-scope worker key (SMD-2667): refused as identity, 2, before the lookup — a follower's start that asked the
+  // closed port would wait the outage out until the stop, 130, and say so.
+  const readStop = new AbortController();
+  const w11 = capture();
+  const readHeard: unknown[] = [];
+  setTimeout(() => readStop.abort(), 200);
+  const readKey = await startIdentity(passStart({ url: closed, signal: readStop.signal, onStart: (r) => readHeard.push(r) }, w11, { stopped: "STOPPED", waits: true }), {
+    env: { OB1_WORKER_KEY: "raw-key", MCP_ACCESS_KEYS: `reader:read:${hashKey("raw-key")}` }, follow: true, noKey: "  no key", regate: { verb: "extracted", refusal: () => "the policy refuses" },
+  }).catch((e: Error) => `threw ${e.message}`);
+  ok(JSON.stringify(readKey) === JSON.stringify({ code: 2 }) && JSON.stringify(readHeard) === JSON.stringify([{ ok: false, refused: "identity" }])
+     && /OB1_WORKER_KEY is "reader", a read-scope key/.test(w11.errs.join("|")) && !/waiting for it|STOPPED/.test(w11.errs.join("|")) && w11.outs.length === 0,
+     `startIdentity: a read-scope worker key is refused as identity, 2, the registry not asked — no wait, no agent line (${JSON.stringify({ readKey, readHeard, errs: w11.errs.map((l) => l.trim().slice(0, 60)) })})`);
   // startWait: nothing to wait for, null; an answer, null and said; a refusal of what answered, heard by its kind and
   // 2; a stop, 130; said through the caller's stamper while it lasts. The wait's sleep is the suite's: no wall clock.
   const w8 = capture();
@@ -1987,18 +2023,24 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok(failedLines[0] === "\n  failed rows (10 of 12) — fix the cause and re-run with --retry-failed:" && failedLines.length > 1 && failedLines.slice(1).join("\n").includes("t1") && failures.said.length === 1,
      `failedRows: the header with the newest ten of them, then the rows (${JSON.stringify(failedLines)})`);
   const left: string[] = [];
-  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: false, limitReached: () => false, holders: true });
-  leftInPool({ claimed: 1, pending: 0 }, { err: (l) => left.push(l), ttl: 60, stopping: false, limitReached: () => false, holders: false });
-  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: true, limitReached: () => false, holders: true });
-  leftInPool({ claimed: 0, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: false, limitReached: () => true, holders: true });
-  leftInPool({ claimed: 4, pending: 3 }, { err: (l) => left.push(l), ttl: 30, stopping: false, limitReached: () => true, holders: false });
+  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), job: "extract:j", ttl: 900, stopping: false, limitReached: () => false, holders: true });
+  leftInPool({ claimed: 1, pending: 0 }, { err: (l) => left.push(l), job: "retag:j", ttl: 60, stopping: false, limitReached: () => false, holders: false });
+  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), job: "extract:j", ttl: 900, stopping: true, limitReached: () => false, holders: true });
+  leftInPool({ claimed: 0, pending: 3 }, { err: (l) => left.push(l), job: "extract:j", ttl: 900, stopping: false, limitReached: () => true, holders: true });
+  leftInPool({ claimed: 4, pending: 3 }, { err: (l) => left.push(l), job: "retag:j", ttl: 30, stopping: false, limitReached: () => true, holders: false });
   ok(JSON.stringify(left) === JSON.stringify([
-       "\n  2 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 900 s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).",
+       "\n  2 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 900 s of the holder's last heartbeat; --status names each holder. A dead one's rows: the release_stale_leases tool (work_type extract:j) returns them now once their lease has lapsed, and (work_type extract:j, include_live with the worker_id --status names) before then, which a live holder would read as a lost lease; with only a database connection, SELECT release_claims_for_worker(job, worker_id) returns them at once.",
        "\n  3 row(s) are still pending: every worker stopped before the pool was empty. Re-run.",
        "\n  1 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 60 s of the holder's last heartbeat.",
        "\n  4 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 30 s of the holder's last heartbeat.",
      ]),
      `leftInPool: the leased and pending rows, the holders' remedy where asked, none once stopping, and at --limit the leased alone (${JSON.stringify(left)})`);
+  // The --status line for a holder names the release_stale_leases tool under the key and that holder's worker_id
+  // (preflight's reclaim, SMD-2656), the SQL call kept for a database connection alone, the worker_id cleaned.
+  const { describeHolder } = await import("./lease.ts");
+  const holderLine = describeHolder({ worker_id: "gh\x1bost", rows: 1, deadline: "2026-12-30 17:00:00+00" }, "reembed:test");
+  ok(holderLine === "    held by ghost: 1 rows, earliest lease deadline 2026-12-30 17:00:00+00 — moved forward on each heartbeat while the holder lives, so a deadline still ahead means it was alive at its last beat; a dead holder's rows return when it passes — the release_stale_leases tool (work_type reembed:test) returns them now once their lease has lapsed, and (work_type reembed:test, include_live with the worker_id ghost) before then, which a live holder would read as a lost lease; with only a database connection, SELECT release_claims_for_worker(job, worker_id) returns them at once",
+     `describeHolder: the tool under the key, include_live with the holder's cleaned worker_id, and the SQL fallback (${holderLine})`);
 
   // callFault: the caller's abort sets the thought back (or stops the worker when the database refuses that); anything
   // else is thoughtFault's: the thought failed, the worker stopping after it or not; called again; or stopped.

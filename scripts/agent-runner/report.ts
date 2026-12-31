@@ -44,6 +44,8 @@ import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
 import { RUN_LIMITS, parseOptions } from "./limits.ts";
 import { USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading, type ShownReading } from "./reading.ts";
+import { ROUND_PUSH_WAITS_MIN } from "./round-push.ts";
+import { STEP7_MERGES, STEP7_READS } from "./round-run.ts";
 import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, isRound, lastPushedHead, listRuns, readRecord, readRounds, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
 
 // ── What a report is read from ──────────────────────────────────────────────────────────────────────────────────────
@@ -128,6 +130,19 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
  * none the record names. `publish unfinished`: at its publish with no PR recorded, in flight or owed to step 0.
  * `unsettled`: no outcome yet: at work, or stopped and not found yet (`why` says which, by how long ago it started);
  * or an outcome the runner writes only with a PR (`published`), in a record that names none.
+ *
+ * A rework round's own record (record.ts `isRound`, SMD-5327 PR 2c-1) fares as a round, by the same outcomes
+ * (`roundFateOf`): `round pushable`, its gate and step 7 passed and its work ended (`workEndedAt`), its push to come or
+ * under way (round-push.ts `roundPush`), with no outcome yet; `round ended short`, a work failure (the way out, a
+ * conflict at the merge, a limit, the gate, a push refused before it was sent), whose label comes off; `round
+ * environment end`, an environment failure (a service not answering, the install, `main` kept changing at step 7 or
+ * changed before the push, step 8 ending it `again`, step 8 or the claim's renewal past its tries, a push not sent or
+ * left unknown), whose label stays for a later tick; `round no-op`, its worker made no change to the round's base's
+ * tree (run.ts `roundNoOp`);
+ * `round pushed`, its push landed (`published`, SMD-5327 PR 2c-3a); `round handed over` (`handed-over`), someone acted
+ * on the ticket or its work, step 8 found the ticket closed (its entry marked `closed`, the ticket left as it is) or
+ * couldn't confirm it (a limit or a read of the runner's, nobody's act: its entry not marked `acted`), or the claim is
+ * no longer the runner's, a hand-over step 0 settles (SMD-5327 PR 2c-3a review pass 3).
  */
 export const FATES = [
   "merged unchanged",
@@ -141,6 +156,12 @@ export const FATES = [
   "environment failure",
   "handed over",
   "no-op",
+  "round pushable",
+  "round ended short",
+  "round environment end",
+  "round no-op",
+  "round pushed",
+  "round handed over",
   "unsettled",
 ] as const;
 export type Fate = (typeof FATES)[number];
@@ -364,7 +385,24 @@ function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport 
   return { result: "unread", failed: [], from: gh ? "github" : "record" };
 }
 
+/** A rework round's fate from its own record (`FATES`), or null where it has none of its own and fares as any run. */
+function roundFateOf(r: RunRecord): Fate | null {
+  if (!isRound(r)) return null;
+  if (r.outcome === "work-failure") return "round ended short";
+  if (r.outcome === "env-failure") return "round environment end";
+  if (r.outcome === "no-op") return "round no-op";
+  if (r.outcome === "published") return "round pushed";
+  if (r.outcome === "handed-over") return "round handed over";
+  // Its work ended at the gate's pass (run.ts `finish`, the one write of `workEndedAt` with no outcome): a round still
+  // at step 7 or its suites, or killed there, has none (SMD-5327 PR 2c-1 review pass 1). At `publish`, its push is under
+  // way (round-push.ts `roundPush` steps it there before git runs: SMD-5327 PR 2c-3a).
+  if (r.outcome === null && (r.step === "gate" || r.step === "publish") && r.gate?.pass === true && r.died === undefined && typeof r.workEndedAt === "string") return "round pushable";
+  return null;
+}
+
 function fateOf(r: RunRecord, pr: PrReport | null): Fate {
+  const round = pr ? null : roundFateOf(r);
+  if (round) return round;
   if (pr) {
     if (pr.state === "merged") return pr.changes === "none" ? "merged unchanged" : pr.changes === "some" ? "merged after changes" : "merged, changes unread";
     return pr.state === "closed" ? "closed unmerged" : "PR open";
@@ -379,11 +417,27 @@ function fateOf(r: RunRecord, pr: PrReport | null): Fate {
 }
 
 /**
- * The longest a run's own work lasts, in minutes: its phases' time limits together (limits.ts RUN_LIMITS) and 20
- * minutes over for the gate, the cleanup and a publish. An `endedAt` further from the start than this was written by
+ * The longest one of step 7's reads of `main` lasts, in minutes (github.ts `appClient` `fetchMain`): a token minted
+ * (one request, facts.ts TIME_LIMITS.request: 20 seconds), the fetch (git, bound at three times that: 60 seconds) and
+ * the token revoked (20 seconds), 100 seconds in all, rounded up to whole minutes, the rest left for the read's local git
+ * calls (the bare repository's config, FETCH_HEAD, the ref's write), an estimate: each is bound at 60 seconds
+ * (github.ts `realGitSpawn`), not counted here (SMD-5327 PR 2c-2 review pass 3).
+ */
+const STEP7_READ_MIN = 2;
+
+/**
+ * The longest a run's own work lasts, in minutes: its phases' time limits together (limits.ts RUN_LIMITS), the suites
+ * counted as often as a rework round's step 7 may run them (once, and once more for each of its STEP7_MERGES merges:
+ * round-run.ts, run.ts `run`; SMD-5327 PR 2c-2 review pass 1), STEP7_READ_MIN for each of the STEP7_READS reads of
+ * `main` step 7 may make (review pass 3), and 20 minutes over for the gates (step 7's merges' among them: local git
+ * reads and commitlint, seconds each), the cleanup and a publish. A round's push (round-push.ts `roundPush`, SMD-5327
+ * PR 2c-3a) adds its waits between tries (ROUND_PUSH_WAITS_MIN: step 8's, the feedback's read's since PR 2c-3b, the
+ * renewal's and the push's, two minutes each, eight) and its read of `main` just before the push (one more
+ * STEP7_READ_MIN): 121 minutes to 129 at 2c-3a, 131 since 2c-3b, each try's own time within the 20 over, as a first
+ * run's publish is. An `endedAt` further from the start than this was written by
  * step 0, settling the record later; and a run with no outcome that started longer ago than this is not at work.
  */
-export const RUN_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs) / 60_000 + 20;
+export const RUN_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs * (STEP7_MERGES + 1)) / 60_000 + (STEP7_READS + 1) * STEP7_READ_MIN + ROUND_PUSH_WAITS_MIN + 20;
 
 /** Whether a run with no outcome and no PR, short of its publish, may still be at work: it started less than RUN_MAX_MIN ago. One whose record gives no start is not. */
 const atWork = (r: RunRecord, now: Date): boolean => r.outcome === null && typeof r.pr !== "number" && r.step !== "publish" && now.getTime() - timeOf(r.startedAt) < RUN_MAX_MIN * 60_000;

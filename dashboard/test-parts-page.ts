@@ -488,30 +488,49 @@ console.log('▸ the way back from a refusal');
 {
 	// Review pass 4: the error page's links, by value. They were chosen in that page's script, which no offline suite
 	// rendered, and the smoke holds one address of the four and the presence of two more: with an entry dropped, two
-	// labels exchanged, or a way back offered on a fault, every read passed. Each view's words and address; the settled
-	// parts' keeps the list's status and size, and no cursor.
+	// labels exchanged, or a way back offered on a fault, every read passed. Each view's words and address.
+	// SMD-4650: each keeps the list's filters, sort and size, read by the view's own reader, and drops what was refused:
+	// browse its cursor and trail, the change feed its start and cursor, the query log its start, the settled parts their
+	// cursor. The three older views' link was their bare path, so a filtered list came back unfiltered at the default
+	// size: with any view's filters dropped again, a row here fails. A word that is another view's filter (a status, a
+	// kind) is kept by no view whose reader does not read it.
 	const at = (view: string, status: number, query = '') => restartOf('/dashboard', `/dashboard${view}`, status, new URLSearchParams(query));
 	const said = (r: { href: string; label: string } | null) => (r ? `${r.label} → ${r.href}` : 'none');
-	// The older views' queries carry a status and a size too, which the settled parts' way back would keep: theirs is
-	// the bare path whatever the query says.
-	assert(said(at('/thoughts', 400, 'after=x&kind=task&status=all&limit=50')) === 'Browse from the first page → /dashboard/thoughts'
-			&& said(at('/changes', 400, 'since=x&limit=10&status=rejected')) === 'The newest changes → /dashboard/changes'
-			&& said(at('/query-log', 400, 'before=x&status=accepted&limit=5')) === 'The most recent searches → /dashboard/query-log'
+	const AUDIT_ROW = '0b6e3c1a-5f2d-4c8e-9a7b-1d2e3f4a5b6c';
+	const BROWSE_ALL = 'type=task&topic=x&person=Ana&actor=k&said_by=agent&min_trust=ingested&days=7&has_metadata=gmail&sort=oldest&limit=10';
+	assert(said(at('/thoughts', 400, `topic=x&limit=50&after=${CURSOR}`)) === 'Browse from the first page → /dashboard/thoughts?topic=x&limit=50'
+			&& said(at('/thoughts', 400, `${BROWSE_ALL}&after=${CURSOR}&back=${CURSOR}.${CURSOR}&cut=1&kind=task&status=all`)) === `Browse from the first page → /dashboard/thoughts?${BROWSE_ALL}`
+			&& said(at('/thoughts', 400, `after=${CURSOR}&status=all&limit=25`)) === 'Browse from the first page → /dashboard/thoughts'
+			&& said(at('/changes', 400, `since=not-a-time&after=${AUDIT_ROW}&others_only=1&agent=k&action=delete&action=update&limit=10&status=rejected`)) === 'The newest changes → /dashboard/changes?others_only=1&agent=k&action=delete&action=update&limit=10'
+			&& said(at('/changes', 400, 'since=not-a-time&limit=50')) === 'The newest changes → /dashboard/changes'
+			&& said(at('/query-log', 400, 'since=1&limit=5&status=accepted&before=x')) === 'The most recent searches → /dashboard/query-log?limit=5'
+			&& said(at('/query-log', 400, 'since=1')) === 'The most recent searches → /dashboard/query-log'
 			&& said(at('/parts', 400, `status=rejected&limit=50&after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts?status=rejected&limit=50'
 			&& said(at('/parts', 400, `after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts',
-		`a refused place in a view is walked back by that view from its start, in its own words: browse, the change feed and the query log at their bare path, the settled parts at the list's status and size with no cursor (${said(at('/parts', 400, 'status=rejected&limit=50'))})`);
-	// …and for which refusals. A 403 is the core's refusal of the key's scope: the three older views offer their start
-	// for it, as they did; the settled parts do not, since the same list from its first page answers the same 403. A
-	// fault offers none, nor does a page that is no such view, nor a path outside the GUI's base.
+		`a refused place in a view is walked back by that view from its start, in its own words, keeping the list's filters, sort and size and dropping the refused part: browse's cursor and trail, the change feed's start and cursor, the query log's start, the settled parts' cursor (${said(at('/thoughts', 400, `topic=x&limit=50&after=${CURSOR}`))} | ${said(at('/changes', 400, 'since=x&agent=k&limit=10'))} | ${said(at('/query-log', 400, 'since=x&limit=5'))})`);
+	// SMD-5527: browse sends a metadata key as given, for the core's rule, so the way back from the core's refusal of one
+	// leaves it out (kept, the link answered the same refusal), and keeps a key the rule takes, with the other filters.
+	const REFUSED_KEYS = ['a%20b', 'a+b', 'k'.repeat(65), '%C3%A9', 'gm%00ail'];
+	const keyBack = REFUSED_KEYS.map((k) => said(at('/thoughts', 400, `topic=x&has_metadata=${k}&limit=50`)));
+	const keptKeys = ['gmail', 'k'.repeat(64), '!~', 'Gmail.Thread_ID'].map((k) => said(at('/thoughts', 400, `has_metadata=${encodeURIComponent(k)}&after=${CURSOR}`)));
+	assert(keyBack.every((s) => s === 'Browse from the first page → /dashboard/thoughts?topic=x&limit=50')
+			&& keptKeys.join(' | ') === ['gmail', 'k'.repeat(64), '!~', 'Gmail.Thread_ID'].map((k) => `Browse from the first page → /dashboard/thoughts?${new URLSearchParams({ has_metadata: k })}`).join(' | ')
+			&& said(at('/thoughts', 400, `has_metadata=%20gmail%20&after=${CURSOR}`)) === 'Browse from the first page → /dashboard/thoughts?has_metadata=gmail',
+		`…browse's way back leaves out a metadata key the core refuses (a space, 65 characters, not ASCII, a NUL) and keeps one it takes, trimmed (${keyBack[0]} | ${keptKeys[0]})`);
+	// …and for which refusals: a 400 alone. A 403 is the core's refusal of the key's scope, answered before the input is
+	// read, so the same list from its start answers the same 403 (SMD-4650: the three older views offered their start
+	// for one, which the settled parts stopped doing at review pass 4). A fault offers none, nor does a page that is no
+	// such view, nor a path outside the GUI's base.
 	const VIEWS = ['/thoughts', '/changes', '/query-log', '/parts'];
-	assert(VIEWS.slice(0, 3).every((v) => said(at(v, 403)) === said(at(v, 400))) && at('/parts', 403) === null
+	assert(VIEWS.every((v) => at(v, 403) === null && at(v, 403, `topic=x&status=all&limit=10&since=x&after=${CURSOR}`) === null)
 			&& VIEWS.every((v) => [401, 404, 500, 502, 504].every((status) => at(v, status) === null))
 			&& ['/proposals', '/search', '/parts/x', '/thoughts/x', ''].every((v) => at(v, 400) === null) && restartOf('/dashboard', '/parts', 400, new URLSearchParams()) === null
 			// Review pass 6: a path outside the base whose tail is a view's, under another base of the same length. The
 			// clause before this one is null with the guard or without it, the path being shorter than the base.
 			&& restartOf('/dashboard', '/otherbase/parts', 400, new URLSearchParams()) === null && restartOf('/dashboard', '/otherbase/thoughts', 400, new URLSearchParams()) === null
-			&& said(restartOf('', '/parts', 400, new URLSearchParams('limit=5'))) === 'The settled parts from their first page → /parts?limit=5',
-		'a way back is offered for a refusal the view can answer from its start: a 400 at each of the four, a 403 at the three older ones and not at the settled parts; none for a fault, for another page, or outside the GUI\'s path');
+			&& said(restartOf('', '/parts', 400, new URLSearchParams('limit=5'))) === 'The settled parts from their first page → /parts?limit=5'
+			&& said(restartOf('', '/thoughts', 400, new URLSearchParams('topic=x&after=x'))) === 'Browse from the first page → /thoughts?topic=x',
+		`a way back is offered for a refusal the view can answer from its start, a 400, at each of the four; none for a 403 at any of them, for a fault, for another page, or outside the GUI's path (403: ${VIEWS.map((v) => said(at(v, 403))).join(', ')})`);
 	// Review pass 6: the error page itself, rendered. The way back is restart.ts's, which the rows above hold by value;
 	// which status the page hands it was held by nothing, since no suite rendered the page: with a 400 handed over
 	// whatever the status, every row passed, and a scope's refusal or a fault at the settled parts offered a way back.
@@ -524,21 +543,27 @@ console.log('▸ the way back from a refusal');
 	};
 	const backOf = (html: string): string => unescaped(/<a [^>]*href="([^"]*)"[^>]*data-testid="restart"/.exec(html)?.[1] ?? 'none');
 	const REFUSED_AT = `/dashboard/parts?status=rejected&limit=50&after=${CURSOR}`;
-	assert(backOf(errorAt(REFUSED_AT, 400)) === '/dashboard/parts?status=rejected&limit=50' && [403, 500, 504].every((status) => backOf(errorAt(REFUSED_AT, status)) === 'none')
-			&& backOf(errorAt('/dashboard/thoughts?after=x', 403)) === '/dashboard/thoughts' && backOf(errorAt('/dashboard/thoughts?after=x', 500)) === 'none'
+	// SMD-4650: each view at a refused address with a filter set, and the address its way back opens. The smoke drives
+	// the same three older addresses on CI's stack, where the core answers each with its 400.
+	const REFUSED: [string, string][] = [
+		[`/dashboard/thoughts?topic=x&limit=50&after=${CURSOR}`, '/dashboard/thoughts?topic=x&limit=50'],
+		['/dashboard/changes?since=not-a-time&agent=k&action=delete&limit=10', '/dashboard/changes?agent=k&action=delete&limit=10'],
+		['/dashboard/query-log?since=1&limit=5', '/dashboard/query-log?limit=5'],
+		[REFUSED_AT, '/dashboard/parts?status=rejected&limit=50'],
+	];
+	const rendered = REFUSED.map(([path]) => [400, 403, 500, 504].map((status) => backOf(errorAt(path, status))).join(' '));
+	assert(REFUSED.every(([, back], i) => rendered[i] === `${back} none none none`)
 			&& [400, 403, 500].every((status) => count(errorAt(REFUSED_AT, status), 'data-testid="error"') === 1 && errorAt(REFUSED_AT, status).includes('the words of the refusal')),
-		`the error page offers the way back by the refusal's own status: at the settled parts for a 400, at the list's status and size, and not for a 403 or a fault; at browse for a 403 too and not for a fault (${backOf(errorAt(REFUSED_AT, 400))} | 403: ${backOf(errorAt(REFUSED_AT, 403))} | ${backOf(errorAt('/dashboard/thoughts?after=x', 403))})`);
+		`the error page offers the way back by the refusal's own status: at each of the four views for a 400, keeping the list's filters, and not for a 403 or a fault (${rendered.join(' | ')})`);
 	// Review pass 7. The link as the smoke reads it, and its words. The smoke takes the way back by its address and
-	// then its mark, the next attribute (smoke.ts, its last row of the settled parts): with the link's class written
-	// between the two, every row here passed and the smoke failed in CI's stack job. And the link's words were held
-	// by value in restartOf's rows and read on no rendered page: with its address printed for them, every row passed.
+	// then its mark, the next attribute (smoke.ts's wayBack): with the link's class written between the two, every row
+	// here passed and the smoke failed in CI's stack job. And the link's words were held by value in restartOf's rows
+	// and read on no rendered page: with its address printed for them, every row passed.
 	const restartAsSmoke = (html: string): string => unescaped(/href="([^"]*)" data-testid="restart"/.exec(html)?.[1] ?? 'no link by its address and then its mark');
 	const restartSays = (html: string): string => unescaped(/<a [^>]*data-testid="restart">([^<]*)<\/a>/.exec(html)?.[1] ?? 'no link');
-	assert(restartAsSmoke(errorAt(REFUSED_AT, 400)) === '/dashboard/parts?status=rejected&limit=50' && restartAsSmoke(errorAt('/dashboard/thoughts?after=x', 400)) === '/dashboard/thoughts'
-			&& restartSays(errorAt(REFUSED_AT, 400)) === 'The settled parts from their first page' && restartSays(errorAt('/dashboard/thoughts?after=x', 400)) === 'Browse from the first page'
-			&& restartSays(errorAt('/dashboard/changes?since=x', 400)) === 'The newest changes' && restartSays(errorAt('/dashboard/query-log?before=x', 400)) === 'The most recent searches'
-			&& restartSays(errorAt(REFUSED_AT, 403)) === 'no link',
-		`the error page's way back is read as the smoke reads it, by its address and then its mark, and says the view's own words (${restartAsSmoke(errorAt(REFUSED_AT, 400))}: ${restartSays(errorAt(REFUSED_AT, 400))} | ${restartSays(errorAt('/dashboard/changes?since=x', 400))})`);
+	const WORDS = ['Browse from the first page', 'The newest changes', 'The most recent searches', 'The settled parts from their first page'];
+	assert(REFUSED.every(([path, back], i) => restartAsSmoke(errorAt(path, 400)) === back && restartSays(errorAt(path, 400)) === WORDS[i] && restartSays(errorAt(path, 403)) === 'no link'),
+		`the error page's way back is read as the smoke reads it, by its address and then its mark, and says the view's own words; a 403 shows none (${REFUSED.map(([path]) => `${restartAsSmoke(errorAt(path, 400))}: ${restartSays(errorAt(path, 400))}`).join(' | ')})`);
 }
 
 console.log('▸ a whole-thought proposal on the pair');

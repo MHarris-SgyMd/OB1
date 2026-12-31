@@ -261,7 +261,7 @@ export async function printStatus(ctx: StatusContext, run: StatusRun): Promise<n
       ? `  the brain used ${JOB} before: a --switch-key run returns ${toReturn} of its row(s) to the pool — ${UNVOUCHED_WORDS}`
       : `  ${toReturn} finished row(s) are of thoughts another extraction key's pool read since: the next run returns them to the pool`);
   }
-  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
+  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h, JOB));
   await printGraph(ctx);
   if (c.partial > 0) await printPartials(ctx, c);
   if (c.failed > 0) {

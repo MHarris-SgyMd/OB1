@@ -152,7 +152,7 @@
  *     -e OB1_LLM_LOCAL=1 -e OB1_LLM_BASE_URL=http://host.containers.internal:11434/v1 \
  *     -e OB1_EMBEDDING_MODEL=qwen3-embedding:4b \
  *     -e BUN_OPTIONS=--no-install \
- *     -v <worktree>:/repo -w /repo oven/bun:1.4.3-alpine \
+ *     -v <worktree>:/repo -w /repo oven/bun:1.5.0-alpine \
  *     sh -c 'export DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/openbrain"; bun evals/eval-transitive-freshness.ts'
  *
  *   … eval-transitive-freshness.ts --dump-unlabelled <file>   every hit (b) or a
@@ -185,12 +185,26 @@ const FIRST: Registration = { title: "The first registration (P1–P4)", rules: 
 const SECOND: Registration = { title: "The second registration (H1–H4)", rules: ["central-veto", "central+share-veto"], narrow: ["central-veto"], bOver: ["planning", "heldout", "control"], on: "heldout", withC: false };
 
 /** One row of the hybrid's window, with what node_state says of it. */
-export type WindowRow = { id: string; fused: number; ord: number; settled: boolean; superseded: boolean; lifecycle: boolean };
+export type WindowRow = { id: string; fused: number; ord: number; settled: boolean; superseded: boolean; lifecycle: boolean; /** Its valid window ended, or a stated start is still to come, on a brain whose function ranks by it (189). */ outside?: boolean };
 type Hit = { id: string; demoted: boolean; transitive: boolean };
+
+/** Whether the function ranks by the valid window (189's sentinel). */
+const ranksByWindow = (sql: SQL) => sql`(SELECT bool_or(p.prosrc LIKE '%ob1:window-ranks-below-current%') FROM pg_proc p WHERE p.proname = 'search_thoughts_current')`;
+/** Whether a window's row is superseded as the function reads it: since 189, once a superseder has started. */
+const supersededNow = (sql: SQL) => sql`
+               (s.superseded_by IS NOT NULL AND NOT (${ranksByWindow(sql)}
+                 AND coalesce((SELECT bool_and(coalesce((to_jsonb(x)->>'valid_from')::timestamptz > now(), false)) FROM thoughts x WHERE x.supersedes = h.id), false))) AS superseded`;
+/**
+ * Whether a window's row is outside its valid window, as 189's search_thoughts_current reads it, and false on a brain
+ * whose function does not (its sentinel absent). The columns are read through the row's jsonb: a brain before 179 has none.
+ */
+const outsideWindow = (sql: SQL) => sql`
+               (${ranksByWindow(sql)}
+                 AND (coalesce((to_jsonb(tw)->>'valid_until')::timestamptz <= now(), false) OR coalesce((to_jsonb(tw)->>'valid_from')::timestamptz > now(), false))) AS outside`;
 
 /**
  * 059's re-sort, with a transitive demotion beside the reflexive one: a row is
- * demoted when settled, superseded or `transitive(row)` says so; its score is
+ * demoted when settled, superseded, outside its valid window (189) or `transitive(row)` says so; its score is
  * fused × DEMOTE_WEIGHT once; ties to the current row, then the hybrid's order;
  * cut to n. `transitive` is consulted only for a row with no lifecycle.
  */
@@ -198,7 +212,7 @@ export function rerank(win: WindowRow[], n: number, transitive: (r: WindowRow) =
   return win
     .map((r) => {
       const t = !r.lifecycle && transitive(r);
-      const demoted = r.settled || r.superseded || t;
+      const demoted = r.settled || r.superseded || r.outside === true || t;
       return { r, t, demoted, score: r.fused * (demoted ? DEMOTE_WEIGHT : 1) };
     })
     .sort((a, b) => b.score - a.score || Number(a.demoted) - Number(b.demoted) || a.r.ord - b.r.ord)
@@ -391,10 +405,10 @@ async function measure(url: string, dumpPath: string | undefined) {
     const w = Math.min(100, 4 * N);
     const win = (await sql`
         SELECT h.id::text AS id, h.score AS fused, h.ord::int AS ord,
-               coalesce(s.open = false, false) AS settled, s.superseded_by IS NOT NULL AS superseded, s.open IS NOT NULL AS lifecycle
+               coalesce(s.open = false, false) AS settled, ${supersededNow(sql)}, s.open IS NOT NULL AS lifecycle, ${outsideWindow(sql)}
           FROM search_thoughts_hybrid(${qv}::vector, ${p.query}::text, 0::float, ${w}::int, '{}'::jsonb, 0::float, 90::float)
                WITH ORDINALITY AS h(id, content, metadata, created_at, similarity, matched_needles, needles, needle_counts, common_needles, literal_only, score, ord)
-          LEFT JOIN node_state(NULL) s ON s.thought_id = h.id
+          LEFT JOIN node_state(NULL) s ON s.thought_id = h.id LEFT JOIN thoughts tw ON tw.id = h.id
          ORDER BY h.ord`) as WindowRow[];
     const shipped = (await sql`
         SELECT id::text AS id FROM search_thoughts_current(${qv}::vector, ${p.query}::text, 0::float, ${N}::int, '{}'::jsonb, 0::float, 90::float)`).map((r: { id: string }) => r.id);
@@ -553,10 +567,10 @@ async function sqlCheck(url: string) {
     const qv = `[${(await embedder.getEmbedding(p.query, { kind: "query", content: p.query }, "query")).join(",")}]`;
     const win = (await sql`
         SELECT h.id::text AS id, h.score AS fused, h.ord::int AS ord,
-               coalesce(s.open = false, false) AS settled, s.superseded_by IS NOT NULL AS superseded, s.open IS NOT NULL AS lifecycle
+               coalesce(s.open = false, false) AS settled, ${supersededNow(sql)}, s.open IS NOT NULL AS lifecycle, ${outsideWindow(sql)}
           FROM search_thoughts_hybrid(${qv}::vector, ${p.query}::text, 0::float, ${Math.min(100, 4 * N)}::int, '{}'::jsonb, 0::float, 90::float)
                WITH ORDINALITY AS h(id, content, metadata, created_at, similarity, matched_needles, needles, needle_counts, common_needles, literal_only, score, ord)
-          LEFT JOIN node_state(NULL) s ON s.thought_id = h.id
+          LEFT JOIN node_state(NULL) s ON s.thought_id = h.id LEFT JOIN thoughts tw ON tw.id = h.id
          ORDER BY h.ord`) as WindowRow[];
     const shipped = (await sql`SELECT id::text AS id, demoted FROM search_thoughts_current(${qv}::vector, ${p.query}::text, 0::float, ${N}::int, '{}'::jsonb, 0::float, 90::float)`) as { id: string; demoted: string[] | null }[];
     const oracle = rerank(win, N, (r) => { const th = thoughts.get(r.id); return th !== undefined && transitiveDemotion(th.refs, statusOf, settled, "central+share-veto") !== null; });
@@ -620,6 +634,7 @@ function selfCheck() {
   ok(ids(rerank(win, 5, () => true)) === "cabed" && rerank(win, 5, () => true).filter((x) => x.transitive).map((x) => x.id).sort().join("") === "ade", "the transitive rule is never read for a row with a lifecycle (c stays current; b is demoted reflexively, not transitively); a superseded row can be both, weighted once (e stays 0.125)");
   ok(ids(rerank([row("y", 0.3, 2), row("x", 0.3, 1)], 2, () => false)) === "xy", "equal scores, both current: the hybrid's order, whatever order the rows arrive in");
   ok(rerank(win, 2, () => false).length === 2, "cut to n");
+  ok(ids(rerank([{ ...row("p", 0.4, 1), outside: true }, row("q", 0.2, 2), { ...row("r", 0.1, 3), outside: false }], 3, () => false)) === "qrp", "a row outside its valid window (189) weighs 0.25 like the rest (p: 0.4 → 0.1) and an equal score goes to the current r");
   ok(transitiveRows(win, () => true).join("") === "ad", "(b)'s rows: what the rule demotes that prefer_current does not — the superseded e and the lifecycle rows excepted");
   const deep = [...Array.from({ length: 12 }, (_, i) => row(`k${i}`, 0.5 - i * 0.01, i + 1)), row("cur", 0.455, 13)];
   ok(rerank(deep, 10, () => false).some((x) => x.id === "cur") && !rerank(deep, 10, (r) => r.id === "cur").some((x) => x.id === "cur") && transitiveRows(deep, (r) => r.id === "cur").includes("cur"),

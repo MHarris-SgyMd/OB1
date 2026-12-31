@@ -11,6 +11,13 @@
  * AREAS, called in run() in that order and spread into DIRECT_CHECKS. test-preflight [4] fails until AREAS, run(),
  * each CHECKS and the add() calls agree.
  *
+ * [4] reads a check's name from its add() call, bare or a method's such as ctx's (but not one on a Set the file makes
+ * or types as one), so the call names it as one string literal. A name computed from data (an
+ * add() whose first argument is anything else, as plan.ts's loop over db/plan-config.mjs's memoryRows) is listed in
+ * [4]'s COMPUTED instead: the area, the call as the area spells it, and every name it can add, each in that area's
+ * CHECKS where the call stands. [4] fails a computed call COMPUTED does not list, and an entry whose call has gone
+ * or been respelt (SMD-5610).
+ *
  * A new check catches its own errors, as the others do (SMD-2062): a throw inside an area lands in preflight.ts's
  * catch, and every check after it then says only that it was not reached. A remedy sentence lives in the area that
  * adds its row, or in shared.ts when two areas read it. test-schema part 1 [31] reads preflight.ts and every module
@@ -37,15 +44,16 @@ import * as embedding from "./embedding.ts";
 import * as passes from "./passes.ts";
 import * as ledger from "./ledger.ts";
 import * as workers from "./workers.ts";
+import * as runs from "./runs.ts";
 
 /** The areas by their files' names, in the order run() runs them. */
-export const AREAS = ["capture", "audit", "search", "claims", "forget", "plan", "embedding", "passes", "ledger", "workers"];
+export const AREAS = ["capture", "audit", "search", "claims", "forget", "plan", "embedding", "passes", "ledger", "workers", "runs"];
 
 // Every check the direct-connection block owns, in the order they report.
 // A throw anywhere in that block lands in one catch, and a check that prints
 // nothing looks like one that passed — so the catch reports each of these
 // that has not reported yet, rather than one name for whatever went wrong.
-export const DIRECT_CHECKS = [...capture.CHECKS, ...audit.CHECKS, ...search.CHECKS, ...claims.CHECKS, ...forget.CHECKS, ...plan.CHECKS, ...embedding.CHECKS, ...passes.CHECKS, ...ledger.CHECKS, ...workers.CHECKS];
+export const DIRECT_CHECKS = [...capture.CHECKS, ...audit.CHECKS, ...search.CHECKS, ...claims.CHECKS, ...forget.CHECKS, ...plan.CHECKS, ...embedding.CHECKS, ...passes.CHECKS, ...ledger.CHECKS, ...workers.CHECKS, ...runs.CHECKS];
 
 /**
  * The areas over one connection, in AREAS' order, each handed what the ones before it found. An area's return is
@@ -62,4 +70,5 @@ export async function run(ctx: Context, s0: Base): Promise<void> {
   await passes.check(ctx, afterEmbedding);
   await ledger.check(ctx, afterEmbedding);
   await workers.check(ctx, afterEmbedding);
+  await runs.check(ctx, afterEmbedding);
 }

@@ -14,7 +14,7 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { createHash, randomBytes } from "node:crypto";
-import { EMBEDDING_MODEL } from "../config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../config.mjs";
 import { EXTRACTION_TRIGGER_WRITES, grantPresenceSql, grantStatements, grantedObjects, NAMED_ONLY_GRANT_GROUPS, PLAIN_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS } from "../grants.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ import { visibleIn } from "../../server-portable/one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "../../server-portable/mentions.ts";
 import { ENTITY_TYPES } from "../../server-portable/entities.ts";
 import {
-  MIGRATIONS, assert, unit, files, lastDefinerOf, FINGERPRINT_RULE, definedIn, brainHelpers, partBrain, partEnds,
+  MIGRATIONS, assert, unit, files, lastDefinerOf, FINGERPRINT_RULE, definedIn, brainHelpers, partBrain, partEnds, subst,
 } from "./support.ts";
 
 const db = await partBrain(import.meta.url);
@@ -7325,7 +7325,7 @@ console.log("\n[166] Migration 183: the valid window on the reads — ob1_window
     const valComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_validity(uuid[])"])).c ?? "";
     assert(definedIn(file).join() === "ob1_windows_of,thought_validity"
         && meta.length === 2 && meta.every((m) => m.d === false && m.v === "s") && (await functionsNamed("thought_validity")) === 1
-        && new RegExp(`Migration ${NUM} / SMD-2011\\.$`).test(winComment) && new RegExp(`Since migration ${NUM} \\(SMD-2011\\) validity carries window beside its state`).test(valComment)
+        && new RegExp(`Migration ${NUM}(; \\d{3})* / SMD-2011\\.$`).test(winComment) && new RegExp(`Since migration ${NUM} \\(SMD-2011\\) validity carries window beside its state`).test(valComment)
         && /validity:\{state, found, records, settled, window\}/.test(valComment)
         && /ob1:window-closed-by-the-earliest/.test(await src("ob1_windows_of(uuid[])")) && /ob1:validity-carries-the-window/.test(await src("thought_validity(uuid[])")),
       `ob1_windows_of and thought_validity: the two functions this file defines, STABLE and SECURITY INVOKER, commented naming ${NUM}, each with its sentinel (${J(meta)}; ${lastDefinerOf("thought_validity")})`);
@@ -7448,17 +7448,18 @@ console.log("\n[166] Migration 183: the valid window on the reads — ob1_window
     const wv = withWindow[0].validity?.window;
     await reapply(markFile.slice(0, 4));
     const noWindow = await read([A, B, ghost]);
-    const restored = await reapply(file.slice(0, 4));
+    await restoreShipped("thought_validity");
+    const restored = lastDefinerOf("thought_validity");
     const lessWindow = withWindow.map((t) => (t.validity ? { ...t, validity: Object.fromEntries(Object.entries(t.validity).filter(([k]) => k !== "window")) } : t));
     assert(ts(wv?.from) === ts(ruleA.valid_from) && ts(wv?.until) === ts(ruleA.valid_until) && wv?.closed_by === B && withWindow[0].validity?.state === "superseded"
         && withWindow[1].validity?.window?.until === null && withWindow[1].validity?.window?.closed_by === null && withWindow[2].found === false && withWindow[2].validity === undefined
         && J(lessWindow) === J(noWindow) && noWindow.every((t) => !t.validity || !("window" in t.validity)) && J(await read([A, B, ghost])) === J(withWindow),
-      `thought_validity carries the rule's window beside the state, an id that is no thought none; ${markFile.slice(0, 3)} applied again answers as this file does less the one key, and this file puts it back (${J(wv)}; restored ${restored})`);
+      `thought_validity carries the rule's window beside the state, an id that is no thought none; ${markFile.slice(0, 3)} applied again answers as the last definer does less the one key, and the last definer puts it back (${J(wv)}; restored ${restored})`);
 
     // A re-apply is a no-op: the two functions, the answers the same.
     const was = J([await windows([A, B, C]), await read([A, B, C])]);
-    const again = await reapply(file.slice(0, 4));
-    assert(again === file && (await functionsNamed("ob1_windows_of")) === 1 && (await functionsNamed("thought_validity")) === 1 && J([await windows([A, B, C]), await read([A, B, C])]) === was,
+    const again = await reapply(String(lastDefinerOf("thought_validity")));
+    assert((await functionsNamed("ob1_windows_of")) === 1 && (await functionsNamed("thought_validity")) === 1 && J([await windows([A, B, C]), await read([A, B, C])]) === was,
       `a re-apply is a no-op: one function of each name, the answers as they were (${again})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
@@ -7535,13 +7536,18 @@ console.log("\n[167] Migration 184: the grounding rule (SMD-1733) — validate_w
     assert(/^OB007 /.test(refusedEdit) && unchanged === "[167] a thought an edit restates" && restated.n === editAudits + 1 && restated.stance === "inferred" && J_(restated.cites) === J_([a1]),
       `update_thought refuses an ungrounded inference, the text left as it was; an edit that changes nothing and declares inferred with cites is recorded, an audit event with its stance and cites (${refusedEdit.slice(0, 60)}; ${restated.n - editAudits} event)`);
 
-    // A re-apply is a no-op: both bodies, their comments and settings.
+    // A re-apply is a no-op: both bodies, their comments and settings. A later file carries both (188, SMD-3895), so
+    // this file is applied once first and the shipped bodies put back after: a no-op is this file applied twice.
     const bodies = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
                                              WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure) ORDER BY 1`));
-    const b0 = await bodies();
     let reapplied: string;
-    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
-    assert(reapplied === file && (await bodies()) === b0 && (await functionsNamed("validate_write_event")) === 1,
+    try {
+      await reapply(file);
+      const b0 = await bodies();
+      reapplied = await reapply(file);
+      if ((await bodies()) !== b0) reapplied = `changed: ${reapplied}`;
+    } catch (e) { reapplied = `threw: ${(e as Error).message}`; } finally { await restoreShipped("validate_write_event", "ob1_write_event_grounded"); }
+    assert(reapplied === file && (await functionsNamed("validate_write_event")) === 1,
       `a re-apply is a no-op: both bodies, their volatility, settings, grants and comments (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
@@ -7550,6 +7556,1143 @@ console.log("\n[167] Migration 184: the grounding rule (SMD-1733) — validate_w
   }
   async function ownThought(content: string): Promise<string> {
     return (await one<{ id: string }>(`SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`, [`[167] ${content}`, J_({ metadata: { source: "test" } })])).id;
+  }
+}
+
+console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_agent_decider_rule commented naming 185 and 176's two carried naming it; an agent's record citing an unrelated operator-trust thought makes a text trusted by its sources, and a declared agent decider is refused AGENT_DECIDER_RULE (no_operator_record), so is one on a text an agent recorded from a vouched ticket; an operator-kind key's record of the sources lets it approve, a worker agent's record beside it counting for nothing against it; the decider's own agent's record refused (decider_recorded_text, naming the record), both words at once; a vouched text approved beside the decider's agent's record, citing a trusted source or an outside one; a text not trusted refused UNTRUSTED_TEXT (the rule NULL on it); an operator approving any text; the read: not live under the rule's words once the operator's record is withdrawn or the decider's agent records, live again once each is undone; an operator-kind writer whose keys are all revoked, or reclassified down, no operator record; a record of an earlier text neither counting nor stopping it; a ticket the operator's record cites held to the same rule (review pass 1): trusted by a worker agent's record alone, or recorded by the decider's own agent, refused cited_ticket_breaks_rule naming it, vouched or recorded by an operator approved, and an approval not live once a cited ticket's vouch is withdrawn and the decider's agent's record alone keeps it trusted; review pass 2: the first 10 breaking tickets in their records' order, after the decider's clause; an approval of text turned outside not live for untrusted_text alone; two of the rule's words in the read after 174's; a citing record, once withdrawn, citing nothing; a cited ticket with no copy breaking the rule by a direct call; one class read and one rule read an approval; review pass 3: the decider's agent's outside record, withdrawn or replaced by it, still barring it, for the text and for a ticket it cites, and one the operator withdrew barring nothing; review pass 4: a closed record outside as a record (an agent citing nothing, a kindless writer) still barring, a closed record's cited ticket read by the cited-ticket test now, so a later laundering clears nothing, and a closed record citing a vouched ticket barring through a ticket that cites its text but not on it; the tidy read: a closed record's cited ticket that a worker's outside record taints still barring, and the decider's record withdrawn by another key of its own agent still barring; a re-apply a no-op");
+{
+  type J = Record<string, unknown>;
+  type Cls = { class: string; by: string | null; why: string };
+  type Ans = { outcome: string; code?: string; message?: string; rules?: string[]; records?: string[]; tickets?: string[]; provenance?: Cls | null; record?: { id: string } | null; class?: Cls; copy?: J };
+  type Approval = J & { live: boolean; not_live: string[] | null; text_class: string | null; decider: { name: string } };
+  const file = files.find((f) => /^\d{3}_agent_decider_rule\.sql$/.test(f)) ?? "no _agent_decider_rule.sql";
+  const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+  const J = (v: unknown) => JSON.stringify(v);
+  try {
+    await reapply(file);
+    const labels = ["[168] op", "[168] op2", "[168] op3", "[168] op4", "[168] bot", "[168] worker"];
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[168] op', 'operator'), ('[168] op2', 'operator'), ('[168] op3', 'operator'), ('[168] op4', 'operator'), ('[168] bot', 'agent'), ('[168] worker', 'agent')`);
+    const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
+    for (const l of labels) await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[168] key ${l}`), await idOf(l)]);
+    const as = async (label: string) => ({ name: label, agent_id: await idOf(label), scope: "write" });
+    const OP = await as("[168] op"), OP2 = await as("[168] op2"), OP3 = await as("[168] op3"), OP4 = await as("[168] op4"), BOT = await as("[168] bot"), WORKER = await as("[168] worker");
+    await db.query(`SELECT declare_approval_decider('[168] bot')`);
+
+    const thought = async (content: string, actor: object) => {
+      let id = "";
+      await db.transaction(async (tx) => {
+        await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J(actor)]);
+        id = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content) VALUES ($1) RETURNING id`, [content])).rows[0].id;
+      });
+      return id;
+    };
+    const ticket = async (issue: string, title: string) => {
+      const t = await thought(`${issue} — [168] a ticket`, OP);
+      await db.query(`SELECT record_thought_source($1::uuid, 'linear', $2, $3, 'application/vnd.linear.issue+json')`,
+        [t, issue, J({ identifier: issue, title, description: "[168]", updatedAt: "2026-12-22T10:00:00.000Z" })]);
+    };
+    const record = async (actor: object, issue: string, sources: unknown) =>
+      (await db.query<{ r: Ans }>(`SELECT record_ticket_text($1, $2::jsonb, p_actor => $3::jsonb) AS r`, [issue, J(sources), J(actor)])).rows[0].r;
+    const withdraw = async (actor: object, id: string) => (await db.query<{ r: Ans }>(`SELECT withdraw_ticket_text($1::uuid, $2::jsonb) AS r`, [id, J(actor)])).rows[0].r;
+    const approve = async (actor: object, issue: string) => (await db.query<{ r: Ans }>(`SELECT approve_ticket($1, p_actor => $2::jsonb) AS r`, [issue, J(actor)])).rows[0].r;
+    const approvalBy = async (issue: string, decider: { name: string }) =>
+      (await db.query<{ r: { approvals: Approval[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals.find((a) => a.decider.name === decider.name)!;
+
+    // The shape: the rule and its two helpers commented naming 185, and 176's two carried naming it.
+    const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%185 / SMD-5605%' ORDER BY 1`)).rows.map((r) => r.n);
+    assert(J(named) === J(["approve_ticket", "ob1_agent_decider_own_records", "ob1_agent_decider_rule", "ob1_agent_decider_ticket_passes", "ob1_approval_read"]),
+      `the rule and its two helpers commented naming 185, and 176's approve_ticket and ob1_approval_read carried naming it (${named.join(", ")})`);
+
+    const opThought = await thought("[168] the maintainer's note on something else", OP);
+    for (const [k, title] of [["SMD-9301", "Laundered through a thought"], ["SMD-9302", "The vouched ticket"], ["SMD-9303", "Laundered through a ticket"],
+      ["SMD-9304", "An operator recorded it"], ["SMD-9305", "The decider's agent recorded it"], ["SMD-9306", "Only the decider's agent"],
+      ["SMD-9307", "Vouched, the decider's agent too"], ["SMD-9308", "Not trusted"], ["SMD-9309", "An operator's keys revoked"], ["SMD-9310", "An operator reclassified"]] as const) {
+      await ticket(k, title);
+    }
+
+    // Laundering through a thought: a worker agent cites an operator-trust thought that does not bear on the text.
+    const w1 = await record(WORKER, "SMD-9301", [{ kind: "thought", ref: opThought }]);
+    const launderedThought = await approve(BOT, "SMD-9301");
+    assert(w1.class!.class === "trusted" && w1.class!.by === "sources"
+        && launderedThought.outcome === "refused" && launderedThought.code === "AGENT_DECIDER_RULE"
+        && J(launderedThought.rules) === J(["no_operator_record"]) && J(launderedThought.records) === "[]"
+        && launderedThought.provenance!.class === "trusted" && launderedThought.provenance!.by === "sources"
+        && /SMD-9301: its text is trusted by its sources, but no operator key has recorded it\. Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either$/.test(launderedThought.message ?? ""),
+      `Verify: an agent's record citing an unrelated operator-trust thought makes the text trusted, and the declared decider is refused AGENT_DECIDER_RULE, no_operator_record, the class carried (${launderedThought.code}, ${J(launderedThought.rules)}, ${launderedThought.message?.slice(0, 120)})`);
+    assert(typeof launderedThought.copy?.title_sha256 === "string" && J(launderedThought.tickets) === "[]",
+      `the refusal carries the copy it read and an empty list of cited tickets (${J(launderedThought.copy)?.slice(0, 80)}, ${J(launderedThought.tickets)})`);
+
+    // Laundering through a ticket: the source a text the operator vouched for.
+    await record(OP, "SMD-9302", []);
+    const w3 = await record(WORKER, "SMD-9303", [{ kind: "ticket", ref: "SMD-9302" }]);
+    const launderedTicket = await approve(BOT, "SMD-9303");
+    const opOnLaundered = await approve(OP, "SMD-9303");
+    assert(w3.class!.class === "trusted" && launderedTicket.code === "AGENT_DECIDER_RULE" && J(launderedTicket.rules) === J(["no_operator_record"])
+        && opOnLaundered.outcome === "approved" && opOnLaundered.provenance === null && (await approvalBy("SMD-9303", OP)).live,
+      `Verify: the same with a vouched ticket as the source; an operator approves it, reading no provenance, live (${launderedTicket.code}, ${J(launderedTicket.rules)}, ${opOnLaundered.outcome})`);
+
+    // An operator-kind key's record of the sources lets the decider approve; a worker agent's record beside it counts for nothing against it.
+    await record(OP2, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    const onOperatorRecord = await approve(BOT, "SMD-9304");
+    const live4 = await approvalBy("SMD-9304", BOT);
+    assert(onOperatorRecord.outcome === "approved" && onOperatorRecord.provenance!.by === "sources" && live4.live && live4.not_live === null,
+      `an operator-kind key's record of the sources, beside a worker agent's, lets the decider approve, live (${onOperatorRecord.outcome}, ${onOperatorRecord.code}, ${J(live4.not_live)})`);
+
+    // The decider's own agent's record, with an operator's beside it: refused, naming the record; alone: both words.
+    await record(OP2, "SMD-9305", [{ kind: "thought", ref: opThought }]);
+    const own5 = await record(BOT, "SMD-9305", [{ kind: "thought", ref: opThought }]);
+    const selfApproval = await approve(BOT, "SMD-9305");
+    const own6 = await record(BOT, "SMD-9306", [{ kind: "thought", ref: opThought }]);
+    const both = await approve(BOT, "SMD-9306");
+    assert(selfApproval.code === "AGENT_DECIDER_RULE" && J(selfApproval.rules) === J(["decider_recorded_text"]) && J(selfApproval.records) === J([own5.record!.id])
+        && new RegExp(`but your agent recorded it \\(${own5.record!.id}\\)`).test(selfApproval.message ?? "")
+        && J(both.rules) === J(["no_operator_record", "decider_recorded_text"]) && J(both.records) === J([own6.record!.id])
+        && /but no operator key has recorded it, and your agent recorded it/.test(both.message ?? ""),
+      `the decider's own agent's record refuses it, naming the record, an operator's beside it notwithstanding; alone, both words (${J(selfApproval.rules)}, ${J(both.rules)}, ${both.message?.slice(0, 140)})`);
+
+    // A vouched text: approved beside the decider's agent's record, citing a trusted source or an outside one.
+    await record(BOT, "SMD-9307", [{ kind: "thought", ref: opThought }]);
+    await record(OP, "SMD-9307", []);
+    const onVouch = await approve(BOT, "SMD-9307");
+    const vouchLive = (await approvalBy("SMD-9307", BOT)).live;
+    await record(BOT, "SMD-9307", [{ kind: "url", ref: "https://example.com/an-outside-page" }]);
+    const onVouchOutside = await approve(BOT, "SMD-9307");
+    assert(onVouch.outcome === "approved" && onVouch.provenance!.by === "operator" && vouchLive
+        && (onVouchOutside.outcome === "approved" || onVouchOutside.outcome === "unchanged") && onVouchOutside.provenance!.by === "operator" && (await approvalBy("SMD-9307", BOT)).live,
+      `Verify: an operator-vouched text still lets a declared agent decider approve, its own agent's record beside the vouch notwithstanding, citing a trusted source or an outside one (${onVouch.outcome}, ${onVouchOutside.outcome} ${onVouchOutside.code ?? ""})`);
+
+    // A text not trusted: UNTRUSTED_TEXT first, the rule not read; an operator's approval reads none of it.
+    await record(WORKER, "SMD-9308", [{ kind: "url", ref: "https://example.com/an-issue" }]);
+    const untrusted = await approve(BOT, "SMD-9308");
+    assert(untrusted.code === "UNTRUSTED_TEXT" && untrusted.rules === undefined && (await approve(OP, "SMD-9308")).outcome === "approved",
+      `a text not trusted is refused UNTRUSTED_TEXT (the rule NULL on it); an operator approves it (${untrusted.code}, ${J(untrusted.rules)})`);
+
+    // The read: not live under the rule's words once the operator's record is withdrawn, live again once it is recorded again;
+    // not live once the decider's agent records, live again once it withdraws.
+    const op4rec = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_text_provenance WHERE issue = 'SMD-9304' AND writer_name = '[168] op2' AND closed_at IS NULL`)).rows[0].id;
+    await withdraw(OP2, op4rec);
+    const noOp = await approvalBy("SMD-9304", BOT);
+    await record(OP2, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    const opAgain = await approvalBy("SMD-9304", BOT);
+    const own4 = await record(BOT, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    const ownRead = await approvalBy("SMD-9304", BOT);
+    await withdraw(BOT, own4.record!.id);
+    const ownGone = await approvalBy("SMD-9304", BOT);
+    assert(!noOp.live && J(noOp.not_live) === J(["no_operator_record"]) && noOp.text_class === "trusted" && opAgain.live
+        && !ownRead.live && J(ownRead.not_live) === J(["decider_recorded_text"]) && ownGone.live,
+      `the read: not live (no_operator_record) once the operator's record is withdrawn, live again once recorded again; not live (decider_recorded_text) once the decider's agent records, live again once it withdraws (${J(noOp.not_live)}, ${opAgain.live}, ${J(ownRead.not_live)}, ${ownGone.live})`);
+
+    // An operator-kind writer whose keys are all revoked is no operator record; nor is one reclassified down to agent.
+    await record(OP3, "SMD-9309", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9309", [{ kind: "thought", ref: opThought }]);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE canonical_agent_id = $1::uuid`, [OP3.agent_id]);
+    const revoked = await approve(BOT, "SMD-9309");
+    await record(OP4, "SMD-9310", [{ kind: "thought", ref: opThought }]);
+    await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = $1::uuid`, [OP4.agent_id]);
+    const reclassified = await approve(BOT, "SMD-9310");
+    assert(revoked.code === "AGENT_DECIDER_RULE" && J(revoked.rules) === J(["no_operator_record"]) && revoked.provenance!.class === "trusted"
+        && reclassified.code === "AGENT_DECIDER_RULE" && J(reclassified.rules) === J(["no_operator_record"]),
+      `an operator-kind writer whose keys are all revoked, or one reclassified down to agent, is no operator record (${revoked.code} ${J(revoked.rules)}, ${reclassified.code} ${J(reclassified.rules)})`);
+
+    // The rule reads the text approved alone: once board-sync copies an edit, a record of the earlier text, open still,
+    // neither lets the decider approve (an operator's) nor stops it (its own agent's).
+    await ticket("SMD-9311", "Edited: the decider's agent recorded the earlier text");
+    await ticket("SMD-9312", "Edited: an operator recorded the earlier text");
+    await record(BOT, "SMD-9311", [{ kind: "thought", ref: opThought }]);
+    await record(OP2, "SMD-9312", [{ kind: "thought", ref: opThought }]);
+    const edit = async (issue: string) => db.query(`UPDATE thought_sources SET canonical = jsonb_set(canonical::jsonb, '{title}', to_jsonb((canonical::jsonb)->>'title' || ' (edited)'))::text WHERE system = 'linear' AND identity = $1`, [issue]);
+    await edit("SMD-9311");
+    await edit("SMD-9312");
+    await record(OP2, "SMD-9311", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9312", [{ kind: "thought", ref: opThought }]);
+    const ownEarlier = await approve(BOT, "SMD-9311");
+    const opEarlier = await approve(BOT, "SMD-9312");
+    assert(ownEarlier.outcome === "approved" && opEarlier.code === "AGENT_DECIDER_RULE" && J(opEarlier.rules) === J(["no_operator_record"]),
+      `once an edit is copied, the decider's agent's open record of the earlier text does not stop it, and an operator's of the earlier text does not let it approve (${ownEarlier.outcome} ${ownEarlier.code ?? ""}, ${opEarlier.code} ${J(opEarlier.rules)})`);
+
+    // A ticket the operator's record cites is held to the same rule (review pass 1, the maintainer's decision of
+    // 2026-12-22): 176 classes a cited ticket by its own records, so a worker agent's, or the decider's own, made the
+    // operator's record of the text trusted with no operator in between.
+    for (const [k, title] of [["SMD-9313", "Cited: trusted by a worker agent alone"], ["SMD-9314", "Cites a worker-trusted ticket"],
+      ["SMD-9315", "Cited: the decider's agent recorded it"], ["SMD-9316", "Cites a ticket the decider recorded"], ["SMD-9317", "Cites a vouched ticket"],
+      ["SMD-9318", "Cites an operator-recorded ticket"], ["SMD-9319", "Cited: an operator recorded its sources"], ["SMD-9320", "Cited: vouched, then not"],
+      ["SMD-9321", "Cites a ticket whose vouch is withdrawn"]] as const) {
+      await ticket(k, title);
+    }
+    await record(WORKER, "SMD-9313", [{ kind: "thought", ref: opThought }]);
+    await record(OP2, "SMD-9314", [{ kind: "ticket", ref: "SMD-9313" }]);
+    const workerCited = await approve(BOT, "SMD-9314");
+    await record(OP2, "SMD-9315", [{ kind: "thought", ref: opThought }]);
+    await record(BOT, "SMD-9315", [{ kind: "thought", ref: opThought }]);
+    await record(OP2, "SMD-9316", [{ kind: "ticket", ref: "SMD-9315" }]);
+    const deciderCited = await approve(BOT, "SMD-9316");
+    assert(workerCited.code === "AGENT_DECIDER_RULE" && J(workerCited.rules) === J(["cited_ticket_breaks_rule"]) && J(workerCited.tickets) === J(["SMD-9313"])
+        && workerCited.provenance!.class === "trusted" && /a ticket it cites breaks the rule \(SMD-9313\)/.test(workerCited.message ?? "")
+        && deciderCited.code === "AGENT_DECIDER_RULE" && J(deciderCited.rules) === J(["cited_ticket_breaks_rule"]) && J(deciderCited.tickets) === J(["SMD-9315"]),
+      `an operator's record citing a ticket trusted by a worker agent's record alone, or one the decider's own agent recorded, is refused cited_ticket_breaks_rule, naming the ticket (${J(workerCited.rules)} ${J(workerCited.tickets)}, ${J(deciderCited.rules)} ${J(deciderCited.tickets)})`);
+    await record(OP2, "SMD-9317", [{ kind: "ticket", ref: "SMD-9302" }]);
+    await record(OP2, "SMD-9319", [{ kind: "thought", ref: opThought }]);
+    await record(OP2, "SMD-9318", [{ kind: "ticket", ref: "SMD-9319" }]);
+    const vouchedCited = await approve(BOT, "SMD-9317");
+    const operatorCited = await approve(BOT, "SMD-9318");
+    assert(vouchedCited.outcome === "approved" && operatorCited.outcome === "approved",
+      `a cited ticket the operator vouched for, or whose sources an operator key recorded, lets the decider approve (${vouchedCited.outcome} ${vouchedCited.code ?? ""}, ${operatorCited.outcome} ${operatorCited.code ?? ""})`);
+    const vouch20 = await record(OP, "SMD-9320", []);
+    await record(OP2, "SMD-9321", [{ kind: "ticket", ref: "SMD-9320" }]);
+    const beforeWithdraw = await approve(BOT, "SMD-9321");
+    await record(BOT, "SMD-9320", [{ kind: "thought", ref: opThought }]);
+    const stillLive = await approvalBy("SMD-9321", BOT);
+    await withdraw(OP, vouch20.record!.id);
+    const afterWithdraw = await approvalBy("SMD-9321", BOT);
+    assert(beforeWithdraw.outcome === "approved" && stillLive.live && !afterWithdraw.live && J(afterWithdraw.not_live) === J(["cited_ticket_breaks_rule"]) && afterWithdraw.text_class === "trusted",
+      `an approval of text citing a vouched ticket is live, still once the decider's agent records that ticket beside the vouch, and not live (cited_ticket_breaks_rule) once the vouch is withdrawn and the decider's record alone keeps it trusted (${beforeWithdraw.outcome}, ${stillLive.live}, ${J(afterWithdraw.not_live)})`);
+
+    // A cited ticket is read only through a record the class counts: one by a writer whose keys are all revoked counts
+    // for nothing (176), so the ticket it cites neither breaks the rule nor holds it.
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[168] gone', 'agent')`);
+    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[168] key gone"), await idOf("[168] gone")]);
+    const GONE = await as("[168] gone");
+    await ticket("SMD-9322", "An operator recorded it; a revoked writer's record cites a worker-trusted ticket");
+    await record(OP2, "SMD-9322", [{ kind: "thought", ref: opThought }]);
+    await record(GONE, "SMD-9322", [{ kind: "ticket", ref: "SMD-9313" }]);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE canonical_agent_id = $1::uuid`, [GONE.agent_id]);
+    const revokedCiter = await approve(BOT, "SMD-9322");
+    assert(revokedCiter.outcome === "approved",
+      `a ticket cited only by a record whose writer's keys are all revoked is not read, as the class does not count that record (${revokedCiter.outcome} ${revokedCiter.code ?? ""} ${J(revokedCiter.tickets ?? null)})`);
+
+    // Review pass 2: the cited tickets a refusal names, the first 10 in the order their records were written (the key
+    // within one record), and their clause after the decider's in the message.
+    const many = Array.from({ length: 11 }, (_, i) => `SMD-93${31 + i}`);
+    for (const k of many) { await ticket(k, `Cited: worker-trusted ${k}`); await record(WORKER, k, [{ kind: "thought", ref: opThought }]); }
+    await ticket("SMD-9342", "Cites eleven worker-trusted tickets");
+    await record(OP2, "SMD-9342", [{ kind: "ticket", ref: "SMD-9341" }]);
+    await record(WORKER, "SMD-9342", many.slice(0, 10).map((k) => ({ kind: "ticket", ref: k })));
+    const own42 = await record(BOT, "SMD-9342", [{ kind: "thought", ref: opThought }]);
+    const capped = await approve(BOT, "SMD-9342");
+    const order = ["SMD-9341", ...many.slice(0, 9)];
+    assert(J(capped.rules) === J(["decider_recorded_text", "cited_ticket_breaks_rule"]) && J(capped.tickets) === J(order)
+        && (capped.message ?? "").includes(`but your agent recorded it (${own42.record!.id}), and a ticket it cites breaks the rule (${order.join(", ")}). Unless`),
+      `eleven breaking cited tickets: the first 10 named, the operator's earlier record's ticket first and the rest by key, after the decider's clause (${J(capped.tickets)})`);
+
+    // Outside text: the rule is not read, so an agent approval of it is not live for untrusted_text alone, even where
+    // no operator record stands.
+    await ticket("SMD-9343", "Trusted, approved, then outside");
+    const op43 = await record(OP2, "SMD-9343", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9343", [{ kind: "thought", ref: opThought }]);
+    const ok43 = await approve(BOT, "SMD-9343");
+    await withdraw(OP2, op43.record!.id);
+    await record(WORKER, "SMD-9343", [{ kind: "url", ref: "https://example.com/outside" }]);
+    const out43 = await approvalBy("SMD-9343", BOT);
+    assert(ok43.outcome === "approved" && out43.text_class === "outside" && J(out43.not_live) === J(["untrusted_text"]),
+      `an approval whose text turned outside is not live for untrusted_text alone, the rule not read on it, no operator record standing (${J(out43.not_live)}, ${out43.text_class})`);
+
+    // Two of the rule's words at once in the read, after 174's own word.
+    await ticket("SMD-9344", "Two words in the read");
+    const op44 = await record(OP2, "SMD-9344", [{ kind: "thought", ref: opThought }]);
+    const ok44 = await approve(BOT, "SMD-9344");
+    await withdraw(OP2, op44.record!.id);
+    await record(BOT, "SMD-9344", [{ kind: "thought", ref: opThought }]);
+    const two44 = await approvalBy("SMD-9344", BOT);
+    await db.query(`SELECT declare_approval_decider('[168] bot', false)`);
+    const three44 = await approvalBy("SMD-9344", BOT);
+    await db.query(`SELECT declare_approval_decider('[168] bot')`);
+    assert(ok44.outcome === "approved" && J(two44.not_live) === J(["no_operator_record", "decider_recorded_text"])
+        && J(three44.not_live) === J(["not_a_decider", "no_operator_record", "decider_recorded_text"]),
+      `the read gives two of the rule's words at once, after 174's not_a_decider (${J(two44.not_live)}, ${J(three44.not_live)})`);
+
+    // The third word reads open records alone: a worker's record citing a breaking ticket, withdrawn, cites nothing.
+    await ticket("SMD-9345", "A withdrawn record cited a worker-trusted ticket");
+    await record(OP2, "SMD-9345", [{ kind: "thought", ref: opThought }]);
+    const w45 = await record(WORKER, "SMD-9345", [{ kind: "ticket", ref: "SMD-9313" }]);
+    const before45 = await approve(BOT, "SMD-9345");
+    await withdraw(WORKER, w45.record!.id);
+    const after45 = await approve(BOT, "SMD-9345");
+    assert(J(before45.rules) === J(["cited_ticket_breaks_rule"]) && after45.outcome === "approved",
+      `a record citing a breaking ticket refuses the decider, and once withdrawn it cites nothing (${J(before45.rules)}, ${after45.outcome})`);
+
+    // Fail closed, by a direct call: a cited ticket with no copy breaks the rule, whatever class the caller passed.
+    await ticket("SMD-9346", "Cites a ticket with no copy");
+    await record(OP2, "SMD-9346", [{ kind: "ticket", ref: "SMD-9399" }]);
+    const h46 = (await db.query<{ t: string; d: string }>(`SELECT title_sha256 AS t, description_sha256 AS d FROM ticket_text_provenance WHERE issue = 'SMD-9346' AND closed_at IS NULL`)).rows[0];
+    const direct = (await db.query<{ r: { rules: string[]; tickets: string[] } | null }>(`SELECT ob1_agent_decider_rule('SMD-9346', $1, $2, $3::uuid, '{"class":"trusted","by":"sources"}'::jsonb) AS r`, [h46.t, h46.d, BOT.agent_id])).rows[0].r;
+    assert(J(direct?.rules) === J(["cited_ticket_breaks_rule"]) && J(direct?.tickets) === J(["SMD-9399"]),
+      `a cited ticket with no copy breaks the rule, fail closed, even under a class passed as trusted (${J(direct)})`);
+
+    // The read classes each approval's text once and reads the rule once (review pass 2: unfenced, 185's read classed it
+    // six times an approval and read the rule twice).
+    let calls: { f: string; n: number }[] = [];
+    await db.transaction(async (tx) => {
+      await tx.exec(`SET LOCAL track_functions = 'pl'`);
+      await tx.query(`SELECT ticket_approvals('SMD-9304')`);
+      calls = (await tx.query<{ f: string; n: number }>(`SELECT funcname AS f, calls::int AS n FROM pg_stat_xact_user_functions WHERE funcname IN ('ob1_text_class', 'ob1_agent_decider_rule') ORDER BY 1`)).rows;
+    });
+    assert(J(calls) === J([{ f: "ob1_agent_decider_rule", n: 1 }, { f: "ob1_text_class", n: 1 }]),
+      `one agent approval read: its text classed once and the rule read once (${J(calls)})`);
+
+    // Review pass 3 (the maintainer's decision of 2026-12-23): a record the decider's agent wrote citing a source outside
+    // and closed itself, withdrawn or replaced, still bars it; one the operator withdrew does not (nor one of trusted
+    // sources it withdrew: the read's rows above). The same for a ticket the text's records cite.
+    const URL = [{ kind: "url", ref: "https://example.com/outside-words" }];
+    for (const [k, title] of [["SMD-9351", "The decider withdrew its own outside record"], ["SMD-9352", "The decider replaced its outside record"],
+      ["SMD-9353", "The operator withdrew the decider's outside record"], ["SMD-9354", "Cited: the decider withdrew its outside record"],
+      ["SMD-9355", "Cites a ticket the decider cleared"]] as const) {
+      await ticket(k, title);
+    }
+    await record(OP2, "SMD-9351", [{ kind: "thought", ref: opThought }]);
+    const out51 = await record(BOT, "SMD-9351", URL);
+    const tainted = await approve(BOT, "SMD-9351");
+    await withdraw(BOT, out51.record!.id);
+    const cleared = await approve(BOT, "SMD-9351");
+    await record(OP2, "SMD-9352", [{ kind: "thought", ref: opThought }]);
+    const out52 = await record(BOT, "SMD-9352", URL);
+    const clean52 = await record(BOT, "SMD-9352", [{ kind: "thought", ref: opThought }]);
+    const replaced52 = await approve(BOT, "SMD-9352");
+    await record(OP2, "SMD-9353", [{ kind: "thought", ref: opThought }]);
+    const out53 = await record(BOT, "SMD-9353", URL);
+    await withdraw(OP2, out53.record!.id);
+    const byOperator = await approve(BOT, "SMD-9353");
+    assert(tainted.code === "UNTRUSTED_TEXT"
+        && cleared.code === "AGENT_DECIDER_RULE" && J(cleared.rules) === J(["decider_recorded_text"]) && J(cleared.records) === J([out51.record!.id])
+        && replaced52.code === "AGENT_DECIDER_RULE" && J(replaced52.records) === J([out52.record!.id, clean52.record!.id])
+        && byOperator.outcome === "approved",
+      `the decider's agent's outside record, withdrawn by it, still bars it, naming the record; replaced by its own clean one, both named; withdrawn by the operator, it bars nothing (${tainted.code}, ${cleared.code} ${J(cleared.records)}, ${replaced52.code} ${J(replaced52.records)}, ${byOperator.outcome})`);
+    await record(OP2, "SMD-9354", [{ kind: "thought", ref: opThought }]);
+    const out54 = await record(BOT, "SMD-9354", URL);
+    await withdraw(BOT, out54.record!.id);
+    await record(OP2, "SMD-9355", [{ kind: "ticket", ref: "SMD-9354" }]);
+    const citedCleared = await approve(BOT, "SMD-9355");
+    assert(citedCleared.code === "AGENT_DECIDER_RULE" && J(citedCleared.rules) === J(["cited_ticket_breaks_rule"]) && J(citedCleared.tickets) === J(["SMD-9354"]),
+      `a cited ticket whose outside record the decider's agent withdrew itself breaks the rule for that decider (${citedCleared.code} ${J(citedCleared.rules)} ${J(citedCleared.tickets)})`);
+
+    // Review pass 4: a closed record counts where 176 classes it outside as a record, not only by a source: an agent's
+    // record citing nothing, a decider of no kind; and its ticket sources by the cited-ticket test, read now, so a
+    // ticket laundered after the withdrawal does not clear it. A closed record citing a vouched ticket bars the decider
+    // through a ticket citing its text, though not as the text it approves.
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[168] nokind', NULL)`);
+    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[168] key nokind"), await idOf("[168] nokind")]);
+    const NOKIND = await as("[168] nokind");
+    await db.query(`SELECT declare_approval_decider('[168] nokind')`);
+    for (const [k, title] of [["SMD-9361", "The decider's agent cited nothing, then withdrew"], ["SMD-9362", "A decider of no kind recorded it, then withdrew"],
+      ["SMD-9363", "The decider cited an unrecorded ticket, then withdrew"], ["SMD-9364", "Cited, unrecorded, laundered by the decider later"],
+      ["SMD-9365", "The decider cited an unrecorded ticket, a worker laundered it"], ["SMD-9366", "Cited, unrecorded, laundered by a worker later"],
+      ["SMD-9367", "The decider's closed record cites a vouched ticket"], ["SMD-9368", "Cites the ticket that closed record is on"]] as const) {
+      await ticket(k, title);
+    }
+    await record(OP2, "SMD-9361", [{ kind: "thought", ref: opThought }]);
+    const none61 = await record(BOT, "SMD-9361", []);
+    const refused61 = await approve(BOT, "SMD-9361");
+    await withdraw(BOT, none61.record!.id);
+    const after61 = await approve(BOT, "SMD-9361");
+    await record(OP2, "SMD-9362", [{ kind: "thought", ref: opThought }]);
+    const kindless = await record(NOKIND, "SMD-9362", [{ kind: "thought", ref: opThought }]);
+    const refused62 = await approve(NOKIND, "SMD-9362");
+    await withdraw(NOKIND, kindless.record!.id);
+    const after62 = await approve(NOKIND, "SMD-9362");
+    assert(refused61.code === "UNTRUSTED_TEXT" && after61.code === "AGENT_DECIDER_RULE" && J(after61.rules) === J(["decider_recorded_text"]) && J(after61.records) === J([none61.record!.id])
+        && refused62.code === "UNTRUSTED_TEXT" && after62.code === "AGENT_DECIDER_RULE" && J(after62.rules) === J(["decider_recorded_text"]),
+      `the decider's agent's record citing nothing, and a kindless decider's own record, each outside as a record, still bar it once withdrawn by it (${refused61.code} ${after61.code} ${J(after61.rules)}, ${refused62.code} ${after62.code})`);
+    await record(OP2, "SMD-9363", [{ kind: "thought", ref: opThought }]);
+    const c63 = await record(BOT, "SMD-9363", [{ kind: "ticket", ref: "SMD-9364" }]);
+    const refused63 = await approve(BOT, "SMD-9363");
+    await withdraw(BOT, c63.record!.id);
+    await record(BOT, "SMD-9364", [{ kind: "thought", ref: opThought }]);
+    const laundered63 = await approve(BOT, "SMD-9363");
+    await record(OP2, "SMD-9365", [{ kind: "thought", ref: opThought }]);
+    const c65 = await record(BOT, "SMD-9365", [{ kind: "ticket", ref: "SMD-9366" }]);
+    await withdraw(BOT, c65.record!.id);
+    await record(WORKER, "SMD-9366", [{ kind: "thought", ref: opThought }]);
+    const laundered65 = await approve(BOT, "SMD-9365");
+    assert(refused63.code === "UNTRUSTED_TEXT" && laundered63.code === "AGENT_DECIDER_RULE" && J(laundered63.records) === J([c63.record!.id])
+        && laundered65.code === "AGENT_DECIDER_RULE" && J(laundered65.rules) === J(["decider_recorded_text"]) && J(laundered65.records) === J([c65.record!.id]),
+      `a withdrawn record citing a ticket no operator recorded still bars the decider once the ticket is made trusted after, by its own agent or a worker's (${laundered63.code} ${J(laundered63.records)}, ${laundered65.code} ${J(laundered65.rules)})`);
+    await record(OP2, "SMD-9367", [{ kind: "thought", ref: opThought }]);
+    const c67 = await record(BOT, "SMD-9367", [{ kind: "ticket", ref: "SMD-9302" }]);
+    await withdraw(BOT, c67.record!.id);
+    const direct67 = await approve(BOT, "SMD-9367");
+    await record(OP2, "SMD-9368", [{ kind: "ticket", ref: "SMD-9367" }]);
+    const viaCite = await approve(BOT, "SMD-9368");
+    assert(direct67.outcome === "approved" && viaCite.code === "AGENT_DECIDER_RULE" && J(viaCite.rules) === J(["cited_ticket_breaks_rule"]) && J(viaCite.tickets) === J(["SMD-9367"]),
+      `a withdrawn record citing a vouched ticket bars nothing on its own text, but bars the decider through a ticket citing that text, read one level down (${direct67.outcome} ${direct67.code ?? ""}, ${viaCite.code} ${J(viaCite.tickets)})`);
+
+    // The tidy read: a closed record's cited ticket is read by 176's class too, so one an operator recorded and a worker's
+    // outside record taints, which passes the cited-ticket test alone, still bars the decider once its record is withdrawn.
+    await ticket("SMD-9369", "Cited: an operator recorded it, a worker's outside record taints it");
+    await ticket("SMD-9370", "The decider cited the tainted ticket, then withdrew");
+    await record(OP2, "SMD-9369", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9369", URL);
+    await record(OP2, "SMD-9370", [{ kind: "thought", ref: opThought }]);
+    const c70 = await record(BOT, "SMD-9370", [{ kind: "ticket", ref: "SMD-9369" }]);
+    const tainted70 = await approve(BOT, "SMD-9370");
+    await withdraw(BOT, c70.record!.id);
+    const after70 = await approve(BOT, "SMD-9370");
+    assert(tainted70.code === "UNTRUSTED_TEXT" && after70.code === "AGENT_DECIDER_RULE" && J(after70.rules) === J(["decider_recorded_text"]) && J(after70.records) === J([c70.record!.id]),
+      `a withdrawn record citing a ticket an operator recorded but a worker's outside record taints still bars the decider (${tainted70.code}, ${after70.code} ${J(after70.records)})`);
+
+    // The decider's record withdrawn by another key of its own agent is its agent's withdrawal: still counted (the rule
+    // reads agent ids, never key names).
+    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[168] key bot second"), BOT.agent_id]);
+    await ticket("SMD-9371", "The decider's outside record withdrawn by its agent's second key");
+    await record(OP2, "SMD-9371", [{ kind: "thought", ref: opThought }]);
+    const c71 = await record(BOT, "SMD-9371", URL);
+    await withdraw({ name: "[168] bot second", agent_id: BOT.agent_id, scope: "write" }, c71.record!.id);
+    const after71 = await approve(BOT, "SMD-9371");
+    assert(after71.code === "AGENT_DECIDER_RULE" && J(after71.rules) === J(["decider_recorded_text"]) && J(after71.records) === J([c71.record!.id]),
+      `the decider's outside record withdrawn by another key of its own agent still bars it (${after71.code} ${J(after71.records)})`);
+
+    // A re-apply is a no-op: every approval reads as it did.
+    const snapshot = async () => J((await db.query<{ r: unknown }>(`SELECT ticket_approvals(NULL) AS r`)).rows[0].r);
+    const snap = await snapshot();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await snapshot()) === snap, `a re-apply is a no-op: every approval reads as it did (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — stated_until beside the window, the rule's two functions and the nine bodies carried, each commented naming 187; a fresh capture's row taking the window its event states, a re-capture's keeping its own and saying so; an edit stating, clearing and leaving each end, valid_until set with the write and not by the pass; the window closing at the earlier of the stated end and the earliest superseder's start, whichever came first in time, and reopening to the stated end when the pointer clears; a start stated after the close moving the end with it and saying so; an end stated before a standing start refused with nothing written; closed_by and from null where neither would be true; a raw stated_until queued and applied; a passed stated end moving no validity state; the log holding the row; a re-apply a no-op");
+{
+  type Win = { from: string | null; from_stated: boolean; until: string | null; until_stated?: boolean; stated_until: string | null; closed_by: string | null; end_moved: boolean; end_dropped?: string | null };
+  type Edit = { ok: boolean; error?: string; valid_from?: string; valid_until?: string; window?: Win; updated_at?: string };
+  type Row = { f: string | null; u: string | null; s: string | null };
+  const file = files.find((f) => /^\d{3}_stated_window\.sql$/.test(f)) ?? "no NNN_stated_window.sql";
+  const J = (v: unknown) => JSON.stringify(v);
+  const Z = (t: string | null | undefined) => (t == null ? null : new Date(t).toISOString());
+  const agent = async (seed: string, label: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, 'write') AS r`, [seed.repeat(64), label])).r.agent_id;
+  const pass = async () => {
+    let r: Record<string, number> = {};
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', '{"via":"db/sleep.ts","background":"windows"}', true)`);
+      r = (await tx.query<{ r: Record<string, number> }>(`SELECT ob1_close_windows(10000) AS r`)).rows[0].r;
+    });
+    return r;
+  };
+  try {
+    await reapply(file.slice(0, 3));
+    await pass();
+    const WRITER = { name: "writer-169", agent_id: await agent("a", "writer-169"), via: "test-door" };
+    const cap = async (text: string, event: unknown = undefined, extra: Record<string, unknown> = {}) =>
+      (await one<{ r: { id: string; existed: boolean; window?: { written: boolean } } }>(`SELECT upsert_thought($1::text, $2::jsonb, NULL) AS r`, [text, J({ actor: WRITER, ...(event === undefined ? {} : { event }), ...extra })])).r;
+    const edit = async (id: string, event: unknown, prov: unknown = null, content: string | null = null) =>
+      (await one<{ r: Edit }>(`SELECT update_thought($1::uuid, $4::text, NULL, NULL, NULL, NULL, $2::jsonb, NULL, $5::jsonb, $3::jsonb) AS r`, [id, J(WRITER), event === null ? null : J(event), content, prov === null ? null : J(prov)])).r;
+    const row = async (id: string): Promise<Row> => {
+      const r = await one<Row>(`SELECT valid_from AS f, valid_until AS u, stated_until AS s FROM thoughts WHERE id = $1::uuid`, [id]);
+      return { f: Z(r.f), u: Z(r.u), s: Z(r.s) };
+    };
+    const created = async (id: string) => Z((await one<{ c: string }>(`SELECT created_at AS c FROM thoughts WHERE id = $1::uuid`, [id])).c);
+    const read = async (id: string) => {
+      const w = await one<{ f: string | null; u: string | null; c: string | null }>(`SELECT valid_from AS f, valid_until AS u, closed_by::text AS c FROM ob1_windows_of(ARRAY[$1::uuid])`, [id]);
+      return { from: Z(w.f), until: Z(w.u), closed_by: w.c };
+    };
+    const validity = async (id: string) => (await one<{ v: { state: string; window: Win } }>(`SELECT thought_validity(ARRAY[$1::uuid])->'thoughts'->0->'validity' AS v`, [id])).v;
+    const events = async (id: string) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [id])).n;
+    const last = async (id: string) => one<{ diff: Record<string, unknown>; vf: string | null; vu: string | null }>(`SELECT diff, valid_from AS vf, valid_until AS vu FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
+    const T = (d: string) => `${d}T00:00:00.000Z`;
+
+    // The shape: the column, the functions, and what each body holds.
+    const sigs = ["ob1_window_close(uuid, timestamptz, timestamptz, timestamptz)", "ob1_window_close_of(uuid)", "ob1_capture_window(jsonb)", "thoughts_queue_window()", "ob1_project_thought_event(uuid, vector, text, boolean)", "thoughts_write_audit()",
+      "upsert_thought(text, jsonb)", "upsert_thought(text, jsonb, vector)", "update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)", "ob1_windows_of(uuid[])", "thought_validity(uuid[])"];
+    const unnamed: string[] = [];
+    for (const s of sigs) if (!/\b187\b/.test((await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [s])).c ?? "")) unnamed.push(s);
+    const col = await one<{ t: string; n: boolean; c: string | null }>(`SELECT format_type(atttypid, atttypmod) AS t, NOT attnotnull AS n, col_description(attrelid, attnum) AS c FROM pg_attribute WHERE attrelid = 'thoughts'::regclass AND attname = 'stated_until'`);
+    assert(unnamed.length === 0 && col?.t === "timestamp with time zone" && col.n && /187 \/ SMD-2011/.test(col.c ?? ""), `stated_until is a nullable timestamptz commented naming 187, and so are the eleven functions (${J(col)}; not named: ${unnamed.join(", ") || "none"})`);
+    const holds: [string, RegExp][] = [[sigs[0], /ob1:window-closes-at-the-earlier/], [sigs[4], /ob1:stated-end-projected/], [sigs[4], /ob1:valid-window-projected/], [sigs[5], /ob1:stated-end-in-the-diff/], [sigs[5], /ob1:valid-window-in-the-diff/],
+      [sigs[6], /ob1:capture-states-its-window/], [sigs[7], /ob1:capture-states-its-window/], [sigs[7], /ob1:recapture-keep-leaves-the-row/], [sigs[8], /ob1:edit-states-the-window/], [sigs[8], /ob1:tags-row-settled-by-its-recipe/], [sigs[10], /ob1:validity-carries-the-window/]];
+    const lacks: string[] = [];
+    for (const [s, re] of holds) if (!re.test(await src(s))) lacks.push(`${s}: ${re.source}`);
+    assert(lacks.length === 0, `each body holds its sentinel, and a carried one keeps the earlier files' (${lacks.join("; ") || "all"})`);
+
+    // A fresh capture states both ends; its row, its event and the read agree, with no pass.
+    const c1 = await cap("[169] the lease ran for the spring", { valid_from: "2026-03-01", valid_until: "2026-06-01T00:00:00Z" });
+    const e1 = await last(c1.id);
+    assert(J(await row(c1.id)) === J({ f: T("2026-03-01"), u: T("2026-06-01"), s: T("2026-06-01") }) && c1.window?.written === true && J(await read(c1.id)) === J({ from: T("2026-03-01"), until: T("2026-06-01"), closed_by: null })
+        && Z(e1.vf) === T("2026-03-01") && Z(e1.vu) === T("2026-06-01") && ["valid_from", "valid_until", "stated_until"].every((k) => k in e1.diff),
+      `a fresh capture's row takes the window its event states, at once, closed by no thought (${J(await row(c1.id))}, ${J(c1.window)}, ${J(e1.diff)})`);
+    const c0 = await cap("[169] a capture that states nothing"), cNull = await cap("[169] a capture whose event is null at both ends", { valid_from: null, valid_until: null, stance: "stated" });
+    assert(c0.window === undefined && J(await row(c0.id)) === J({ f: null, u: null, s: null }) && cNull.window === undefined && J(await row(cNull.id)) === J({ f: null, u: null, s: null }), "a capture that states no window, or nulls, has none and is answered none");
+    const two = (await one<{ r: { id: string; window?: { written: boolean } } }>(`SELECT upsert_thought($1::text, $2::jsonb) AS r`, ["[169] the two-argument form states one", J({ actor: WRITER, event: { valid_until: "2026-05-01" } })])).r;
+    assert(two.window?.written === true && (await row(two.id)).s === T("2026-05-01"), `the 2-argument form states one too (${J(two)})`);
+
+    // A re-capture keeps the row's own window, the event recording what was declared.
+    const again = await cap("[169] the lease ran for the spring", { valid_until: "2026-09-01" });
+    const eAgain = await last(c1.id);
+    assert(again.existed && again.window?.written === false && (await row(c1.id)).u === T("2026-06-01") && Z(eAgain.vu) === T("2026-09-01") && !("valid_until" in eAgain.diff), `a re-capture's row keeps its window and says so; its event records the declaration (${J(again)}, ${J(eAgain)})`);
+    const nEv = await events(c1.id);
+    const kept = await cap("[169] the lease ran for the spring", { valid_until: "2026-10-01" }, { recapture: "keep" });
+    assert(kept.window?.written === false && (await events(c1.id)) === nEv && (await row(c1.id)).u === T("2026-06-01"), `…and under keep nothing is written at all (${J(kept)})`);
+
+    // An edit: stated, left, cleared, each its own key.
+    const a = await cap("[169] Acme is our vendor");
+    const s1 = await edit(a.id, { valid_until: "2027-06-01" });
+    assert(s1.ok && Z(s1.window?.until) === T("2027-06-01") && Z(s1.window?.stated_until) === T("2027-06-01") && s1.window?.closed_by === null && s1.window.from_stated === false && s1.window.end_moved === false && Z(s1.window.from) === await created(a.id),
+      `an edit states an end and the window has it with the write (${J(s1.window)})`);
+    const s2 = await edit(a.id, { valid_from: "2026-01-01" });
+    assert(J(await row(a.id)) === J({ f: T("2026-01-01"), u: T("2027-06-01"), s: T("2027-06-01") }) && s2.window?.from_stated === true, `…a start alone leaves the end (${J(await row(a.id))})`);
+    const s3 = await edit(a.id, null, null, "[169] Acme is our vendor, for now");
+    assert(s3.ok && s3.window === undefined && J(await row(a.id)) === J({ f: T("2026-01-01"), u: T("2027-06-01"), s: T("2027-06-01") }), "…an edit naming neither leaves both, and is answered no window");
+    const s4 = await edit(a.id, { valid_until: null });
+    assert(s4.ok && s4.window?.until === null && J(await row(a.id)) === J({ f: T("2026-01-01"), u: null, s: null }), `…a null end reopens the window and leaves the start (${J(await row(a.id))})`);
+    const s5 = await edit(a.id, { valid_from: null });
+    assert(s5.ok && s5.window?.from_stated === false && J(await row(a.id)) === J({ f: null, u: null, s: null }), "…a null start states none");
+    const nA = await events(a.id), stampA = (await edit(a.id, { valid_from: null, valid_until: null })).updated_at;
+    assert((await events(a.id)) === nA && Z(stampA) === Z(s5.updated_at), "clearing what is not stated is no event and moves no updated_at");
+
+    // Decision 1: the earlier of the two wins, whichever is stated first, and a cleared pointer reopens to the stated end.
+    const b1 = await cap("[169] the office is on Main Street", { valid_until: "2099-01-01" });
+    const n1 = await cap("[169] the office moved to Oak Street", { valid_from: "2026-07-01" }, { supersedes: b1.id });
+    const lag = await row(b1.id);
+    await pass();
+    assert(lag.u === T("2099-01-01") && J(await read(b1.id)) === J({ from: await created(b1.id), until: await created(b1.id), closed_by: n1.id }) && (await row(b1.id)).s === T("2099-01-01"),
+      `a superseder earlier than the stated end closes the window at the next pass, held to the thought's own start, the stated end kept (${J(await read(b1.id))})`);
+    await edit(n1.id, null, { supersedes: null });
+    const p1 = await pass();
+    assert((await row(b1.id)).u === T("2099-01-01") && p1.moved === 1 && p1.reopened === 0 && (await read(b1.id)).closed_by === null, `the pointer cleared, it reopens to the stated end, not to open (${J(await row(b1.id))}, ${J(p1)})`);
+    const b2 = await cap("[169] the printer is on floor two", { valid_from: "2026-01-01", valid_until: "2026-02-01" });
+    const n2 = await cap("[169] the printer is on floor three", { valid_from: "2026-05-01" }, { supersedes: b2.id });
+    const p2 = await pass();
+    assert((await row(b2.id)).u === T("2026-02-01") && p2.unchanged >= 1 && p2.closed === 0 && (await read(b2.id)).closed_by === null && (await validity(b2.id)).window.closed_by === null,
+      `a stated end earlier than the superseder stands, and no thought is named as its closer (${J(await read(b2.id))}, ${J(p2)})`);
+    const s6 = await edit(b2.id, { valid_until: "2026-08-01" });
+    assert(Z(s6.window?.until) === T("2026-05-01") && s6.window?.closed_by === n2.id && Z(s6.window.stated_until) === T("2026-08-01") && (await pass()).moved === 0, `an end restated past the superseder closes there with the write, naming it, and the pass finds it so (${J(s6.window)})`);
+    const s7 = await edit(b2.id, { valid_until: "2026-05-01" });
+    assert(Z(s7.window?.until) === T("2026-05-01") && s7.window?.closed_by === n2.id, `a stated end at the superseder's very start names the superseder (${J(s7.window)})`);
+
+    // Decision 2: a start stated after the close moves the end with it. Both ends are held to the new start then, and the
+    // stated one, the earlier as stated, is still what closed it: no thought is named.
+    await edit(b2.id, { valid_until: "2026-04-01" });
+    const s8 = await edit(b2.id, { valid_from: "2026-10-01" });
+    assert(s8.ok && s8.window?.end_moved === true && Z(s8.window.from) === T("2026-10-01") && Z(s8.window.until) === T("2026-10-01") && s8.window.closed_by === null && (await row(b2.id)).s === T("2026-04-01") && (await validity(b2.id)).window.closed_by === null,
+      `a start stated after the close moves the end with it, a window of no length, and says so (${J(s8.window)})`);
+    const b3 = await cap("[169] the standup is at nine", { valid_from: "2026-01-01" });
+    const n3 = await cap("[169] the standup is at ten", { valid_from: "2026-02-01" }, { supersedes: b3.id });
+    await pass();
+    const s9 = await edit(b3.id, { valid_from: "2026-03-15" });
+    assert(s9.ok && s9.window?.end_moved === true && Z(s9.window.until) === T("2026-03-15") && s9.window.closed_by === n3.id && (await pass()).moved === 0, `…naming the superseder where one closed it (179's check refused this write), the pass finding it so (${J(s9.window)})`);
+    const s10 = await edit(b3.id, { valid_from: "2026-01-15" });
+    assert(s10.window?.end_moved === false && Z(s10.window?.until) === T("2026-02-01"), `…and a start moved back gives the superseder's start again (${J(s10.window)})`);
+
+    // Review pass 1: the same, said before the pass has closed the window; both ends stated afresh are no move.
+    const b4 = await cap("[169] the retro is on Monday", { valid_from: "2026-01-01" });
+    const n4 = await cap("[169] the retro is on Tuesday", { valid_from: "2026-02-01" }, { supersedes: b4.id });
+    const s11 = await edit(b4.id, { valid_from: "2026-03-15" });
+    assert(s11.window?.end_moved === true && Z(s11.window.until) === T("2026-03-15") && s11.window.closed_by === n4.id, `a start stated past a superseder the pass has not taken yet says it moved the end (${J(s11.window)})`);
+    const b5 = await cap("[169] the audit ran in January", { valid_from: "2026-01-01", valid_until: "2026-02-01" });
+    const s12 = await edit(b5.id, { valid_from: "2026-05-01", valid_until: "2026-05-01" });
+    assert(s12.window?.end_moved === false && Z(s12.window.until) === T("2026-05-01"), `both ends stated afresh at one instant are the writer's, not a move (${J(s12.window)})`);
+
+    // …and until the pass runs, a superseder is not named as what closed a window standing at its stated end.
+    const b6 = await cap("[169] the gate code is 1234", { valid_from: "2026-01-01", valid_until: "2099-09-01" });
+    const n6 = await cap("[169] the gate code is 5678", { valid_from: "2026-02-01" }, { supersedes: b6.id });
+    const lag6 = await read(b6.id), lagV6 = (await validity(b6.id)).window;
+    await pass();
+    assert(J(lag6) === J({ from: T("2026-01-01"), until: T("2099-09-01"), closed_by: null }) && lagV6.closed_by === null && lagV6.until_stated === true && J(await read(b6.id)) === J({ from: T("2026-01-01"), until: T("2026-02-01"), closed_by: n6.id }),
+      `a window at its stated end names no superseder until the pass closes it there (${J(lag6)} → ${J(await read(b6.id))})`);
+
+    // …and an end written to the column by hand stays through an edit that does not name it.
+    const b7 = await cap("[169] a hand-written end");
+    await db.query(`UPDATE thoughts SET valid_until = '2027-01-01Z' WHERE id = $1::uuid`, [b7.id]);
+    const s13 = await edit(b7.id, { valid_from: "2026-05-01" });
+    assert(Z(s13.window?.until) === T("2027-01-01") && s13.window?.end_moved === false && (await validity(b7.id)).window.until_stated === false, `a start alone leaves an end written by hand (${J(s13.window)})`);
+    // Review pass 2: a start past it opens the window; moved, it stayed at the wrong start once that was put right.
+    const s14 = await edit(b7.id, { valid_from: "2062-05-01" }), s14b = await edit(b7.id, { valid_from: "2026-05-01" });
+    assert(s14.ok && s14.window?.until === null && s14.window.end_moved === false && Z(s14.window.end_dropped) === T("2027-01-01") && s14b.window?.until === null && s14b.window.end_dropped === null && s13.window?.end_dropped === null, `…and one past it opens the window, with no end left that nobody wrote (${J(s14.window)} ${J(s14b.window)})`);
+    // The same for a pointer cleared since the last pass: open at once, as the pass would leave it.
+    const b8 = await cap("[169] the desk is by the door", { valid_from: "2026-01-01" });
+    const n8 = await cap("[169] the desk is by the window", { valid_from: "2026-02-01" }, { supersedes: b8.id });
+    await pass();
+    await edit(n8.id, null, { supersedes: null });
+    const s16 = await edit(b8.id, { valid_from: "2026-03-01" });
+    await pass();
+    assert(s16.window?.until === null && s16.window.end_moved === false && (await row(b8.id)).u === null, `a start past the close of a pointer cleared since opens the window (${J(s16.window)})`);
+    await db.query(`UPDATE thoughts SET valid_until = '2027-01-01Z' WHERE id = $1::uuid`, [b7.id]);
+    const s15 = await edit(b7.id, { valid_until: null });
+    assert(s15.window?.until === null, "…and a null end clears it");
+
+    // An end stated before a standing start is refused; both ends out of order in one write raise.
+    const nB3 = await events(b3.id), before = await row(b3.id);
+    const bad = await edit(b3.id, { valid_until: "2025-12-31" }, null, "[169] text that must not land");
+    assert(!bad.ok && bad.error === "WINDOW_ORDER" && Z(bad.valid_from) === T("2026-01-15") && Z(bad.valid_until) === T("2025-12-31") && (await events(b3.id)) === nB3 && J(await row(b3.id)) === J(before)
+        && (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [b3.id])).c === "[169] the standup is at nine", `an end stated before the row's stated start is refused, nothing written (${J(bad)})`);
+    const raises = await refused(`SELECT update_thought($1::uuid, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{"valid_from":"2026-05-01","valid_until":"2026-04-01"}'::jsonb)`, [b3.id]);
+    assert(!!raises, "both ends stated out of order in one edit raise, as 046's rule has them");
+
+    // An end before the capture, no start stated: when it began is unknown, and the validity state does not move.
+    const past = await cap("[169] the old vendor was Globex", { valid_until: "2020-01-01" });
+    const vPast = await validity(past.id);
+    assert(J(await read(past.id)) === J({ from: null, until: T("2020-01-01"), closed_by: null }) && vPast.window.from === null && vPast.window.from_stated === false && vPast.state === "unchallenged",
+      `an end before the capture with no start: from is unknown, and a passed end moves no validity state (${J(await read(past.id))}, ${vPast.state})`);
+
+    // Review pass 1: its capture's time holds no superseder back either: the earlier of the two ends is still what closes it.
+    const past2 = await cap("[169] the older vendor was Initech", { valid_until: "2021-05-01" });
+    const past2By = await cap("[169] the next vendor was Hooli", { valid_from: "2021-02-01" }, { supersedes: past2.id });
+    await pass();
+    assert(J(await read(past2.id)) === J({ from: null, until: T("2021-02-01"), closed_by: past2By.id }), `a superseder before the stated end closes it, though both are before the capture (${J(await read(past2.id))})`);
+
+    // The two reads give one answer over every thought here, and a superseder with no date closes nothing.
+    const und = await cap("[169] the badge colour is green", { valid_until: "2098-01-01" });
+    const undBy = await cap("[169] the badge colour is blue", undefined, { supersedes: und.id });
+    await db.query(`UPDATE thoughts SET created_at = NULL WHERE id = $1::uuid`, [undBy.id]);
+    await pass();
+    assert((await read(und.id)).until === T("2098-01-01") && (await read(und.id)).closed_by === null, `an undated superseder closes nothing and is not named (${J(await read(und.id))})`);
+    const ids = (await q<{ id: string }>(`SELECT id::text AS id FROM thoughts WHERE content LIKE '[169]%'`)).map((r) => r.id);
+    const differ: string[] = [];
+    for (const id of ids) {
+      const w = (await validity(id)).window, r = await read(id), f = (await row(id)).f;
+      if (Z(w.from) !== r.from || Z(w.until) !== r.until || w.closed_by !== r.closed_by || w.from_stated !== (f !== null)
+        || w.until_stated !== ((await row(id)).s !== null && r.closed_by === null)) differ.push(`${id}: ${J(w)} / ${J(r)}`);
+    }
+    assert(ids.length > 12 && differ.length === 0, `thought_validity's window is ob1_windows_of's over the section's ${ids.length} thoughts, and says which starts and ends were stated (${differ.join("; ") || "all agree"})`);
+
+    // A raw write of the stated end is an event, is queued, and the pass applies it; so is a raw row stating one.
+    const raw = await cap("[169] a raw writer's thought");
+    await db.query(`UPDATE thoughts SET stated_until = '2026-04-01Z' WHERE id = $1::uuid`, [raw.id]);
+    const rawEv = await last(raw.id), rawLag = (await row(raw.id)).u;
+    const rawIn = (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata, stated_until, valid_until) VALUES ('[169] a raw row stating an end', '{}', '2026-04-02Z', '2026-05-02Z') RETURNING id::text AS id`)).id;
+    await pass();
+    assert("stated_until" in rawEv.diff && rawLag === null && (await row(raw.id)).u === T("2026-04-01") && (await row(rawIn)).u === T("2026-04-02"), `a raw stated end is an event, queued, and applied by the pass (${J(rawEv.diff)}, ${J(await row(rawIn))})`);
+
+    // The log holds the row: each thought's window is what its events say, folded in order.
+    const astray = await q<{ id: string }>(`
+      SELECT t.id::text AS id FROM thoughts t
+       WHERE t.content LIKE '[169]%' AND EXISTS (
+         SELECT 1 FROM (VALUES ('valid_from', t.valid_from), ('valid_until', t.valid_until), ('stated_until', t.stated_until)) k(key, now)
+          WHERE k.now IS DISTINCT FROM (SELECT (CASE WHEN a.action = 'capture' THEN a.diff->>k.key ELSE a.diff->k.key->>'after' END)::timestamptz
+                                          FROM thought_audit a WHERE a.thought_id = t.id AND a.diff ? k.key ORDER BY a.seq DESC LIMIT 1))`);
+    assert(astray.length === 0, `every window column is its last event's word (${astray.length} astray)`);
+    const replay = await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [b2.id]);
+    const live = await row(b2.id);
+    await db.transaction(async (tx) => {
+      const evs = (await tx.query<{ id: string }>(`SELECT id::text AS id FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq`, [b2.id])).rows;
+      await tx.query(`UPDATE thoughts SET supersedes = NULL WHERE supersedes = $1::uuid`, [b2.id]);
+      await tx.query(`SELECT set_config('ob1.projecting_replay', 'on', true)`);
+      await tx.query(`ALTER TABLE thoughts DISABLE TRIGGER USER`);
+      await tx.query(`DELETE FROM thoughts WHERE id = $1::uuid`, [b2.id]);
+      await tx.query(`ALTER TABLE thoughts ENABLE TRIGGER USER`);
+      for (const e of evs) await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [e.id]);
+      const r = (await tx.query<Row>(`SELECT valid_from AS f, valid_until AS u, stated_until AS s FROM thoughts WHERE id = $1::uuid`, [b2.id])).rows[0];
+      assert(replay.n > 3 && J({ f: Z(r.f), u: Z(r.u), s: Z(r.s) }) === J(live), `a replay of its ${replay.n} events rebuilds the window (${J(r)} / ${J(live)})`);
+    });
+
+    const snap = async () => J(await q(`SELECT id, valid_from, valid_until, stated_until FROM thoughts WHERE content LIKE '[169]%' ORDER BY id`));
+    const was = await snap();
+    assert((await reapply(file)) === file && (await snap()) === was, "a re-apply changes no window");
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[170] Migration 188: how a thought's content was obtained (SMD-3895 PR 1) — thought_audit.acquisition, its five words held by a CHECK; validate_write_event takes acquisition and returns it, a bad word refused by name; acquisition inferred held to the grounding rule as stance inferred is (OB007 without cites, the override lets it through); ob1_append_thought_event writes it, NULL where none was declared; through upsert_thought and update_thought alike; an unchanged write declaring acquisition alone records an event with an empty diff — an edit, a re-capture through either inserting form, a raw UPDATE under the trigger — as one declaring a stance does; each comment names 188; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_acquisition.sql")) ?? "no NNN_acquisition.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  const raised = async (sql: string, params: unknown[] = []) => {
+    try { await db.query(sql, params); return ""; } catch (e) { const x = e as { code?: string; message: string }; return `${x.code ?? "?"} ${x.message}`; }
+  };
+  const event = async (e: unknown) => (await one<{ r: Record<string, unknown> | null }>(`SELECT validate_write_event($1::jsonb) AS r`, [J_(e)])).r;
+  const captureSql = `SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`;
+  const editSql = `SELECT update_thought($1::uuid, $2::text, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, '{"name": "[170] op"}'::jsonb, NULL::text, NULL::jsonb, $3::jsonb, NULL::jsonb) AS r`;
+  const lastAudit = async (id: string) => one<{ stance: string | null; acquisition: string | null; n: number }>(
+    `SELECT stance, acquisition, (SELECT count(*)::int FROM thought_audit WHERE thought_id = $1::uuid) AS n FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
+  const made = async (content: string, ev?: unknown) => (await one<{ id: string }>(captureSql, [`[170] ${content}`, J_({ metadata: { source: "test" }, ...(ev === undefined ? {} : { event: ev }) })])).id;
+  try {
+    await restoreShipped("validate_write_event", "ob1_write_event_grounded", "ob1_append_thought_event");
+
+    // The shape: the column, its CHECK, its comment; the three functions name 188.
+    const col = await one<{ t: string; c: string | null }>(`SELECT format_type(a.atttypid, a.atttypmod) AS t, col_description(a.attrelid, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'thought_audit'::regclass AND a.attname = 'acquisition' AND NOT a.attisdropped`);
+    const chk = (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "";
+    const comments = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure, 'ob1_append_thought_event(uuid, text, text, jsonb, jsonb)'::regprocedure)`);
+    assert(col?.t === "text" && /188 \/ SMD-3895/.test(col.c ?? "") && /'observed'.*'reported'.*'copied'.*'inferred'.*'unknown'/.test(chk)
+        && comments.length === 3 && comments.every((r) => /188/.test(r.c ?? "") && /SMD-3895/.test(r.c ?? "")),
+      `thought_audit.acquisition is text, its CHECK holds the five words, its comment and the three functions' name 188 (${chk.slice(0, 120)})`);
+
+    // The validator: each word returned; a bad one refused by name; inferred under the rule.
+    const src1 = await made("an acquisition's source");
+    const words = await Promise.all(["observed", "reported", "copied", "unknown"].map((w) => event({ acquisition: w })));
+    const bad = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "heard" })]);
+    const inferredBare = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "inferred" })]);
+    const inferredCited = await event({ acquisition: "inferred", cites: [src1] });
+    const inferredAllowed = await event({ acquisition: "inferred", allow_ungrounded: true });
+    assert(J_(words) === J_(["observed", "reported", "copied", "unknown"].map((w) => ({ acquisition: w })))
+        && /event\.acquisition must be observed, reported, copied, inferred or unknown/.test(bad)
+        && /^OB007 UNGROUNDED: /.test(inferredBare) && J_(inferredCited) === J_({ cites: [src1], acquisition: "inferred" }) && J_(inferredAllowed) === J_({ acquisition: "inferred" }),
+      `each of the four words is returned; a fifth is refused by name; acquisition inferred is refused OB007 with no cites and lands with them or the override (${inferredBare.slice(0, 60)})`);
+
+    // Through the writers: a capture records it, a declaring nothing records NULL, an edit that changes the text records
+    // it, an unchanged edit declaring acquisition alone records it too (188's update_thought), and the rule refuses a
+    // capture whole.
+    const copied = await made("a note copied from a report", { acquisition: "copied" });
+    const plain = await made("a note declaring nothing");
+    const [ac, ap] = [await lastAudit(copied), await lastAudit(plain)];
+    const edited = await made("a note an edit observes");
+    await db.query(editSql, [edited, "[170] a note an edit observes, seen first-hand", J_({ acquisition: "observed" })]);
+    const ae = await lastAudit(edited);
+    await db.query(editSql, [edited, null, J_({ acquisition: "reported" })]);
+    const ae2 = await lastAudit(edited);
+    const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[170]%'`)).n;
+    const refusedCap = await raised(captureSql, [`[170] an inference by acquisition alone`, J_({ metadata: { source: "test" }, event: { acquisition: "inferred" } })]);
+    const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[170]%'`)).n;
+    assert(ac.acquisition === "copied" && ac.stance === null && ap.acquisition === null
+        && ae.acquisition === "observed" && ae2.n === ae.n + 1 && ae2.acquisition === "reported"
+        && /^OB007 /.test(refusedCap) && after === before,
+      `a capture records its acquisition and one declaring nothing records NULL; an edit that changes the text records it; an unchanged edit declaring acquisition alone records it, an event of its own; acquisition inferred with nothing cited is refused whole (${J_({ ac, ap, ae, n2: ae2.n })} ${refusedCap.slice(0, 40)})`);
+
+    // The other writers that decide whether a write changing nothing is an event (188 carries them: review pass 1): a
+    // re-capture through each inserting form of upsert_thought, and a raw UPDATE that changes nothing under the trigger,
+    // each declaring acquisition alone, records it with an empty diff; the same with no event records nothing.
+    const again = await made("a text a re-capture restates");
+    const nA = (await lastAudit(again)).n;
+    await db.query(captureSql, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" }, event: { acquisition: "copied" } })]);
+    const r3 = await lastAudit(again);
+    await db.query(`SELECT upsert_thought($1::text, $2::jsonb)`, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" }, event: { acquisition: "unknown" } })]);
+    const r2 = await lastAudit(again);
+    await db.query(captureSql, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" } })]);
+    const rNone = await lastAudit(again);
+    const raw = await made("a row a raw writer restates");
+    const nR = (await lastAudit(raw)).n;
+    await db.transaction(async (tx) => {
+      await tx.exec(`SELECT set_config('ob1.event', '{"acquisition": "observed"}', true)`);
+      await tx.query(`UPDATE thoughts SET content = content WHERE id = $1::uuid`, [raw]);
+    });
+    const rr = await lastAudit(raw);
+    const diffs = (await one<{ d: string }>(`SELECT string_agg(COALESCE(diff::text, 'null'), ' | ' ORDER BY seq) AS d FROM thought_audit WHERE thought_id = ANY($1::uuid[]) AND acquisition IS NOT NULL AND action = 'update'`, [[again, raw]])).d;
+    assert(r3.n === nA + 1 && r3.acquisition === "copied" && r2.n === nA + 2 && r2.acquisition === "unknown" && rNone.n === nA + 2
+        && rr.n === nR + 1 && rr.acquisition === "observed" && diffs === "{} | {} | {}",
+      `a re-capture through upsert_thought's 3- and 2-argument forms declaring acquisition alone records it, one declaring nothing records nothing; a raw UPDATE changing nothing under ob1.event = {acquisition} records it; each an empty diff (${J_({ nA, r3, r2, rNone, nR, rr })} ${diffs})`);
+
+    // A re-apply is a no-op: the seven bodies, the column, its CHECK and comment, each read again after.
+    const SEVEN = ["validate_write_event(jsonb)", "ob1_write_event_grounded(jsonb, boolean)", "ob1_append_thought_event(uuid, text, text, jsonb, jsonb)",
+      "upsert_thought(text, jsonb)", "upsert_thought(text, jsonb, vector)", "update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)", "thoughts_write_audit()"];
+    const shape = async () => J_([
+      await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
+                WHERE p.oid = ANY($1::regprocedure[]) ORDER BY 1`, [SEVEN]),
+      (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "",
+      (await one<{ c: string | null }>(`SELECT col_description('thought_audit'::regclass, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'thought_audit'::regclass AND a.attname = 'acquisition'`))?.c ?? null]);
+    const guards = await q<{ f: string; g: boolean; c: boolean }>(`SELECT p.oid::regprocedure::text AS f, p.prosrc LIKE '%''actor_kind'', ''acquisition''], false)%' AS g, obj_description(p.oid, 'pg_proc') LIKE '%188 (SMD-3895)%' AS c FROM pg_proc p WHERE p.oid = ANY($1::regprocedure[]) ORDER BY 1`, [SEVEN.slice(3)]);
+    const s0 = await shape();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await shape()) === s0 && JSON.parse(s0)[0].length === 7 && guards.length === 4 && guards.every((r) => r.g && r.c)
+        && (await functionsNamed("ob1_append_thought_event")) === 1 && (await functionsNamed("update_thought")) === 1 && (await functionsNamed("upsert_thought")) === 3,
+      `each carried writer counts acquisition a declared event and its comment names 188; a re-apply is a no-op: the seven bodies, their settings, grants and comments, the column's CHECK and comment, read again (${reapplied.slice(0, 80)}; ${J_(guards)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[170]%'`).catch(() => undefined);
+  }
+}
+
+console.log("\n[171] Migration 189: prefer_current and plan_context rank a fact that ended, and one not started yet, below current ones (SMD-5728 PR 2) — a passed end and a stated start still to come each demoted once with its reason, neither beside `superseded`; a fact ranked as superseded only once a superseder has started; an end still to come, a start that came and an open window left where they stood; the time's coming alone moves a fact, no row written; the default search moves nothing; the columns, the 7-argument form and the privileges kept; the window read by id, not over the table; refused by name without 077 or 179; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_ended_facts_rank_lower.sql")) ?? "no NNN_ended_facts_rank_lower.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  const SIG8 = "search_thoughts_current(vector, text, float, int, jsonb, float, float, text)", SIG7 = "search_thoughts_current(vector, text, float, int, jsonb, float, float)";
+  const v = (cos: number) => { const a = new Array(EMBEDDING_DIM).fill(0); a[0] = cos; a[1] = Math.sqrt(1 - cos * cos); return `[${a.join(",")}]`; };
+  const Q = v(1);
+  const put = async (content: string, cos: number) =>
+    (await one<{ id: string }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector)->>'id' AS id`, [`[171] ${content}`, J_({ metadata: { kind: "s171" } }), v(cos)])).id;
+  type Row = { id: string; score: number; fused: number; demoted: string[] | null; window_demoted: number; window_known: number };
+  const current = (n = 25) => q<Row>(`SELECT id::text AS id, score, fused, demoted, window_demoted, window_known FROM search_thoughts_current($1::vector, 'pager', 0.0::float, $2::int, '{"kind": "s171"}'::jsonb, 0.0::float, 90.0::float)`, [Q, n]);
+  try {
+    // Each fact in a state of its own, the ones to be demoted nearest the query.
+    const ended = await put("ended in June", 0.99), notYet = await put("starts in a hundred years", 0.98), both = await put("starts and ends ahead", 0.97);
+    const replaced = await put("superseded and closed", 0.96), endsLater = await put("ends in a hundred years", 0.9), began = await put("began last year", 0.89), open = await put("an open window", 0.88);
+    const replacer = await put("the one that supersedes", 0.5);
+    const doneEnded = await put("a finished ticket's row, ended too", 0.95);
+    const set = (id: string, from: string | null, until: string | null) => db.query(`UPDATE thoughts SET valid_from = $2::timestamptz, valid_until = $3::timestamptz WHERE id = $1::uuid`, [id, from, until]);
+    await set(ended, null, "2026-06-01T00:00:00Z"); await set(notYet, "2126-01-01T00:00:00Z", null); await set(both, "2126-01-01T00:00:00Z", "2127-01-01T00:00:00Z");
+    await set(endsLater, null, "2126-01-01T00:00:00Z"); await set(began, "2025-01-01T00:00:00Z", null);
+    await db.query(`UPDATE thoughts SET supersedes = $2::uuid WHERE id = $1::uuid`, [replacer, replaced]);
+    await set(replaced, null, "2026-06-01T00:00:00Z");
+    await db.query(`UPDATE thoughts SET metadata = metadata || '{"source": "linear", "issue": "SMD-17101", "status": "Done", "status_type": "completed"}'::jsonb WHERE id = $1::uuid`, [doneEnded]);
+    await set(doneEnded, null, "2026-06-01T00:00:00Z");
+    const rows = await current(), why = new Map(rows.map((r) => [r.id, r.demoted === null ? "-" : r.demoted.join("+")]));
+    const all = [ended, notYet, both, replaced, doneEnded, endsLater, began, open, replacer];
+    assert(all.map((id) => why.get(id)).join() === "expired,not started yet,not started yet,superseded,completed+expired,-,-,-,-",
+      `who is demoted and why: an end that came, a stated start still to come (with an end behind it too), a superseded one by that word alone, a finished ticket's row for both; not an end still to come, a start that came, an open window (${all.map((id) => why.get(id)).join()})`);
+    const firstDown = rows.findIndex((r) => r.demoted !== null);
+    assert(rows.length === 9 && firstDown === 4 && rows.slice(4).every((r) => r.demoted !== null) && rows.every((r) => r.score === (r.demoted === null ? r.fused : r.fused * 0.25)) && rows[0].window_demoted === 5 && rows[0].window_known === 1,
+      `every current fact first though the demoted ones match better; the weight once whatever the reasons; window_demoted counts them and window_known, a lifecycle's count, does not (${firstDown}; ${rows[0]?.window_demoted}; ${rows[0]?.window_known})`);
+    // The default search: the same rows by meaning alone.
+    const plain = (await q<{ id: string }>(`SELECT id::text AS id FROM search_thoughts_hybrid($1::vector, 'pager', 0.0::float, 25, '{"kind": "s171"}'::jsonb, 0.0::float, 90.0::float)`, [Q])).map((r) => r.id);
+    assert(plain.slice(0, 5).join() === [ended, notYet, both, replaced, doneEnded].join(), `the default search ranks them by meaning, the ended first (${plain.length})`);
+
+    // The time's coming alone moves a fact: an end one instant ahead of the statement, then behind it; nothing written.
+    const audits = async () => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit`)).n;
+    const at = async (until: string) => { await db.query(`UPDATE thoughts SET valid_from = NULL, valid_until = ${until} WHERE id = $1::uuid`, [endsLater]); return (await current()).find((r) => r.id === endsLater)?.demoted?.join() ?? "-"; };
+    const edges = await db.transaction(async (tx) => {
+      const read = async (until: string, from = "NULL") => { await tx.query(`UPDATE thoughts SET valid_until = ${until}, valid_from = ${from} WHERE id = $1::uuid`, [endsLater]);
+        return ((await tx.query<Row>(`SELECT id::text AS id, demoted FROM search_thoughts_current($1::vector, 'pager', 0.0::float, 25, '{"kind": "s171"}'::jsonb, 0.0::float, 90.0::float)`, [Q])).rows.find((r) => r.id === endsLater)?.demoted ?? ["-"]).join(); };
+      return [await read("now()"), await read("now() + interval '1 microsecond'"), await read("'infinity'"), await read("'-infinity'"), await read("NULL", "now()"), await read("NULL", "now() + interval '1 microsecond'")];
+    });
+    assert(edges.join() === "expired,-,-,expired,-,not started yet", `an end at the transaction's instant has come, one a microsecond on has not; infinity never comes and -infinity has; a start at that instant has come, one a microsecond on has not (${edges.join()})`);
+    await at("clock_timestamp() + interval '300 milliseconds'");
+    const n0 = await audits(), soon = (await current()).find((r) => r.id === endsLater)?.demoted ?? null;
+    await new Promise((r) => setTimeout(r, 400));
+    const then = (await current()).find((r) => r.id === endsLater)?.demoted ?? null;
+    assert(soon === null && then?.join() === "expired" && (await audits()) === n0, `a fact moves on the first search after its end comes, with no row written (${J_([soon, then])})`);
+
+    // A planned successor (review pass 1): the fact it will replace holds until it starts, so it ranks as current and the
+    // successor below; both stay on a full page. Before sleep's pass and after it, and once one superseder has started.
+    const planned = await put("Ben leads the rota", 0.95), successor = await put("Dee leads the rota from 2126", 0.97);
+    await db.query(`UPDATE thoughts SET supersedes = $2::uuid, valid_from = '2126-01-01T00:00:00Z' WHERE id = $1::uuid`, [successor, planned]);
+    for (let i = 0; i < 10; i++) await put(`an unrelated current thought ${i}`, 0.85);
+    const pair = async () => { const page = await current(8); const at = (id: string) => { const i = page.findIndex((r) => r.id === id); return i < 0 ? "off" : `${i}:${page[i].demoted?.join("+") ?? "-"}`; }; return `${at(planned)} ${at(successor)}`; };
+    const label = async () => (await one<{ s: string | null }>(`SELECT superseded_by::text AS s FROM node_state(ARRAY[$1]::uuid[])`, [planned])).s;
+    const beforePass = await pair(), labelled = await label();
+    for (let i = 0; i < 20 && (await one<{ q: number }>(`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)).q > 0; i++);
+    const closesAhead = (await one<{ a: boolean }>(`SELECT valid_until = '2126-01-01T00:00:00Z' AS a FROM thoughts WHERE id = $1::uuid`, [planned])).a, afterPass = await pair();
+    const second = await put("Eve leads the rota now", 0.4);
+    await db.query(`UPDATE thoughts SET supersedes = $2::uuid WHERE id = $1::uuid`, [second, planned]);
+    const bothWhy = (await current()).find((r) => r.id === planned)?.demoted?.join() ?? "-";
+    await db.query(`UPDATE thoughts SET supersedes = NULL WHERE id = $1::uuid`, [second]);
+    await db.query(`UPDATE thoughts SET valid_from = now() - interval '1 second' WHERE id = $1::uuid`, [successor]);
+    const startedWhy = await (async () => { const rs = await current(); return [planned, successor].map((id) => rs.find((r) => r.id === id)?.demoted?.join() ?? "-").join(); })();
+    assert(/^0:- (off|\d+:not started yet)$/.test(beforePass) && labelled === successor && closesAhead && afterPass === beforePass && bothWhy === "superseded" && startedWhy === "superseded,-",
+      `a fact whose replacement starts later leads a full page as current, still labelled superseded, before sleep's pass and after it; a second superseder that has started, or the first one starting, ranks it down (${beforePass} | ${afterPass} | ${bothWhy} | ${startedWhy})`);
+
+    // The contract: one body with the sentinel, the 7-argument wrapper still calling it, the columns and settings kept.
+    const fn = await one<{ src: string; vol: string; cfg: string | null; res: string; args: string; lang: string; definer: boolean }>(
+      `SELECT p.prosrc AS src, p.provolatile::text AS vol, p.proconfig::text AS cfg, pg_get_function_result(p.oid) AS res, pg_get_function_arguments(p.oid) AS args, l.lanname AS lang, p.prosecdef AS definer
+         FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = '${SIG8}'::regprocedure`);
+    const seven = await one<{ res: string; src: string }>(`SELECT pg_get_function_result(oid) AS res, prosrc AS src FROM pg_proc WHERE oid = '${SIG7}'::regprocedure`);
+    const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG8])).c ?? "";
+    assert(/ob1:window-ranks-below-current/.test(fn.src) && fn.vol === "s" && fn.cfg === "{jit=off}" && fn.lang === "plpgsql" && !fn.definer && fn.res === seven.res && /ob1:seven-calls-eight/.test(seven.src) && (await functionsNamed("search_thoughts_current")) === 2
+        && /189 \/ SMD-5728/.test(comment) && /expired or not started yet/.test(comment),
+      `the 8-argument form holds the window's rule, STABLE, jit off, invoker, its columns the 7-argument form's, which still calls it; its comment names 189 (${fn.vol} ${fn.cfg} ${fn.lang})`);
+    // The window's read is a lookup by id: the lateral keeps its OFFSET, which keeps the planner from joining the table whole.
+    const body = fn.src.replace(/--[^\n]*/g, "");
+    assert(/LEFT JOIN LATERAL \(SELECT t\.valid_from, t\.valid_until FROM thoughts t WHERE t\.id = win\.hid OFFSET 0\) v ON true/.test(body) && /CASE WHEN s\.superseded_by IS NULL THEN false\s+ELSE NOT coalesce\(\(SELECT bool_and\([^\n]*\) FROM thoughts x WHERE x\.supersedes = win\.hid\), false\) END/.test(body) && (body.match(/\bthoughts\b/g) ?? []).length === 2,
+      "the window is read by a lateral lookup on the id behind OFFSET 0, and the superseders by their pointer for a superseded row alone: the body's two reads of thoughts");
+
+    // Refused by name without what it stands on, then a re-apply a no-op.
+    const refused = async (breakIt: string) => { try { await db.transaction(async (tx) => { await tx.exec(breakIt); await tx.exec(subst(readFileSync(join(MIGRATIONS, file), "utf8"))); }); return "applied"; } catch (e) { return (e as Error).message; } };
+    const no077 = await refused(`ALTER FUNCTION ticket_references_settled(text, jsonb) RENAME TO s171_gone`), no179 = await refused(`ALTER TABLE thoughts RENAME COLUMN valid_until TO s171_gone`);
+    assert(no077 === "migration 189 needs 077 (ticket_references_settled, search_thoughts_current); this schema lacks it" && no179 === "migration 189 needs 179 (thoughts.valid_from, thoughts.valid_until); this schema lacks it",
+      `refused by name without 077's function or 179's columns (${no077} | ${no179})`);
+    const shape = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.proname = 'search_thoughts_current' ORDER BY 1`));
+    const s0 = await shape(), answers = J_(await current());
+    const reapplied = await reapply(file);
+    assert(reapplied === file && (await shape()) === s0 && J_(await current()) === answers, `a re-apply is a no-op: both forms' bodies, settings, grants and comments, and the answers (${reapplied})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`UPDATE thoughts SET supersedes = NULL WHERE content LIKE '[171]%'; DELETE FROM thoughts WHERE content LIKE '[171]%'`).catch(() => undefined);
+  }
+}
+
+console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2) — thought_upstreams commented naming 190, its two refusing triggers and its nine functions; an entry's status the database's (verified for the brain's own import, written by the import path and the backfill alone; asserted for a key's word, its import entries too; unknown for a write naming no key), a caller's differing word kept as asked_status; each key's set its own (sent again kept, no longer sent closed replaced, another key's untouched, an empty list closing its own); the refusals (a shape, a self-reference, a thought entry naming no thought, a thought not there); a withdrawal of one's own, as unavailable kept listed and marked, another key's refused, an operator's of any, one closed already nothing to withdraw, a bad reason raised; the marks read now (gone, moved); the entries going with their thought; append-only but for a window's close and the cascade; the backfill of a source row without one, and a re-apply keeping every row and backfilling nothing new");
+{
+  const file = files.find((f) => f.endsWith("_thought_upstreams.sql")) ?? "no NNN_thought_upstreams.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  const raised = async (sql: string, params: unknown[] = []) => {
+    try { await db.query(sql, params); return ""; } catch (e) { const x = e as { code?: string; message: string }; return `${x.code ?? "?"} ${x.message}`; }
+  };
+  type Entry = { id: string; kind: string; ref: string; version: string | null; status: string; asked_status: string | null; writer: { name: string } | null; close_reason: string | null; mark: string | null };
+  type Wrote = { ok: boolean; error?: string; reason?: string; unchanged?: boolean; added?: number; closed?: number; kept?: number; entries?: Entry[] };
+  const made = async (content: string) => (await one<{ id: string }>(`SELECT (upsert_thought($1::text, '{"metadata": {"source": "test"}}'::jsonb))->>'id' AS id`, [`[172] ${content}`])).id;
+  // The writer is read from ob1.actor, as the server sets it for the call's own transaction.
+  const wrote = async (actor: string | { name: string; agent_id: string } | null, id: string, entries: unknown): Promise<Wrote> => {
+    let r: Wrote = { ok: false };
+    await db.transaction(async (tx) => {
+      if (actor !== null) await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J_(typeof actor === "string" ? { name: actor } : actor)]);
+      r = (await tx.query<{ r: Wrote }>(`SELECT record_thought_upstreams($1::uuid, $2::jsonb) AS r`, [id, J_(entries)])).rows[0].r;
+    });
+    return r;
+  };
+  const read = async (id: string) => (await one<{ r: { found: boolean; entries: Entry[]; history: Entry[]; more: number } }>(`SELECT thought_upstreams($1::uuid) AS r`, [id])).r;
+  const withdraw = async (id: string, reason: string | null, actor: string) => (await one<{ r: { outcome: string; code: string | null; entry: Entry | null } }>(`SELECT withdraw_thought_upstream($1::uuid, $2::text, $3::jsonb) AS r`, [id, reason, J_({ name: actor })])).r;
+  // The import path, as the board sync and the importers call it after a source row (ingest-structure.ts).
+  const importAs = async (id: string, actor: string | null = "[172] importer") => {
+    let r: Wrote = { ok: false };
+    await db.transaction(async (tx) => {
+      if (actor !== null) await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J_({ name: actor })]);
+      r = (await tx.query<{ r: Wrote }>(`SELECT record_import_upstream($1::uuid) AS r`, [id])).rows[0].r;
+    });
+    return r;
+  };
+  try {
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[172] op', 'operator'), ('[172] a', 'agent'), ('[172] b', 'agent')`);
+
+    // The shape: the table, its comment, its triggers, the nine functions, each naming 190.
+    const tc = (await one<{ c: string | null }>(`SELECT obj_description('thought_upstreams'::regclass, 'pg_class') AS c`)).c ?? "";
+    const trig = (await one<{ t: string }>(`SELECT string_agg(tgname, ',' ORDER BY tgname) AS t FROM pg_trigger WHERE tgrelid = 'thought_upstreams'::regclass AND NOT tgisinternal`)).t;
+    const fns = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('record_thought_upstreams(uuid, jsonb)'::regprocedure, 'record_import_upstream(uuid)'::regprocedure, 'withdraw_thought_upstream(uuid, text, jsonb)'::regprocedure, 'thought_upstreams(uuid)'::regprocedure, 'ob1_upstreams_guard()'::regprocedure, 'ob1_upstream_status(boolean)'::regprocedure, 'ob1_upstream_json(thought_upstreams)'::regprocedure, 'ob1_upstream_mine(thought_upstreams, text, uuid)'::regprocedure, 'ob1_upstream_brains(thought_upstreams)'::regprocedure)`);
+    assert(/Migration 190/.test(tc) && trig === "thought_upstreams_append_only,thought_upstreams_no_truncate" && fns.length === 9 && fns.every((r) => /Migration 190/.test(r.c ?? "")),
+      `thought_upstreams and its nine functions are commented naming 190, with its two refusing triggers (${trig})`);
+
+    // A key's word is asserted; the same set again unchanged; a caller's verified kept as asked; a set replacing its own
+    // and leaving another key's; no key named: unknown.
+    const a = await made("a note copied from a report"), b = await made("the report itself");
+    const w1 = await wrote("[172] a", a, [{ kind: "url", ref: "https://example.com/r" }, { kind: "thought", ref: b.toUpperCase() }]);
+    const w2 = await wrote("[172] a", a, [{ kind: "url", ref: " https://example.com/r " }, { kind: "thought", ref: b }]);
+    const wb = await wrote("[172] b", a, [{ kind: "document", ref: "doc-7", version: "v2", observed_at: "2026-12-01T10:00:00Z", status: "verified" }]);
+    const w3 = await wrote("[172] a", a, [{ kind: "url", ref: "https://example.com/r2" }]);
+    const wn = await wrote(null, a, [{ kind: "dataset", ref: "ds-1" }]);
+    const ra = await read(a);
+    assert(w1.ok && w1.added === 2 && w1.entries!.every((e) => e.status === "asserted" && e.writer?.name === "[172] a") && w1.entries!.some((e) => e.kind === "thought" && e.ref === b)
+        && w2.unchanged === true && w2.kept === 2 && wb.entries![0].status === "asserted" && wb.entries![0].asked_status === "verified"
+        && w3.closed === 2 && w3.added === 1 && wn.entries![0].status === "unknown" && wn.entries![0].writer === null
+        && ra.entries.length === 3 && ra.history.length === 2 && ra.history.every((e) => e.close_reason === "replaced"),
+      `a key's entries are asserted, a thought's id lower-cased; sent again (a ref trimmed) unchanged; a caller's verified stored asserted and kept as asked; a key's new set closes its own two and adds one, another key's left; no key named: unknown (${J_({ w1: w1.added, w3: [w3.closed, w3.added], open: ra.entries.length, hist: ra.history.length })})`);
+
+    // An import: verified by the import path alone, from the thought's own source row; a key naming that very row asserts
+    // it (review pass 2). Once the canonical moves the verified entry reads moved, a key's asserted ones nothing.
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/b.md', 'canon B', 'text/markdown')`, [b]);
+    const h = (await one<{ h: string }>(`SELECT canonical_hash AS h FROM thought_sources WHERE thought_id = $1::uuid`, [b])).h;
+    const ib = await importAs(b);
+    const iv = await wrote("[172] a", b, [{ kind: "import", ref: "markdown:notes/b.md", version: h, status: "verified" }]);
+    const ia = await wrote("[172] b", b, [{ kind: "import", ref: "markdown:notes/b.md", version: "0".repeat(64) }]);
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/b.md', 'canon B moved', 'text/markdown')`, [b]);
+    const bRead = (await read(b)).entries;
+    const moved = bRead.find((e) => e.status === "verified");
+    // The key's own matching import, asserted, sent again after the move: kept, no raise (review pass 2: 23505).
+    const ivAgain = await wrote("[172] a", b, [{ kind: "import", ref: "markdown:notes/b.md", version: h, status: "verified" }]);
+    assert(ib.added === 1 && ib.entries![0].status === "verified" && ib.entries![0].writer?.name === "[172] importer"
+        && iv.entries![0].status === "asserted" && iv.entries![0].asked_status === "verified" && ia.entries![0].status === "asserted"
+        && moved?.mark === "moved" && bRead.filter((e) => e.status === "asserted").every((e) => e.mark === null)
+        && ivAgain.ok && ivAgain.unchanged === true && ivAgain.kept === 1,
+      `the import path writes the verified entry; a key naming the thought's own source row asserts it, verified kept as asked; once the canonical moves the verified entry reads moved and the asserted ones nothing; the key's entry sent again is kept (${J_({ ib: ib.added, iv: iv.entries?.[0]?.status, moved: moved?.mark, again: ivAgain.ok ? ivAgain.kept : ivAgain.error })})`);
+
+    // The refusals, as values.
+    const refusals = [
+      (await wrote("[172] a", a, [{ kind: "thought", ref: a }])).reason ?? "",
+      (await wrote("[172] a", a, [{ kind: "web", ref: "x" }])).reason ?? "",
+      (await wrote("[172] a", a, [{ kind: "url", ref: "x", observed_at: "now" }])).reason ?? "",
+      (await wrote("[172] a", a, [{ kind: "url", ref: "x" }, { kind: "url", ref: "x" }])).reason ?? "",
+      (await wrote("[172] a", a, Array.from({ length: 21 }, (_, i) => ({ kind: "url", ref: `u${i}` })))).reason ?? "",
+    ];
+    const missingUp = await wrote("[172] a", a, [{ kind: "thought", ref: "00000000-0000-4000-8000-000000000171" }]);
+    const missingOn = await wrote("[172] a", "00000000-0000-4000-8000-000000000172", []);
+    assert(/not its own upstream/.test(refusals[0]) && /kind is one of/.test(refusals[1]) && /observed_at is a day/.test(refusals[2]) && /already named/.test(refusals[3]) && /at most 20 entries/.test(refusals[4])
+        && missingUp.error === "UPSTREAM_NOT_FOUND" && missingOn.error === "THOUGHT_NOT_FOUND",
+      `a self-reference, an unknown kind, an observed_at of now, an entry named twice and 21 entries are refused BAD_ENTRIES by reason; a thought entry naming no thought UPSTREAM_NOT_FOUND; a thought not there THOUGHT_NOT_FOUND (${J_(refusals.map((r) => r.slice(0, 30)))})`);
+
+    // Withdrawals: another key's refused, an operator's of any, one's own as unavailable kept listed and marked,
+    // closed already nothing to withdraw, a bad reason raised.
+    const open = (await read(a)).entries;
+    const bs = open.find((e) => e.writer?.name === "[172] b")!, as_ = open.find((e) => e.writer?.name === "[172] a")!, ns = open.find((e) => e.writer === null)!;
+    const notYours = await withdraw(bs.id, null, "[172] a");
+    const own = await withdraw(as_.id, "unavailable", "[172] a");
+    const byOp = await withdraw(ns.id, null, "[172] op");
+    const again = await withdraw(as_.id, null, "[172] a");
+    const badReason = await raised(`SELECT withdraw_thought_upstream($1::uuid, 'gone', '{"name": "[172] a"}'::jsonb)`, [bs.id]);
+    const after = await read(a);
+    assert(notYours.outcome === "refused" && notYours.code === "NOT_YOURS" && own.outcome === "withdrawn" && own.entry?.mark === "unavailable"
+        && byOp.outcome === "withdrawn" && byOp.entry?.close_reason === "withdrawn" && again.outcome === "nothing_to_withdraw" && /withdrawn or unavailable/.test(badReason)
+        && after.entries.some((e) => e.id === as_.id && e.mark === "unavailable") && after.history.some((e) => e.id === ns.id),
+      `another key's entry is refused NOT_YOURS; the writer closes its own as unavailable, kept listed and marked; an operator withdraws an entry no key wrote, into the history; closed already: nothing to withdraw; a reason of neither raises (${badReason.slice(0, 60)})`);
+
+    // A thought entry whose thought goes reads gone; a thought's own entries go with it; the guard refuses the rest.
+    const c = await made("copied from the report");
+    await wrote("[172] a", c, [{ kind: "thought", ref: b }]);
+    await db.query(`DELETE FROM thoughts WHERE id = $1::uuid`, [b]);
+    const gone = (await read(c)).entries[0];
+    const left = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_upstreams WHERE thought_id = $1::uuid`, [b])).n;
+    const one1 = (await one<{ id: string }>(`SELECT id FROM thought_upstreams WHERE thought_id = $1::uuid LIMIT 1`, [a])).id;
+    const guard = [
+      await raised(`DELETE FROM thought_upstreams WHERE id = $1::uuid`, [one1]),
+      await raised(`UPDATE thought_upstreams SET ref = 'x' WHERE id = $1::uuid`, [one1]),
+      await raised(`UPDATE thought_upstreams SET closed_at = NULL, close_reason = NULL WHERE closed_at IS NOT NULL AND thought_id = $1::uuid`, [a]),
+      await raised(`TRUNCATE thought_upstreams`),
+    ];
+    assert(gone.mark === "gone" && left === 0 && guard.every((g) => /append-only/.test(g)),
+      `a thought entry whose thought was deleted reads gone; the deleted thought's own entries went with it; a direct delete, an edit, a reopening and a truncate are refused (${J_(guard.map((g) => g.slice(0, 40)))})`);
+
+    // Review pass 1. A key's set by agent id, or by name where an entry recorded none: a key that wrote before its
+    // registry row stood keeps one set.
+    const late = await made("a note by a key registered later");
+    await wrote("[172] late", late, [{ kind: "url", ref: "https://example.com/before" }]);
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[172] late', 'agent')`);
+    const lateNext = await wrote("[172] late", late, [{ kind: "url", ref: "https://example.com/after" }]);
+    // An entry the key marked unavailable stays in its set: sent again, kept as it is, no second row.
+    const un = await made("a note whose page went away");
+    const unFirst = await wrote("[172] a", un, [{ kind: "url", ref: "https://example.com/gone-page" }]);
+    await withdraw(unFirst.entries![0].id, "unavailable", "[172] a");
+    const unAgain = await wrote("[172] a", un, [{ kind: "url", ref: "https://example.com/gone-page" }, { kind: "dataset", ref: "ds-2" }]);
+    const unRows = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_upstreams WHERE thought_id = $1::uuid AND ref = 'https://example.com/gone-page'`, [un])).n;
+    // The keep step reads the writer: another key sending an entry the same as a's open one gets its own.
+    const bSame = await wrote("[172] b", un, [{ kind: "dataset", ref: "ds-2" }]);
+    // An observed_at that differs is a new entry, the old replaced.
+    const obs1 = await wrote("[172] b", un, [{ kind: "dataset", ref: "ds-2", observed_at: "2026-12-02" }]);
+    // Inputs the cast took or raised on: refused as values.
+    const badInputs = [
+      await wrote("[172] a", un, [{ kind: "url", ref: "line one\nline two" }]),
+      await wrote("[172] a", un, [{ kind: "url", ref: "x", observed_at: "2026-12-29T00:00:00+99:00" }]),
+      await wrote("[172] a", un, [{ kind: "url", ref: "x", observed_at: "2026-01-01 BC" }]),
+      await wrote("[172] a", un, [{ kind: "url", ref: "x", observed_at: "2026-12-29T10:00:00" }]),
+    ];
+    // A thought that is not there is said first, whatever the entries.
+    const goneFirst = await wrote("[172] a", "00000000-0000-4000-8000-000000000173", [{ kind: "web", ref: "x" }]);
+    assert(lateNext.closed === 1 && lateNext.added === 1 && lateNext.entries!.length === 1
+        && unAgain.ok && unAgain.kept === 1 && unAgain.added === 1 && unRows === 1 && unAgain.entries!.some((e) => e.mark === "unavailable" && e.ref === "https://example.com/gone-page")
+        && bSame.added === 1 && bSame.kept === 0 && obs1.closed === 1 && obs1.added === 1
+        && badInputs.every((r) => r.error === "BAD_ENTRIES") && /one line/.test(badInputs[0].reason ?? "") && badInputs.slice(1).every((r) => /a day \(YYYY-MM-DD\) or a time with its zone/.test(r.reason ?? ""))
+        && goneFirst.error === "THOUGHT_NOT_FOUND",
+      `a key's set holds what it wrote before its registry row stood; its unavailable entry sent again is kept, still unavailable, one row; another key's identical entry is its own; a changed observed_at replaces; a ref on two lines, a zone out of range, a BC date and a zone-less time are refused BAD_ENTRIES; a thought not there is said before the entries (${J_({ late: [lateNext.closed, lateNext.added], un: [unAgain.kept, unAgain.added, unRows], b: [bSame.added, obs1.closed], bad: badInputs.map((r) => r.error), goneFirst: goneFirst.error })})`);
+
+    // The brain's own import, one per source (the maintainer, 2026-12-30): a backfilled entry kept by the import path,
+    // replaced whoever wrote it once the canonical moves; a key's matching import its own asserted entry, which the
+    // key's empty set closes, the brain's left open; of the keys only an operator closes the brain's, and neither the
+    // import path nor a re-apply re-creates one an operator closed.
+    const im = await made("a ticket imported before 190");
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1710', 'canon v1', 'application/json')`, [im]);
+    try { await reapply(file); } catch { /* the rows below say it */ }
+    const openVerified = async (id: string = im) => (await q<{ w: string | null }>(`SELECT writer_name AS w FROM thought_upstreams WHERE thought_id = $1::uuid AND closed_at IS NULL AND kind = 'import' AND status = 'verified'`, [id])).map((r) => r.w);
+    const i1 = await importAs(im);
+    const v1 = await openVerified();
+    const h1 = (await one<{ h: string }>(`SELECT canonical_hash AS h FROM thought_sources WHERE thought_id = $1::uuid`, [im])).h;
+    const keySends = await wrote("[172] a", im, [{ kind: "import", ref: "linear:SMD-1710", version: h1 }]);
+    const keyEmpties = await wrote("[172] a", im, []);
+    const vKey = await openVerified();
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1710', 'canon v2', 'application/json')`, [im]);
+    const i2 = await importAs(im);
+    const v2 = await openVerified();
+    const notOp = await withdraw(i2.entries![0].id, null, "[172] importer");
+    await withdraw(i2.entries![0].id, "unavailable", "[172] op");
+    const i3 = await importAs(im);
+    const listed = (await read(im)).entries.filter((e) => e.kind === "import");
+    try { await reapply(file); } catch { /* the rows below say it */ }
+    const v3 = await openVerified();
+    assert(i1.ok && i1.unchanged === true && i1.kept === 1 && J_(v1) === J_(["migration 190"])
+        && keySends.added === 1 && keySends.entries![0].status === "asserted" && keyEmpties.closed === 1 && J_(vKey) === J_(["migration 190"])
+        && i2.closed === 1 && i2.added === 1 && J_(v2) === J_(["[172] importer"])
+        && notOp.outcome === "refused" && notOp.code === "NOT_YOURS" && i3.added === 0 && i3.kept === 0 && i3.unchanged === true
+        && listed.length === 1 && listed[0].mark === "unavailable" && v3.length === 0,
+      `the import path keeps the backfilled entry; a key's matching import is its own asserted entry, which its empty set closes and the brain's not; the canonical moved, the import path replaces the backfill's; its writer, no operator, may not close it; an operator's unavailable mark stays, listed once, the import path and a re-apply re-creating nothing (${J_({ i1: [i1.unchanged, i1.kept], v1, keySends: [keySends.added, keySends.entries?.[0]?.status], keyEmpties: keyEmpties.closed, i2: [i2.closed, i2.added], v2, notOp: notOp.code, i3: [i3.added, i3.kept], listed: listed.map((e) => e.mark), v3 })})`);
+
+    // A take moves the identity to another thought: the import path there closes the old holder's entry; a thought whose
+    // source row is gone has its entry closed. Keys' and the brain's entries do not collide on the unique indexes
+    // (review pass 2): an import entry a write naming no key made (unknown) before the source arrived, then the import
+    // path naming no key either.
+    const t1 = await made("a ticket's first head"), t2 = await made("a ticket's next head");
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1711', 'canon t', 'application/json')`, [t1]);
+    await importAs(t1);
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1711', 'canon t', 'application/json', NULL, true)`, [t2]);
+    const took = await importAs(t2);
+    const oldHolder = await openVerified(t1), newHolder = await openVerified(t2);
+    const lone = await made("a record whose source row goes");
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/lone.md', 'canon L', 'text/markdown')`, [lone]);
+    await importAs(lone);
+    await db.query(`DELETE FROM thought_sources WHERE thought_id = $1::uuid`, [lone]);
+    const loneGone = await importAs(lone);
+    const pre = await made("a record asserted before its import");
+    const hp = (await one<{ h: string }>(`SELECT encode(sha256(convert_to('canon P', 'UTF8')), 'hex') AS h`)).h;
+    const early = await wrote(null, pre, [{ kind: "import", ref: "markdown:notes/pre.md", version: hp }]);
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/pre.md', 'canon P', 'text/markdown')`, [pre]);
+    const lateImport = await importAs(pre, null);
+    assert(took.added === 1 && took.closed === 1 && oldHolder.length === 0 && newHolder.length === 1
+        && loneGone.ok && loneGone.closed === 1 && (await openVerified(lone)).length === 0
+        && early.ok && early.entries![0].status === "unknown" && lateImport.ok && lateImport.added === 1,
+      `a take: the new holder's import closes the old holder's verified entry; no source row: the entry closed; a write naming no key and the import path naming none hold an entry each, no collision (${J_({ took: [took.added, took.closed], oldHolder, newHolder, loneGone: loneGone.ok ? loneGone.closed : loneGone.error, early: early.ok, late: lateImport.ok ? lateImport.added : lateImport.error })})`);
+
+    // Review pass 3. A source back at an earlier hash is written again: a revert (A, B, A), a take and a take back, a
+    // source row gone and back. Only an operator's close holds, for that source at that hash on that thought. kept is
+    // the open entry that stood before the call: 0 on a first write.
+    const rv = await made("a markdown file edited and reverted");
+    const canon = async (id: string, c: string, take = false) => q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/rv.md', $2, 'text/markdown', NULL, $3)`, [id, c, take]);
+    await canon(rv, "canon A");
+    const rvA = await importAs(rv);
+    await canon(rv, "canon B");
+    await importAs(rv);
+    await canon(rv, "canon A");
+    const rvBack = await importAs(rv);
+    const rvOpen = await openVerified(rv);
+    const tb1 = await made("a head taken and taken back"), tb2 = await made("a head that took it for a while");
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1712', 'canon tb', 'application/json')`, [tb1]);
+    await importAs(tb1);
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1712', 'canon tb', 'application/json', NULL, true)`, [tb2]);
+    await importAs(tb2);
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1712', 'canon tb', 'application/json', NULL, true)`, [tb1]);
+    const takenBack = await importAs(tb1);
+    const tbOpen = [...(await openVerified(tb1)), ...(await openVerified(tb2))];
+    const rs = await made("a record whose source row went and came back");
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/rs.md', 'canon R', 'text/markdown')`, [rs]);
+    await importAs(rs);
+    await db.query(`DELETE FROM thought_sources WHERE thought_id = $1::uuid`, [rs]);
+    await importAs(rs);
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/rs.md', 'canon R', 'text/markdown')`, [rs]);
+    const rsBack = await importAs(rs);
+    try { await reapply(file); } catch { /* the rows below say it */ }
+    const afterReapply = [(await openVerified(rv)).length, (await openVerified(rs)).length];
+    assert(rvA.added === 1 && rvA.kept === 0 && rvBack.added === 1 && rvBack.kept === 0 && rvOpen.length === 1
+        && takenBack.added === 1 && tbOpen.length === 1 && rsBack.added === 1 && (await openVerified(rs)).length === 1 && J_(afterReapply) === J_([1, 1]),
+      `a source back at an earlier hash is written again: a revert, a take back, a source row gone and back, each one open verified entry, a re-apply adding none; kept 0 on a first write (${J_({ rvA: [rvA.added, rvA.kept], rvBack: rvBack.ok ? [rvBack.added, rvBack.closed] : rvBack.error, rvOpen, takenBack: takenBack.ok ? takenBack.added : takenBack.error, tbOpen, rsBack: rsBack.ok ? rsBack.added : rsBack.error, afterReapply })})`);
+
+    // A key's set by agent id, or by name where none was recorded: two names of one agent share it; a new key given an
+    // old key's name takes none of its entries (review pass 2). A kept thought entry whose thought is gone is no
+    // refusal; an unavailable entry sent again with another observed_at is still kept; a day is its UTC midnight in any
+    // session time zone. The grants are carried to the roles holding each group's marker privilege.
+    // Two keys of one agent (a rotation): each names the agent id in its envelope, as the server sends it.
+    await db.exec(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ('00000000-0000-4000-8000-0000000017a1', '[172] n1', 'agent'), ('00000000-0000-4000-8000-0000000017a2', '[172] old', 'agent')`);
+    const two = await made("a note one agent wrote under two names");
+    await wrote({ name: "[172] n1", agent_id: "00000000-0000-4000-8000-0000000017a1" }, two, [{ kind: "url", ref: "https://example.com/n1" }]);
+    const n2Empty = await wrote({ name: "[172] n2", agent_id: "00000000-0000-4000-8000-0000000017a1" }, two, []);
+    const ren = await made("a note by a key later renamed");
+    await wrote("[172] old", ren, [{ kind: "url", ref: "https://example.com/old" }]);
+    await db.exec(`UPDATE ob1_agents SET label = '[172] old renamed' WHERE label = '[172] old'`);
+    await db.exec(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ('00000000-0000-4000-8000-0000000017a3', '[172] old', 'agent')`);
+    const newcomer = await wrote("[172] old", ren, []);
+    const gonePage = await made("a page note later deleted"), keeper = await made("a note copied from it");
+    const keepSet = [{ kind: "thought", ref: gonePage }, { kind: "url", ref: "https://example.com/keep" }];
+    await wrote("[172] a", keeper, keepSet);
+    await db.query(`DELETE FROM thoughts WHERE id = $1::uuid`, [gonePage]);
+    const keptGone = await wrote("[172] a", keeper, keepSet);
+    const page = await made("a note whose page later went");
+    const pg1 = await wrote("[172] a", page, [{ kind: "url", ref: "https://example.com/went", observed_at: "2026-12-01" }]);
+    await withdraw(pg1.entries![0].id, "unavailable", "[172] a");
+    const pg2 = await wrote("[172] a", page, [{ kind: "url", ref: "https://example.com/went", observed_at: "2026-12-29" }]);
+    let tokyo = "";
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('TimeZone', 'Asia/Tokyo', true), set_config('ob1.actor', $1, true)`, [J_({ name: "[172] a" })]);
+      const r = (await tx.query<{ r: Wrote }>(`SELECT record_thought_upstreams($1::uuid, $2::jsonb) AS r`, [page, J_([{ kind: "url", ref: "https://example.com/went", observed_at: "2026-12-29" }, { kind: "url", ref: "https://example.com/day", observed_at: "2026-12-01" }])])).rows[0].r;
+      tokyo = r.ok ? "ok" : String(r.error);
+    });
+    const dayAt = (await one<{ t: string }>(`SELECT to_char(observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS t FROM thought_upstreams WHERE thought_id = $1::uuid AND ref = 'https://example.com/day'`, [page])).t;
+    await db.exec(`DROP ROLE IF EXISTS ob1_172_sup; DROP ROLE IF EXISTS ob1_172_str; CREATE ROLE ob1_172_sup; CREATE ROLE ob1_172_str; GRANT SELECT ON thought_support_entries TO ob1_172_sup; GRANT INSERT ON thought_sources TO ob1_172_str`);
+    try { await reapply(file); } catch { /* the rows below say it */ }
+    const carried = await one<{ s: boolean; ss: boolean; t: boolean }>(`SELECT has_table_privilege('ob1_172_sup', 'thought_upstreams', 'INSERT') AND has_table_privilege('ob1_172_sup', 'thought_upstreams', 'UPDATE') AS s,
+      has_table_privilege('ob1_172_sup', 'thought_sources', 'SELECT') AS ss, has_table_privilege('ob1_172_str', 'thought_upstreams', 'INSERT') AND has_table_privilege('ob1_172_str', 'thought_upstreams', 'UPDATE') AS t`);
+    await db.exec(`REVOKE ALL ON thought_upstreams, thought_sources, thought_support_entries FROM ob1_172_sup, ob1_172_str; DROP ROLE ob1_172_sup; DROP ROLE ob1_172_str`);
+    const groups = (g: "support" | "structure") => ROLE_GRANTS[g].filter((x) => x.table === "thought_upstreams").flatMap((x) => [...x.privileges]).sort().join(",");
+    assert(n2Empty.closed === 1 && newcomer.closed === 0 && keptGone.ok && keptGone.unchanged === true && keptGone.kept === 2
+        && pg2.ok && pg2.kept === 1 && pg2.added === 0 && tokyo === "ok" && dayAt === "2026-12-01 00:00"
+        && carried.s && carried.ss && carried.t && groups("support") === "INSERT,SELECT,UPDATE" && groups("structure") === "INSERT,SELECT,UPDATE",
+      `two names of one agent share a set; a new key given an old key's name takes none of its entries; a set whose thought entry's thought is gone sent again is kept whole; an unavailable entry sent with another observed_at is still kept; a day in a Tokyo session is its UTC midnight; the support and structure groups' grants are carried and listed (${J_({ n2: n2Empty.closed, newcomer: newcomer.closed, keptGone: keptGone.ok ? keptGone.kept : keptGone.error, pg2: pg2.ok ? [pg2.kept, pg2.added] : pg2.error, tokyo, dayAt, carried })})`);
+
+    // A thought entry whose thought was forgotten reads forgotten; the history's cap.
+    const fsrc = await made("a page note later forgotten"), fdep = await made("a note copied from the forgotten one");
+    await wrote("[172] a", fdep, [{ kind: "thought", ref: fsrc }]);
+    await db.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [fsrc, J_({ name: "[172] op", scope: "write" })]);
+    const forgottenMark = (await read(fdep)).entries[0]?.mark;
+    const cap = await made("a note whose source was corrected many times");
+    for (let i = 0; i < 102; i++) await wrote("[172] a", cap, [{ kind: "url", ref: `https://example.com/v${i}` }]);
+    const capped = await read(cap);
+    assert(forgottenMark === "forgotten" && capped.history.length === 100 && capped.more === 1 && capped.entries.length === 1,
+      `a thought entry whose thought was forgotten reads forgotten; the history gives the newest 100 closed, more counting the rest (${J_({ forgottenMark, hist: capped.history.length, more: capped.more })})`);
+
+    // The backfill: a source row with no verified entry gets one, the migration's, on a re-apply; a second adds nothing.
+    const d = await made("an imported record");
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-171', 'canon D', 'application/json')`, [d]);
+    const rows0 = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_upstreams WHERE thought_id <> $1::uuid`, [d])).n;
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    const back = (await read(d)).entries;
+    const rows1 = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_upstreams`)).n;
+    try { await reapply(file); } catch { /* said by the count below */ }
+    const rows2 = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_upstreams`)).n;
+    assert(reapplied === file && back.length === 1 && back[0].status === "verified" && back[0].writer?.name === "migration 190" && back[0].ref === "linear:SMD-171" && back[0].mark === null
+        && rows1 >= rows0 + 1 && rows2 === rows1,
+      `a re-apply keeps every row and backfills a verified import entry, the migration's, for a source row without one; a second backfills nothing (${J_({ reapplied: reapplied.slice(0, 60), rows0, rows1, rows2 })})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[172]%'`).catch(() => undefined);
+    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[172]%'`).catch(() => undefined);
+    await db.exec(`DROP ROLE IF EXISTS ob1_172_sup; DROP ROLE IF EXISTS ob1_172_str`).catch(() => undefined);
   }
 }
 

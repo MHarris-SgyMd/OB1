@@ -48,9 +48,9 @@ import type { SQL } from "bun";
 import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
 import { heldByPatterns, sensitivityColumn, tierExcluded } from "./sensitivity.ts";
-import { workerIdentity, egressDescription, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
+import { workerIdentity, egressDescription, classifyError, TRANSIENT_PAUSES_MS, unparsedRemedy } from "./worker-bootstrap.ts";
 import { createEmbedder, providerCall, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
-import { decideCalls, mayLeaveBox, type EgressSubject } from "../server-portable/egress.ts";
+import { decideCalls, mayLeaveBox, type EgressPolicy, type EgressSubject } from "../server-portable/egress.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { isoDay, type Actor } from "../server-portable/store.ts";
 import { SqlStore } from "../server-portable/store-sql.ts";
@@ -75,6 +75,15 @@ export const SOURCE = "bio-profile";
  * which miss the extractor's decisions and journals and a profile the vendored worker wrote, as the advice now says).
  */
 export const ALLOW_ADVICE = "set OB1_WORKER_KEY and allow actor:<its name> in OB1_EGRESS_ALLOW, which lets every source and the profile out, or declare the chat endpoint local (OB1_LLM_LOCAL=1). A source: or type: term reads each row's own metadata.source and metadata.type: the extractor's decisions and journals are typed observation, and a profile the vendored worker wrote has neither.";
+
+/**
+ * The advice a refused run gives under this policy: ALLOW_ADVICE, or, under a policy that did not parse, which no term
+ * passes until it does, unparsedRemedy's text with the chat endpoint's local knob, still a way out (SMD-5749).
+ */
+export function allowAdvice(policy: Pick<EgressPolicy, "problems">): string {
+  const unparsed = unparsedRemedy(policy, { local: "declare the chat endpoint local (OB1_LLM_LOCAL=1) if it is" });
+  return unparsed ? `${unparsed}.` : ALLOW_ADVICE;
+}
 
 export type SourceKind = "person_note" | "decision" | "journal";
 export type SourceThought = { id: string; content: string; kind: SourceKind; created_at: unknown; metadata: Record<string, unknown> | null; bytes?: number };
@@ -388,7 +397,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   const subjectName = args.name ?? "self";
 
   const id = await workerIdentity(url, process.env, {
-    noKeyWarning: cfg.chat.local
+    // Under a policy that did not parse, no actor: term passes (SMD-5749): the refusal below says what does.
+    noKeyWarning: cfg.chat.local || cfg.egress.problems.length
       ? `  note: OB1_WORKER_KEY is not set — the profile is written as "${SOURCE}", with no key as its actor.`
       : `  note: OB1_WORKER_KEY is not set — the profile is written as "${SOURCE}", with no key as its actor. Under the default deny, ${ALLOW_ADVICE}`,
   });
@@ -465,7 +475,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
         : tainted.refused.length > 0 ? `the egress policy keeps ${tainted.refused.length} of the sources it was written from on the box (${tainted.refused.join(", ")}), and its text carries them`
         : null;
       if (!restrictedWhy && refusedBy) {
-        console.error(`  the previous profile ${previous.id} is kept: ${refusedBy}, and a rewrite without it would drop what it holds. Nothing was sent. To rewrite it, ${ALLOW_ADVICE}`);
+        console.error(`  the previous profile ${previous.id} is kept: ${refusedBy}, and a rewrite without it would drop what it holds. Nothing was sent. To rewrite it, ${allowAdvice(cfg.egress)}`);
         return 1;
       }
       heldWhy = restrictedWhy;
@@ -479,7 +489,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       return 1;
     }
     if (refused.length > 0) {
-      console.error(`  the egress policy refuses every source: nothing was sent. To send them, ${ALLOW_ADVICE}`);
+      console.error(`  the egress policy refuses every source: nothing was sent. To send them, ${allowAdvice(cfg.egress)}`);
       return 1;
     }
     console.log(read.length > 0
@@ -497,7 +507,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   } catch (e) {
     const kind = classifyError(e);
     console.error(`  synthesis ${kind === "transient" ? "failed (transient, gave up)" : "failed"}: ${(e as Error).message}`);
-    if ((e as { kind?: string }).kind === "egress") console.error(`  nothing was sent. To send it, ${ALLOW_ADVICE}`);
+    if ((e as { kind?: string }).kind === "egress") console.error(`  nothing was sent. To send it, ${allowAdvice(cfg.egress)}`);
     return 1;
   }
   console.log(`  synthesized ${profile.length} chars from ${sent.length} source(s)`);

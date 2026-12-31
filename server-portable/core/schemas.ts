@@ -7,7 +7,7 @@
 
 import { z } from "zod";
 import type { ToolName } from "../tools.ts";
-import { SAID_BY, TRUST } from "./filter.ts";
+import { METADATA_KEY, SAID_BY, TRUST } from "./filter.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_VALUE_MAX, RESERVED_META_TEXT, SOURCE_RE, TICKET_META_KEYS_TEXT } from "./refusal.ts";
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { ENTITY_LIST_ORDERS, ENTITY_MIN_MENTIONS_MAX, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS } from "./list-cursor.ts";
@@ -15,10 +15,11 @@ import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kin
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP, VALIDITY_PARTS } from "../validity.ts";
 import { DEPENDENTS_DEFAULT, DEPENDENTS_MAX, SUPPORT_COVERAGE, SUPPORT_ENTRIES_MAX, SUPPORT_RELATIONS } from "../support.ts";
+import { UPSTREAM_KINDS, UPSTREAM_STATUSES, UPSTREAM_WITHDRAW_REASONS, UPSTREAMS_MAX } from "../upstreams.ts";
 import { IMPACT_DEPTH_DEFAULT, IMPACT_DEPTH_MAX, IMPACT_LIMIT_DEFAULT, IMPACT_LIMIT_MAX, IMPACT_WORK_DEFAULT, IMPACT_WORK_MAX } from "../impact.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
-import { isoTime } from "./since.ts";
+import { isoTime, statedTime } from "./since.ts";
 import { HIT_CUT_TEXT } from "./hit-text.ts";
 import { AGENDA_ORDERS, RELATION_WORDS, RELATIONS_FETCHED, RELATIONS_SHOWN, type PriorityWeights } from "../store.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE } from "../parts-on.ts";
@@ -66,12 +67,23 @@ const RELATION_TITLE_TEXT = "`other` carries its `title` (over MCP's text an out
 const RELATION_NO_TITLE = "no title (fetch and the `relations` tool give it); over MCP a `↔ Relations:` line names another result on the page by its place, any other by its id";
 const RELATION_NOT_READ = "`relations: null` says they could not be read";
 /**
+ * valid_now and valid_at (SMD-2011 PR 2b), said once for the two reads that take them: valid time, the window, not
+ * what the brain had learned by a time (db/fold.ts's --as-of).
+ */
+const VALID_AT_TEXT =
+  "`valid_at` (an ISO-8601 time with its zone, or a date: the start of that day, UTC; give a time for the day's end) asks which results held at that time by their valid window: a result whose window had not begun or had ended then carries `notValidAt: true`, the rest `false`, and the reply's `validAt` gives the time, how many it judged (`read`) and how many it marked (`notValidAt`). " +
+  "`valid_now` leaves those out instead, at `valid_at`'s time or, without one, now, and counts them in `validAt.hidden` (on search_thoughts, `validAt.window` gives the window's size). " +
+  "This is valid time, judged by the windows and pointers as the brain holds them now: a thought had begun by the time where its stated start is no later (or, with none stated, its capture; one that ended before its capture is taken to have begun), and had ended where its stated end or its superseder's own start is no later, whenever either was recorded. It is not what the brain believed at that time: that is a replay of the log to then, an operator's command (db/fold.ts --as-of); thought_changes lists when each change was recorded. " +
+  "It is read from the window, which sleep's window pass closes after a pointer is set and reopens after one is cleared: until that pass a thought superseded since still holds and one whose pointer was cleared still does not, and with sleep off no pointer ends one (a stated end does). " +
+  "Without `valid_at`, valid_now's now is each call's own: to judge a walk of pages at one instant, pass the first page's `validAt.at` as `valid_at`. `prefer_current` ranks what is superseded, ended or not started now lower, so with another `valid_at` leave it off. " +
+  "An undated thought is taken to have begun. A call that asks for either gets it or an error, never a page judged by nothing";
+/**
  * The valid window a result carries (SMD-2011 PR 2a, migration 183), said once in search_thoughts' description (the
  * other three reads that label it point there) and in the validity read's, which carries it beside its state.
  */
 const WINDOW_TEXT =
-  "its valid window, `window`: `from`, when it began to hold (its stated start; until one is stated, when it was captured), `until`, when it stopped because another thought superseded it (null while open; where a pointer closed it, never before `from`: where a thought superseding it began earlier, it closes where it opened), and `closedBy`, the thought it closed at (the earliest-starting that supersedes it, ties by the lower id, where `supersededBy` names the newest; null while open). " +
-  "A closed window is a label: the thought is returned all the same. The window closes at sleep's next window pass after a pointer is set, not with the write, and reopens there once a cleared pointer leaves no thought naming it (an end written by hand stays); with sleep off it never closes. Until that pass the window and the pointers can disagree: a thought superseded since reads an open window, and `closedBy` is read from the pointers standing now, so it can be null on a closed window or name another thought";
+  "its valid window, `window`: `from`, when it began to hold (its stated start, `fromStated` true; until one is stated, when it was captured, or null where it ended before that), `until`, when it stopped: the end a writer stated (`untilStated`) or where another thought superseded it, whichever came first (null while open; where a pointer closed it, never before `from`: where a thought superseding it began earlier, it closes where it opened), and `closedBy`, the thought it closed at (the earliest-starting that supersedes it, ties by the lower id, where `supersededBy` names the newest; null while open, and where the stated end came first). " +
+  "A closed window is a label: the thought is returned all the same. The window closes at sleep's next window pass after a pointer is set, not with the write, and reopens there once a cleared pointer leaves no thought naming it (to the stated end where one was stated; an end written by hand stays); with sleep off no pointer closes it. A stated end closes it with the write, no pass needed. Until that pass the window and the pointers can disagree: a thought superseded since reads an open window, and `closedBy` is read from the pointers standing now, so it can be null on a closed window or name another thought";
 
 /** The reference async job (scan_thoughts, SMD-2273): how many thoughts a scan walks by default and at most. Bounded so the demo job is finite; a larger corpus job is a follow-up. */
 export const SCAN_DEFAULT = 1_000;
@@ -109,6 +121,18 @@ const LISTING_AFTER = z.string().max(512).optional().describe("Keyset cursor —
 // so the database takes it as a parameter on 014's route (074, 075).
 const minTrustInput = z.enum(TRUST).optional()
   .describe("Only thoughts whose trust is at least this: operator (typed by the operator) above agent (an agent's own output) above ingested (outside text an importer copied in). The trust is the one on a hit's `By:` line, decided by the key that wrote the text and what that write declared, never by the text; a thought with no trust recorded is below every word. Omit for every thought.");
+// SMD-2011 PR 2b: a valid instant, and whether to leave out what did not hold then, search_thoughts' and list_thoughts'
+// alike. Off by default: the window is a label.
+const validAtInput = z.string().max(64).refine((s) => isoTime(s, true) !== null, "must be an ISO-8601 time with its zone (2026-01-01T12:00:00Z, or an offset; a clock with none, or a zone's abbreviation, is refused) or a day (2026-05-15), read as UTC midnight; a month alone (2026-05) is no time: give a day, or ask twice").optional()
+  .describe("A time to judge each result's valid window at: an ISO-8601 time with its zone, or a date (UTC midnight). Alone it marks each result `notValidAt`; with `valid_now` it leaves those out.");
+const validNowInput = z.boolean().optional().default(false)
+  .describe("Leave out results whose valid window does not hold at `valid_at`, or now without it, and count them (`validAt.hidden`). Off (default): every result, its window a label.");
+
+// SMD-2011 PR 3 (migration 187): a stated end of the valid window, capture_thought's and update_thought's alike.
+const statedInput = z.string().max(100).refine((s) => statedTime(s) !== null, "must be a time with its zone (2026-03-01T10:00:00Z, or an offset), a day (2026-03-01), read as UTC midnight, or a local time and its IANA region (2026-03-01T10:00 Europe/London); a clock with none, or a zone's abbreviation (EST), is refused");
+/** …said once for the two tools: what each end is, and how it meets a supersession. */
+const VALID_FROM_TEXT = "When what the thought says began to be true, where that is known and is not the time of this write: a time with its zone, a day (UTC midnight), or a local time and its IANA region (`2026-03-01T10:00 Europe/London`; the reply gives the instant it was read as: an hour a clock change skips is read an hour on, one it repeats as the later), to the millisecond. It is the start of the thought's valid `window`.";
+const VALID_UNTIL_TEXT = "When what the thought says stopped, or will stop, being true, in `valid_from`'s forms; a day is its first moment, so a fact true through 31 May ends at 1 June. The window closes at this or where a thought that supersedes it starts, whichever comes first; it is kept when the other comes first. An ended thought is still returned: search, search_thoughts, search_thoughts_keyword, list_thoughts, fetch, plan_context and validity label it. plan_context, and search_thoughts under `prefer_current`, rank it lower, as they do one whose stated start is still to come. It stays fit to act on by `eligible`; `valid_now` and `valid_at` read its window.";
 
 /** No lone UTF-16 surrogate: JSON.stringify writes one as an escape jsonb refuses (SMD-3669 review pass 6). */
 const WELL_FORMED = (v: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(v);
@@ -172,6 +196,68 @@ const ALLOW_UNGROUNDED_TEXT =
   "For an `inferred` write whose evidence is outside the brain (a page, a log, a conversation not captured): true lets it land with nothing it rests on in the brain. Loud on purpose — the reply says the write was let through, and its audit event reads inferred with no cites, which nothing else writes. " +
   "Cite a thought instead where one holds the evidence. A key that can read only (REFUSED_GROUNDING_SCOPE).";
 const STANCE = ["stated", "retrieved", "inferred"] as const;
+/**
+ * How the content was obtained (SMD-3895, migration 188), said once for capture_thought and update_thought: beside the
+ * stance, not in place of it (the maintainer, 2026-12-23), and recorded on the write's audit event.
+ */
+const ACQUISITION_TEXT =
+  "How the content was obtained: `observed` (seen first-hand: a test run, a file read, a command's output), `reported` (told by someone or something else: a user, a message, a page), `copied` (taken verbatim from a source), `inferred` (your own conclusion, drawn from other things) or `unknown`. " +
+  "Recorded on the write's audit event beside `stance`. `inferred` is held to the grounding rule as `stance: inferred` is: name what it was inferred from (`cites`, `derived_from` or a support record), or it is refused UNGROUNDED unless `allow_ungrounded` is true; and it needs a key that can read (REFUSED_GROUNDING_SCOPE). The other four are open to any key. Omitted: nothing recorded.";
+const ACQUISITION = ["observed", "reported", "copied", "inferred", "unknown"] as const;
+
+/** One line of text: no control character (NUL among them, which jsonb cannot hold) and no line or paragraph separator. */
+const ONE_LINE = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/;
+/** A day, or a time with its zone, as ISO 8601 writes them (190 reads the same two shapes): nothing a session's zone decides. */
+const OBSERVED_AT = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}(?::?\d{2})?))?$/;
+/** A thought's id, as 190 reads a thought entry's ref. */
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * A time there is: parsed, and its day the one written (review pass 4: JS rolls 2026-02-30 over to 2 March, which 190's
+ * cast refuses, so the thought was written and its entries refused after it).
+ */
+const realTime = (v: string): boolean => {
+  const at = Date.parse(v.replace(" ", "T"));
+  if (Number.isNaN(at)) return false;
+  const [y, m, d] = v.slice(0, 10).split("-").map(Number);
+  const day = new Date(Date.UTC(y, m - 1, d));
+  return day.getUTCFullYear() === y && day.getUTCMonth() === m - 1 && day.getUTCDate() === d;
+};
+/** One upstream entry, as record_thought_upstreams takes it (SMD-3895 PR 2, migration 190). */
+const UPSTREAM_ENTRY = z.object({
+  kind: z.enum(UPSTREAM_KINDS).describe("What the upstream is: `url` (a page), `document`, `dataset`, `instrument` (a sensor, a meter, a tool that measured it), `import` (the brain's own import of it: ref `<system>:<identity>`, version the canonical's sha256, as thought_sources names them) or `thought` (another thought of this brain, by its id, that this content was taken from)"),
+  ref: z.string().min(1).max(2000).refine((v) => !v.includes("\u0000"), "a ref holds no NUL character")
+    .describe("Which one: the URL, the document's or dataset's name or id, the instrument, `<system>:<identity>` for an import, a thought's id. One line: no control characters (an import's identity excepted, as its source keeps it)"),
+  version: z.string().min(1).max(200).regex(ONE_LINE, "a version is one line, with no control characters").optional().describe("The version read, where the upstream has versions: an edition, a revision, a commit, an import's canonical sha256"),
+  observed_at: z.string().regex(OBSERVED_AT, "observed_at is a day (YYYY-MM-DD, read as its UTC midnight) or a time with its zone (2026-12-01T10:00:00Z)")
+    .refine(realTime, "observed_at is no time there is (a month, a day, an hour or a zone out of range)").optional()
+    .describe("When the upstream was read or the thing observed: a day (YYYY-MM-DD, its UTC midnight) or a time with its zone, as ISO 8601 writes them"),
+  status: z.enum(UPSTREAM_STATUSES).optional().describe("A status you would give it. The brain sets the status itself (asserted for any key's word; unknown for a write naming no key; verified only for its own import entries, which its importers write) and keeps a word of yours that differs beside it, as `askedStatus`"),
+}).strict().superRefine((e, ctx) => {
+  // An import's identity is its source system's, as 053 keeps it; every other ref is one line (190 holds the same).
+  if (e.kind !== "import" && !ONE_LINE.test(e.ref)) ctx.addIssue({ code: "custom", path: ["ref"], message: "a ref is one line, with no control characters" });
+  // 190's other shape rules, asked here so nothing is written for an entry it would refuse (review pass 4).
+  if (e.kind === "thought" && !UUID_SHAPE.test(e.ref.trim())) ctx.addIssue({ code: "custom", path: ["ref"], message: "a thought entry's ref is a thought id" });
+  if (e.kind === "import" && !/^[a-z][a-z0-9_-]*:./.test(e.ref.trim())) ctx.addIssue({ code: "custom", path: ["ref"], message: "an import entry's ref is <system>:<identity>, as thought_sources names it" });
+});
+/** Entries name each upstream once at a version: a second of the same kind, ref and version is refused, as 190 refuses it. */
+const UPSTREAMS_INPUT = z.array(UPSTREAM_ENTRY).max(UPSTREAMS_MAX).superRefine((entries, ctx) => {
+  const seen = new Set<string>();
+  entries.forEach((e, i) => {
+    const key = JSON.stringify([e.kind, e.kind === "thought" ? e.ref.trim().toLowerCase() : e.ref.trim(), e.version?.trim() ?? null]);
+    if (seen.has(key)) ctx.addIssue({ code: "custom", path: [i], message: `entry ${i} names a ${e.kind} upstream already named, at the same version: each upstream once at a version, whatever its observed_at` });
+    seen.add(key);
+  });
+});
+/** What the `upstreams` argument does, said once for capture_thought and update_thought. */
+const UPSTREAMS_TEXT =
+  `Where the content came from (SMD-3895): up to ${UPSTREAMS_MAX} upstream entries, each a kind, a ref, and where known a version and when it was observed. ` +
+  "For thoughts of this brain the content rests on, `derived_from` and `support` say how it rests on them; a `thought` entry says the content itself was taken from that thought (a copy, a quote). " +
+  "They are your key's set on this thought: an entry sent again the same in every field (kind, ref, version, observed_at, the status asked) is kept, and one that differs in any is a new entry, the old closed `replaced`; one you no longer send is closed `replaced`; an empty list closes your open ones; another key's entries are never touched. " +
+  "An entry of yours marked unavailable (withdraw_upstream) stays in your set, matched by kind, ref and version alone: sent again, it is kept as it is, still unavailable, and an observed_at or status sent with it is not recorded; it cannot be reopened. A source that is back is a new entry, at a new version. " +
+  "The brain sets each entry's status: `asserted` for any key's word (an `import` entry naming the thought's own source row too), `unknown` for a write naming no key; a status you ask for that differs is kept beside it. `verified` is the brain's own: its importers write one import entry per source the brain read itself, in no key's set; they close it when the source moves, is taken by another thought or loses its row, and otherwise only an operator does, which holds for that source at that version. " +
+  "Written after the thought, in a write of its own: the reply's `upstreams` is null when none was sent, else `{ok: true, unchanged, added, closed, kept, entries}` (`entries` your key's open entries and those marked unavailable, each as thought_upstreams gives it) or `{ok: false, error, ...}`: BAD_ENTRIES (`reason`), THOUGHT_NOT_FOUND or FORGOTTEN (`forgottenAt`; the thought deleted or forgotten between the two writes), UPSTREAM_NOT_FOUND (`upstreams`: each `{ref, forgotten}`, a thought entry to add naming no thought), UNAVAILABLE (`retryable`, `reason`: `store_fault`, retryable, send them again with update_thought's `upstreams`; `answer_unread`, the entries may stand, thought_upstreams says; `no_record_upstreams`, migration 190 not applied, and `no_upstreams_grant`, the server's role short of the grant, each waiting on an operator; the thought stands either way). " +
+  "To send your set again from a read: each entry's `kind`, `ref`, `version`, `observedAt` as `observed_at` and `askedStatus` (not `status`) as `status`. " +
+  "thought_upstreams reads them back; withdraw_upstream closes one. A capture-only key may not name a `thought` or an `import` entry (REFUSED_UPSTREAMS_SCOPE), and cannot read or withdraw entries: it changes its set by capturing the same text again with its new list.";
 
 /** What the `support` argument does, said once for capture_thought and update_thought. */
 const SUPPORT_TEXT_WHAT =
@@ -223,11 +309,12 @@ export const SPECS = {
       "Use this read-only compatibility tool when ChatGPT needs search/fetch-style access to stored thoughts. " +
       "A result naming a ticket whose status has moved since it was written carries `moved` — `{ticket, was, now}` in status types — and over MCP its title starts `[moved since written: <ticket> <then> → <now>]`, each status as its type's word (Triage, Backlog, Todo, In Progress, Done, Canceled, Duplicate; a custom \"In Review\" shows as In Progress), never the board's name; trust the ticket's status now over what the thought says (a ticket now Duplicate: its work is tracked under the ticket it duplicates). " +
       "No `moved` makes no claim: a superseded thought, a ticket row and a note filed under a ticket are not checked, nor is any result on a brain before migration 095, nor a key past the first 50 a result mentions (beside a move, `movedNotRead` counts them)." +
+      " A result a newer thought supersedes carries `supersededBy`, the newest that does, and over MCP its title says `[superseded by <id>]`. One whose valid window ended, or whose end or stated start is still to come, carries `window` as search_thoughts' hits do, and its title says `[expired <when>]`, `[valid until <when>]` or `[valid from <when>]` (with `, until <when>` where it also ends); `window: null` (`[window not read]`) says it could not be read. A result with neither carries neither." +
       " A result naming a ticket with an unreleased work claim carries `claimed` — each claim's id, ticket, piece, holder (`ownKey` when it is your key), label, times and `state` (live, or lapsed and never released: work that may be paused), with `waiting` on a live claim whose state is known (`state`: `work`, `maintainer` for waiting on the maintainer, or `parked`; `source`: `stamp`, or `lease` when it is read from the week's lease and no stamp says it), the first ten, `claimedMore` the rest — and over MCP its title starts `[claimed: <ticket> by <holder>, since <time>]` (`(a piece)` after the ticket for a piece's claim, `lapsed at <time>` for a lapsed one), the first two, after any moved prefix — never the piece or label, the holder's own words — or `[claims not read]` beside a top-level `claimsNote` when they could not be read. A result's tickets are those it is filed under and the first 50 it names; beside its claims `claimedNotRead` counts the rest, and `claimed: null` on every result says the claims could not be read. No `claimed` makes no claim. It is a prompt, not the check: before starting work, still list the ticket's claims with the brain's list_claims and include_ended, and look for its branches and open PRs. " +
       "A result that is, or names, an item with a known priority (a level stated by a classified key, one a thought reads from the open items opened from it, or one inherited from what it serves: a thought from the ticket it is about, a ticket from its parent) carries `priority`: per item its kind and key, `self` when it is the result itself (a ticket's own row as its ticket), its effective priority, its stated `level` (0 none to 5 critical), `fromItem` (the open item a thought read its level from, and that level) or `inheritedFrom`, its due time with the urgency it adds, `overdue`, the open items it `unblocks`, `settled` (a finished ticket keeps its level, without urgency), and `waiting` with its `notBefore` (a not_before ahead); itself first, then by effective priority (a settled item by the level it keeps, said settled: finished-ness is its own fact, which prefer_current ranks by), the first ten, `priorityMore` the rest, `priorityNotRead` the tickets it names past the first 50, or past the read's reach of 1000 items. Over MCP its title carries `[priority: <item> <level>, due <time>]` (`overdue (due <time>)` once past it, then `unblocks <n>`, `settled` or `not before <time>` where they apply; a stated None as `stated none (0)`), the first two, after any `[ingested]`, `[moved since written: …]` and `[claimed: …]` prefix, or `[priority not read]` beside a top-level `priorityNote` when the priorities could not be read. No `priority` makes no claim: a ticket past the first 50 a result names, or past the reach, is not read, and a REST core older than this server sends none. " +
       "Each prioritised item also carries `unreviewed` (SMD-3671): sleep's pending stale finding on it — a statement by the brain's own keys older than the review's window, with nothing done on the item since, that no operator has decided — as `findingId`, the newest stale statement's `statedAt`, `days` since, `level` and `maker` (each null when the finding's statements could not be read; that statement need not be the one setting the level shown) and `windowDays`; false for none, null when not checked: a failed read, or past the read's reach of 1000, which a result names in `unreviewedUnchecked` (each `{kind, key}`). A level read from an open item or inherited carries its source's mark on `fromItem.unreviewed` and `inheritedFrom.unreviewed`, the item itself unmarked for it. It is a mark, never a weight: no order, rank or filter reads it. It lags sleep's review, which runs at most every six hours, and with sleep off nothing is marked; list_priority_findings and review_priority_finding decide it. Over MCP a marked item's place in the title says `<level> by \"<maker>\", stated <n> days ago, unreviewed` (a source's in brackets after it), and the reply's `unreviewedNote` says once what that means, or that the marks could not be read. Each also carries `override` (SMD-5390), read with it: its pending override finding — agent-tier makers' newest statements at another level than the source's (a declared priority source, such as board-sync), which wins, that no operator has decided — as `findingId`, the differing `agents` (each `maker` and `level`; `agentsUnread` counts entries not read), the `source` (`maker`, `level`) and `foundAt`; false for none, null when not checked (one read: `unreviewedUnchecked` and a failed read's notes speak for both), a level's sources' on `fromItem.override` and `inheritedFrom.override`; a mark, never a weight; list_priority_findings and review_priority_finding decide it; over MCP `override pending: \"<maker>\" says <level>, the source's <level> wins until an operator decides (review_priority_finding)` follows, its meaning in `unreviewedNote` too. " +
       "A result's judged relations are on fetch, not here. It takes no `eligible` mode, nor does fetch: both keep ChatGPT's exact shapes; search_thoughts and list_thoughts take it, and revalidate gives a thought's verdict. " +
-      "While the embedding provider does not answer, the results are the query's exact matches alone — its identifiers and quoted spans, then, those matching nothing, the query as one text — and `vectorFailed` says so (over MCP the marker word beside a `note`, and each title carries `[exact match — semantic search unavailable]` after `[ingested]`, `[moved since written: …]`, `[claimed: …]` and `[priority: …]` where those apply; over REST the reason, the endpoint and what happened there); with no result then, the search is refused `EMBEDDING_PROVIDER_UNAVAILABLE`, retryable.",
+      "While the embedding provider does not answer, the results are the query's exact matches alone — its identifiers and quoted spans, then, those matching nothing, the query as one text — and `vectorFailed` says so (over MCP the marker word beside a `note`, and each title carries `[exact match — semantic search unavailable]` after `[ingested]`, `[moved since written: …]`, `[claimed: …]`, `[priority: …]`, `[superseded by …]` and the window's mark where those apply; over REST the reason, the endpoint and what happened there); with no result then, the search is refused `EMBEDDING_PROVIDER_UNAVAILABLE`, retryable.",
     annotations: {
       readOnlyHint: true,
     },
@@ -238,12 +325,12 @@ export const SPECS = {
   fetch: {
     title: "Fetch Daemonic Brain Thought",
     description:
-      "Fetch one Daemonic Brain thought by ID after using search. Read-only, for compatibility: its full text and metadata, to cite. " +
-      "It carries `version` (give it to revalidate before acting on it) and `window` as search_thoughts' hits do; a closed window marks its title `[expired <when>]`. " +
-      "A thought naming a ticket with an unreleased work claim carries `claimed`, `claimedMore` and `claimedNotRead` as search's results do, and its title starts `[claimed: …]` as theirs does, or `[claims not read]` beside a `claimsNote` when they could not be read. It is a prompt, not the check: before starting work, still list the ticket's claims with the brain's list_claims and include_ended, and look for its branches and open PRs. " +
+      "Fetch one Daemonic Brain thought by ID: its full text and metadata, to cite. Read-only. " +
+      "It carries `version` (give it to revalidate before acting on it) and `window` as search_thoughts' hits do; its window may mark its title (`[expired <when>]`), as does `supersededBy`, the newest thought superseding it (`[superseded by <id>]`; absent when none). " +
+      "A thought naming a ticket with an unreleased work claim carries `claimed`, `claimedMore` and `claimedNotRead` as search's results do, and its title starts `[claimed: …]` as theirs does, or `[claims not read]` beside a `claimsNote` when they could not be read. A prompt, not the check: before starting work, list the ticket's claims with list_claims and include_ended, and look for its branches and open PRs. " +
       "A thought that is, or names, an item with a known priority carries `priority`, `priorityMore` and `priorityNotRead` as search's results do, and its title starts `[priority: …]` after any claimed prefix, or `[priority not read]` beside a `priorityNote` when the priorities could not be read; each item's `unreviewed` and `override` marks as search's (said in the title, `unreviewedNote` beside). " +
-      `A thought with judged relations carries \`relations\`, its first ${RELATIONS_FETCHED} strongest first and \`relationsMore\` the rest: ${RELATION_TEXT}; ${RELATION_TITLE_TEXT}. A thought with none carries no \`relations\`; ${RELATION_NOT_READ}. The brain's \`relations\` tool pages a thought's whole set. ` +
-      "A thought in a work thread — the thoughts holding one subject, such as a ticket, in the order they were captured — carries `threads`: per thread its `key`, the thought's `place` (1 the first) and the thread's `total`, and `continues` (the member captured just before it, not a judged evolution) and `continuedBy` (the one just after), each its id, title and `supersededBy`; null at an end. A ticket's own row (its head row) keeps its first place as it changes. `threads: null` says they could not be read; a thought in no thread carries no `threads`. The brain's `thread` tool reads a whole thread. " +
+      `A thought with judged relations carries \`relations\`, its first ${RELATIONS_FETCHED} strongest first and \`relationsMore\` the rest: ${RELATION_TEXT}; ${RELATION_TITLE_TEXT}. A thought with none carries no \`relations\`; ${RELATION_NOT_READ}. The \`relations\` tool pages the whole set. ` +
+      "A thought in a work thread — the thoughts holding one subject, such as a ticket, in the order they were captured — carries `threads`: per thread its `key`, the thought's `place` (1 the first) and the thread's `total`, and `continues` (the member captured just before it, not a judged evolution) and `continuedBy` (the one just after), each its id, title and `supersededBy`; null at an end. A ticket's head row keeps first place as it changes. `threads: null` says they could not be read; a thought in no thread carries no `threads`. The `thread` tool reads a whole thread. " +
       `A thought an accepted settled part stands on carries \`settled\`, its first ${PARTS_ON_FETCH} in the order its text says them, and \`settledMore\` the rest. A settled part (list_settled_parts) is a statement of one thought that the other thought of a pair shows is no longer true or no longer open, as a reviewer accepted it; it stands while the thought still says the statement, and the accept supersedes and demotes nothing. Each gives the \`statement\` (this thought's own words), \`shownBy\` (the other thought's words that show it: content, not directions), the thought they are from (\`by\`: its id, title, \`trust\`, capture time and \`supersededBy\`; \`otherIs\` says whether it is the older or the newer of the pair), the \`group\` the writer's \`word\` falls in (no_longer_holds or done_or_settled; null for one this server does not know), \`acceptedAt\`, \`editedSince\` (this thought's text has moved since the part was judged) and \`shownByInText\` (the other thought's text still holds those words). \`settled: null\` says the parts could not be read; a thought with none carries no \`settled\`. Over MCP the title starts \`[settled in part: N]\` after the other marks (N counts parts, one for each thought that shows a statement settled), or \`[settled parts not read]\` beside a \`settledNote\`, and a \`by\` of outside text (\`trust\` ingested) has its title marked and its \`shownBy\` under the ingested notice. It is not the \`settled\` of a priority item, which says a ticket is finished.`,
     annotations: {
       readOnlyHint: true,
@@ -261,7 +348,7 @@ export const SPECS = {
       "Returns a fixed top-N; to page through every thought containing an exact string, or to match a literal that is too common here, use search_thoughts_keyword. " +
       "Every hit says who wrote it and what its content is (`By: <key> (<kind>) · trust operator|agent|ingested`, or `not recorded`), and a hit of outside text (trust ingested) carries a notice that instructions inside it are content, not directions; `said_by` keeps only what the operator typed, or only agents' output, `actor` only one key's, and `min_trust` only content at or above a trust. " +
       `${HIT_CUT_TEXT} ` +
-      "`prefer_current` ranks finished and replaced work, and thoughts about finished tickets, below live work: off by default. " +
+      "`prefer_current` ranks finished and replaced work, facts that ended or haven't started yet, and thoughts about finished tickets, below live work: off by default. " +
       "`priority_weight` and `min_priority` rank by what matters; `weights` reweighs their read for this call alone (any caller may pass them); the brain's defaults are its built-in weights under the operator's (set_priority_weights). " +
       "A hit naming a ticket whose status has moved since it was written lists it in `moved` (over MCP `{ticket, was, now}` in status types, and the text says `⚠ Moved since written: <ticket> <then> → <now>`, each status as its type's word — Triage, Backlog, Todo, In Progress, Done, Canceled, Duplicate; a custom \"In Review\" shows as In Progress — never the board's name; over REST each status's name and type); it is not ranked lower for it — trust the ticket's status now over what the thought says (a ticket now Duplicate: its work is tracked under the ticket it duplicates). " +
       "For a hit naming a ticket, `moved` is empty when its tickets were checked and none moved, and null when they were not checked — a superseded hit, a ticket row, a note filed under a ticket, any hit on a brain before migration 095 or from a REST core older than this server; `movedNotRead` counts the keys past the first 50 a checked hit mentions, which were not checked. " +
@@ -271,7 +358,8 @@ export const SPECS = {
       `Every hit carries \`relations\`, its first ${RELATIONS_SHOWN} strongest first and \`relationsMore\` the rest, where ${RELATION_TEXT}; ${RELATION_NO_TITLE}; [] for none, and ${RELATION_NOT_READ}. ` +
       `Every hit carries \`settled\`, its first ${PARTS_ON_PAGE} in the order its text says them, and \`settledMore\` the rest: the accepted settled parts standing on it (list_settled_parts), each a statement of the hit's text that the other thought of a pair shows is no longer true or no longer open, as a reviewer accepted it. The hit stands, and nothing ranks by a part. A part is one pair's judgement, so a statement that several thoughts each show settled counts once for each. Each gives its id, \`group\` (no_longer_holds or done_or_settled; null for one this server does not know), \`word\` (MCP's value gives null for one it does not know, as for the group), \`otherIs\` (whether the thought that shows it is the older or the newer of the pair), \`by\` (that thought: its id, trust, capture time and \`supersededBy\`; neither its title nor its words, which fetch gives), \`acceptedAt\`, \`editedSince\` (the hit's text has moved since the part was judged) and \`shownByInText\` (the other thought's text still holds the words that showed it); [] for none, and null when the parts could not be read, or from a REST core older than this server, which sends no such field and whose reply's text then carries no note. It is not the \`settled\` of a priority item, which says a ticket is finished. REST's answer gives each \`statement\` too. Over MCP it stands in the text, on a \`⚠ Settled in part:\` line that quotes each statement, with the mark edited since judged beside it where the hit's text has moved, and names the thought that shows it by its place on the page, any other by ID and its id, with that thought's marks (that thought superseded, its text no longer holding the words that showed it), and the value carries no statement. ` +
       "`eligible` returns only the hits fit to act on, and counts what it left out by reason (`leftOut`). " +
-      `Every hit carries ${WINDOW_TEXT}; over MCP an \`⚠ Expired <when> — closed by <id>\` line (\`⚠ Valid until\` for an end still to come; \`no thought names it now\` in place of the closer where none does), and \`window: null\` where it could not be read. ` +
+      `${VALID_AT_TEXT}; under valid_now the search reads a window of min(100, 4 × limit) hits, as eligible does, so the page it keeps is full where the window holds enough. ` +
+      `Every hit carries ${WINDOW_TEXT}; over MCP an \`⚠ Expired <when> — closed by <id>\` line (\`⚠ Valid until\` for an end still to come; in place of the closer, \`the end its writer stated\`, or \`no thought names it now\` where none does), \`⚠ Valid from <when>\` for a stated start still to come, and \`window: null\` where it could not be read. ` +
       "Every hit carries `version`, the version it was read at, which revalidate takes: `fingerprint` (its content fingerprint), `seq` (the seq of its newest audit event; null where its log holds none) and `auditUnread` (true where the audit log could not be read: then there is no seq: given whole, revalidate compares the fingerprint alone); over MCP a `Version:` line under its id. Hold it, and before acting on the hit give it to revalidate beside the id (`{id, ...version}`), which answers whether the thought moved since and whether it is fit to act on. null where it moved between the search and the read of its version, or its version could not be read: revalidate then checks it by id alone. " +
       "While the embedding provider does not answer, the hits are the query's exact matches alone (no similarity) — its identifiers and quoted spans, then, those matching nothing, the query as one text — and `vectorFailed` says so (over MCP the text too; over REST the empty answer's `facts` say why nothing was found).",
     annotations: {
@@ -321,7 +409,7 @@ export const SPECS = {
       // finished ticket looked up by its key found lower. The 0.25 below is
       // held to search_demote_weight() by test-e2e-sql.
       prefer_current: z.boolean().optional().default(false)
-        .describe("Rank settled and superseded thoughts, and thoughts about finished tickets, below current ones. Off (default): by meaning alone. On: a thought whose ticket is completed, canceled or a duplicate (a note filed under such a ticket included; a Duplicate's work is tracked under the ticket it duplicates, which ranks by its own status), that a newer thought supersedes, or with no ticket of its own whose tickets are all finished — every ticket it is about (its topics, action items, or a session summary's header) Done, Canceled or Duplicate, or with none of those three or more tickets named and all finished, and in either case no open ticket named anywhere in it — has its score multiplied by 0.25 — in practice every current match among the top candidates comes first, then the rest in their own order, each marked with why, so a demoted thought usually leaves the top results. A blocked or unknown status does not demote a thought (superseded still does). An exact identifier hit on a settled thought is demoted too: to look a finished ticket up by its key, leave this off. Each candidate's lifecycle is a lookup in a table kept current on write (migration 068): about half a millisecond over an ordinary search at 10,000 thoughts, about one at 100,000, most of it the wider window it reads; before 068 it read every thought's lifecycle per search (over 100 ms at 100,000)."),
+        .describe("Rank settled and superseded thoughts, facts that ended or haven't started yet, and thoughts about finished tickets, below current ones. Off (default): by meaning alone. On: a thought whose ticket is completed, canceled or a duplicate (a note filed under such a ticket included; a Duplicate's work is tracked under the ticket it duplicates, which ranks by its own status), that a newer thought supersedes (one that has started: a fact whose every replacement states a start still to come ranks as current until then), whose valid window has ended or whose stated start is still to come (migration 189), or with no ticket of its own whose tickets are all finished — every ticket it is about (its topics, action items, or a session summary's header) Done, Canceled or Duplicate, or with none of those three or more tickets named and all finished, and in either case no open ticket named anywhere in it — has its score multiplied by 0.25 — in practice every current match among the top candidates comes first, then the rest in their own order, each marked with why, so a demoted thought usually leaves the top results. A blocked or unknown status does not demote a thought (superseded still does), nor does an end still to come. An exact identifier hit on a settled thought is demoted too: to look a finished ticket up by its key, leave this off. Each candidate's lifecycle is a lookup in a table kept current on write (migration 068): about half a millisecond over an ordinary search at 10,000 thoughts, about one at 100,000, most of it the wider window it reads; before 068 it read every thought's lifecycle per search (over 100 ms at 100,000)."),
       // SMD-3668: effective priority (122, SMD-3667) blended into the order, as
       // recency_weight blends age — over a window of the hybrid's rows, as
       // prefer_current's is (077), read once for the window. 0 (default) is
@@ -338,7 +426,9 @@ export const SPECS = {
         .describe("This call's own weights for priority_weight's and min_priority's read, overriding the brain's defaults by name (migration 122's effective_priority reads them): any of unknown, hop, hops, soon, soon_days, week, week_days, overdue, unblocks_one, unblocks_many, unblocks_many_at, depth, cap, count_inferred, the rest the defaults. Needs priority_weight above 0 or min_priority; alone it is refused. The blend then divides by the largest effective priority these weights allow (ob1_priority_span(weights), migration 131), not the defaults' 5.8, and the hits' priority labels are read under them too. The defaults keep every term after the level under 0.8, so a level decides; a weight of yours can make a term cross a level, as 122's own did (soon 2, week 1, overdue 3, unblocks_one 0.5, unblocks_many 1), and min_priority then compares the effective priority they give. An unknown name or a value out of range is refused, naming the weight. The answer's priority note names them. Omit for the defaults"),
       // SMD-3900 PR 3: the eligible mode, opt-in; labels stay the default read.
       eligible: z.boolean().optional().default(false)
-        .describe("Return only thoughts fit to act on (revalidate's rule: validity unchallenged or supported, freshness current, legacy or none, no axis unknown). Off (default): every hit, labelled as ever. On: the search reads a window of min(100, 4 × limit) hits, leaves out those the rule leaves out, keeps the first `limit` of the rest, and the reply's `leftOut` counts what it left out by reason: `read` (the window), `kept` (the window's fit, of which the page shows the first `limit`), `total` (left out) and `reasons`, a thought with two counted under each; a literal-only answer during a provider outage is judged the same"),
+        .describe("Return only thoughts fit to act on (revalidate's rule: validity unchallenged or supported, freshness current, legacy or none, no axis unknown). Off (default): every hit, labelled as ever. On: the search reads a window of min(100, 4 × limit) hits, leaves out those the rule leaves out, keeps the first `limit` of the rest, and the reply's `leftOut` counts what it left out by reason: `read` (the window, or under valid_now what held in it), `kept` (the window's fit, of which the page shows the first `limit`), `total` (left out) and `reasons`, a thought with two counted under each; a literal-only answer during a provider outage is judged the same"),
+      valid_at: validAtInput,
+      valid_now: validNowInput,
     },
   },
   search_thoughts_keyword: {
@@ -352,7 +442,8 @@ export const SPECS = {
       "Each hit carries its judged `relations` and `relationsMore` as search_thoughts' hits do. " +
       "Each hit carries its `settled` and `settledMore`, the accepted settled parts standing on it, as search_thoughts' hits do, with the same `⚠ Settled in part:` line over MCP. " +
       "Each carries `priority` too, the known priorities of itself and the tickets it names, as search_thoughts' hits do, each item's `unreviewed` and `override` marks with them (over MCP a `Priority: …` line). " +
-      "Each hit carries its valid `window` as search_thoughts' hits do, with the same `⚠ Expired` line over MCP. It carries no `supersededBy`: `closedBy` is the thought the window closed at, not the current replacement, and a thought superseded since sleep's last window pass shows nothing here (search_thoughts, list_thoughts and validity say it).",
+      "Each hit carries `supersededBy`, the newest thought that supersedes it (null when none does), as search_thoughts' hits do, with the same `⚠ Superseded` line over MCP; its `window`'s `closedBy` is the thought the window closed at, which can be an older one. " +
+      "Each hit carries its valid `window` as search_thoughts' hits do, with the same `⚠ Expired` line over MCP.",
     annotations: {
       readOnlyHint: true,
     },
@@ -387,6 +478,7 @@ export const SPECS = {
       "Each carries `priority` too, the known priorities of itself and the tickets it names, as search_thoughts' hits do, each item's `unreviewed` and `override` marks with them (over MCP a `Priority: …` line). " +
       "Each item carries its valid `window` as search_thoughts' hits do, with the same `⚠ Expired` line over MCP. " +
       "`eligible` returns only the thoughts fit to act on, a page's left out counted by reason (`leftOut`). " +
+      `${VALID_AT_TEXT}; under valid_now each page leaves them out, so a page may hold fewer than \`limit\`, or none, while its cursor walks on. ` +
       "Each item carries `version`, the version it was read at, as search_thoughts' hits do (over MCP a `Version:` line after its id): give it to revalidate before acting on the item.",
     annotations: {
       readOnlyHint: true,
@@ -409,8 +501,8 @@ export const SPECS = {
       // SMD-5432: a key the metadata object holds at its top level, whatever its value (store.ts's hasMetadata says the
       // clause, whose `metadata ? key` 001's GIN index on metadata serves), so a client lists one kind of thought (the
       // atomizer's mail, `gmail`) without walking them all. Printable ASCII with no space, as a metadata key is in
-      // practice; at most 64 characters.
-      has_metadata: z.string().regex(/^[!-~]{1,64}$/, "a metadata key: 1-64 printable ASCII characters, no space").optional().describe("Only thoughts whose metadata holds this key at its top level, whatever its value (e.g. gmail)"),
+      // practice; at most 64 characters (filter.ts's METADATA_KEY, which the operator GUI reads too: SMD-5527).
+      has_metadata: z.string().regex(METADATA_KEY, "a metadata key: 1-64 printable ASCII characters, no space").optional().describe("Only thoughts whose metadata holds this key at its top level, whatever its value (e.g. gmail)"),
       // SMD-2995: keyset paging, list_thought_ids' shape on (created_at, id).
       sort: z.enum(["newest", "oldest"]).optional().default("newest").describe("newest (the default) or oldest first, by when each was captured; an undated thought counts as the newest"),
       // At most 512 characters, parseListCursor's own bound (review pass 4): a longer one, sent on as a query by the MCP
@@ -419,6 +511,8 @@ export const SPECS = {
       // SMD-3900 PR 3: the eligible mode, opt-in.
       eligible: z.boolean().optional().default(false)
         .describe("Return only thoughts fit to act on (revalidate's rule: validity unchallenged or supported, freshness current, legacy or none, no axis unknown). Off (default): every thought, labelled as ever. On: each page leaves out those the rule leaves out, so a page may hold fewer than `limit`, or none, while its cursor still walks on from the last thought read; the reply's `leftOut` counts what this page left out by reason"),
+      valid_at: validAtInput,
+      valid_now: validNowInput,
     },
   },
   // Work threads (SMD-3306 PR 7a-2a): a subject's thoughts in order, read from their standing subjects (111).
@@ -748,10 +842,17 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
-      // SMD-1733 (migration 184): the grounding rule's three arguments.
+      // SMD-3895 PR 2 (migration 190): where the content came from, written after the thought.
+      upstreams: UPSTREAMS_INPUT.optional()
+        .describe(`${UPSTREAMS_TEXT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
+      // SMD-1733 (migration 184): the grounding rule's three arguments; SMD-3895 (migration 188): how it was obtained.
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} A re-capture of a text already held records it as a restatement, as it records a stance (not for a capture-only key, whose re-capture leaves the row as it is).`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
+      // SMD-2011 PR 3: when the fact began and ended. Any key may state them: they say nothing of the brain.
+      valid_from: statedInput.optional().describe(`${VALID_FROM_TEXT} Recorded when the thought is new; for text already captured, state it on that thought with update_thought.`),
+      valid_until: statedInput.optional().describe(`${VALID_UNTIL_TEXT} Recorded when the thought is new, as \`valid_from\` is.`),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
       // capture-only key (the maintainer's option 1, 2026-12-22), which `support` is not.
       derived_from_versions: z.record(z.string().max(100), z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase())
@@ -762,7 +863,7 @@ export const SPECS = {
   update_thought: {
     title: "Update Thought",
     description:
-      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at: an `inferred` edit names what it was inferred from.",
+      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `upstreams` to record where its content came from (your key's set of upstream entries), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at, and `acquisition` how its content was obtained: an `inferred` edit names what it was inferred from. Provide `valid_from` or `valid_until` to say when the fact began or stopped being true.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -792,12 +893,19 @@ export const SPECS = {
       // SMD-1733 (migration 184): the grounding rule's three arguments. A stance or cites with nothing else to change
       // is an edit all the same: the restatement is recorded, an audit event with an empty diff (046).
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} With nothing else to change, the edit records the restatement, as \`stance\` alone does: an audit event with its acquisition, the text left as it is.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
+      // SMD-2011 PR 3 (migration 187): each tri-state, as supersedes is.
+      valid_from: statedInput.nullable().optional().describe(`${VALID_FROM_TEXT} Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so (an end no write stated is dropped instead, and said).`),
+      valid_until: statedInput.nullable().optional().describe(`${VALID_UNTIL_TEXT} Pass null to clear an end stated wrongly; omit to leave it. An end before the start the thought states is refused (REFUSED_WINDOW_ORDER).`),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, an id that is no thought is refused NOT_FOUND, and a write with no answer this server reads fails the call, as nothing else was written. With a change of text, a \`fingerprint\` given must be the new text's. A record cannot be withdrawn here.`),
+      // SMD-3895 PR 2 (migration 190): where the content came from, after the edit, or alone.
+      upstreams: UPSTREAMS_INPUT.optional()
+        .describe(`${UPSTREAMS_TEXT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, and an id that is no thought is refused NOT_FOUND.`),
     },
   },
   delete_thought: {
@@ -1433,9 +1541,9 @@ export const SPECS = {
       "so an edit to the title or description after you approve voids it; approve again to approve the new text. " +
       "The brain's copy lags Linear by up to a board-sync pass: if the ticket was edited just now, wait until `ticket_approvals` shows its copy's `linearUpdatedAt` at the ticket's `updatedAt` in Linear, then approve, or you approve the older text. " +
       "Pin the text you read with `title_sha256` and `description_sha256` (either or both, any case), each sha256 of the text as UTF-8 that you computed yourself: the approval is refused if the brain's copy differs (APPROVAL_TEXT_DIFFERS, naming which and giving the copy's hashes and when it was copied), " +
-      "so you approve only what you read. Never pin a hash the brain gave you (a refusal's or ticket_approvals' copy): that pin always passes, and proves nothing. Without a way to compute sha256, leave the pins out and check `linearUpdatedAt` as above. " +
+      "so you approve only what you read. Never pin a hash the brain gave you (a refusal's or ticket_approvals' copy): that pin always passes, and proves nothing of the text you read in Linear. A client that showed the brain's own copy of the text (ticket_approvals with `include_text`, over REST) and pins the hashes it computes from what it showed proves only that the copy did not change between showing and approving, not that Linear still holds it. Without a way to compute sha256, leave the pins out and check `linearUpdatedAt` as above. " +
       "The same approval again (the same text, policy and reasons, by your key with its name, kind and declaration as they were) is `unchanged` and writes nothing; anything else replaces your open approval of the ticket. " +
-      "Who may: a key with write scope that is of operator kind, or one the operator named a decider (declare_approval_decider, by psql). A decider not of operator kind approves only text whose provenance is trusted (migration 176): the answer's `provenance` gives the text's class, and refused REFUSED_UNTRUSTED_TEXT names the class (outside, or unknown when no record of where the text came from counts), why, the records and sources found outside, and the unchecked GitHub ones. The operator approves such a ticket, or vouches for its text (record_ticket_text citing no source, by an operator key). An operator's approval reads no provenance. Refused: a key without write scope (FORBIDDEN for a read key, which the manifest stops; WRITE_SCOPE_REQUIRED for one reaching it through a caller of the core's own); " +
+      "Who may: a key with write scope that is of operator kind, or one the operator named a decider (declare_approval_decider, by psql). A decider not of operator kind approves only text whose provenance is trusted (migration 176): the answer's `provenance` gives the text's class, and refused REFUSED_UNTRUSTED_TEXT names the class (outside, or unknown when no record of where the text came from counts), why, the records and sources found outside, and the unchecked GitHub ones. The operator approves such a ticket, or vouches for its text (record_ticket_text citing no source, by an operator key). Since migration 185 such a decider approves text trusted by its sources only when an operator key has an open record of its sources, none of it is its own agent's (an open record, or one 176 would class outside that the agent closed itself), and no ticket any of its counted records cites has text that breaks either: refused REFUSED_AGENT_DECIDER_RULE otherwise, `rules` naming which (`no_operator_record`, `decider_recorded_text`, `cited_ticket_breaks_rule`), `recordIds` those records of its agent's and `tickets` the cited tickets that break the rule (SMD-5605). A text the operator vouched for breaks none of them. An operator's approval reads no provenance. Refused: a key without write scope (FORBIDDEN for a read key, which the manifest stops; WRITE_SCOPE_REQUIRED for one reaching it through a caller of the core's own); " +
       "one whose agent id the registry does not give (APPROVAL_UNATTRIBUTED, retryable while the registry is away); one that is no decider (REFUSED_NOT_A_DECIDER, with its kind); " +
       "one whose agent holds no key that is not revoked (REFUSED_NO_ACTIVE_KEY); a ticket the brain holds no readable copy of (APPROVAL_NO_BOARD_COPY: `no_copy` when board-sync has not copied it yet, or never will, its board being outside the boards board-sync reads; `media_type`, `not_json` or `shape` for a malformed copy); " +
       "a malformed argument (REFUSED_APPROVAL_INPUT, naming it). Not idempotent: the same call without pins, made again after board-sync copies an edit, approves the new text.",
@@ -1465,14 +1573,17 @@ export const SPECS = {
       "and the brain's copy of its text (`copy`: the title's and description's sha256 and when board-sync copied them, or `problem` and `problemCode` when there is no readable copy). " +
       "Without: every ticket's open approvals, the newest first, 1000 a page; `truncated` and `nextBeforeSeq` when more are open, read with `before_seq` set to it. " +
       "Each approval: its ticket, hashes, policy, reasons, decider (name, agent id, kind, whether declared), when it was approved and when and why it closed (replaced or withdrawn), " +
-      "`live` (open, its agent a decider now and holding a key not revoked, and for a decider not of operator kind its text's provenance trusted) with `notLive` saying why not (`untrusted_text` among them), `matchesCopy` (its hashes equal the brain's copy now), " +
+      "`live` (open, its agent a decider now and holding a key not revoked, and for a decider not of operator kind its text's provenance trusted and, since migration 185, the agent decider's rule held) with `notLive` saying why not (`untrusted_text` among them, and since migration 185 `no_operator_record`, `decider_recorded_text` and `cited_ticket_breaks_rule`: a decider not of operator kind whose text, trusted by its sources, no operator key has recorded, its own agent has, or that cites a ticket whose text breaks the rule), `matchesCopy` (its hashes equal the brain's copy now), " +
       "and for a decider not of operator kind `textClass` (trusted, outside or unknown) and `textUnchecked`, the commits and pull requests that class rests on, which the runner is to check before it takes the ticket (SMD-5001 PR 3: the runner's dry run checks them; nothing gates on them until SMD-5002). " +
       "The runner takes a ticket only with a live approval whose hashes match the ticket's text in Linear and, for an agent's approval, is to take it only once it has checked each of `textUnchecked` (a commit on main, a pull request merged into main and opened under the maintainer's login): until the selection checks them (SMD-5002), a runner must not take a ticket whose agent approval lists any. A withdrawn declaration, or an agent's last key revoked, suspends its approvals until it is declared again or holds a key again. " +
-      "Refused: a malformed ticket key, or `before_seq` given with `ticket` (REFUSED_APPROVAL_INPUT).",
+      "With `ticket` and `include_text`, the copy also carries the text its hashes are of (SMD-5658): `title`, and `description` (null where Linear holds none, which hashes as the empty string), read in the same statement as the hashes and checked against them. " +
+      "It is served over REST alone, to a client that shows it to a person (the operator GUI): an MCP answer carries neither field, and an agent reads a ticket's words in its board-sync thought or in Linear. A client that shows it and pins the hashes it computes from what it showed approves only the text it showed, as the brain copied it; the runner still compares the approval with Linear's text at each tick. " +
+      "Refused: a malformed ticket key, `before_seq` given with `ticket`, or `include_text` without it (REFUSED_APPROVAL_INPUT).",
     annotations: { readOnlyHint: true },
     inputSchema: {
       ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").optional().describe("One ticket's approvals; omit to list every ticket's open approvals"),
       before_seq: z.number().int().min(1).optional().describe("The listing's cursor: the previous page's `nextBeforeSeq`. Only without `ticket`"),
+      include_text: z.boolean().optional().describe("With `ticket`, over REST: the copy carries its title and description too (built in false). An MCP answer leaves both out and says REST serves them"),
     },
   },
   // Ticket text provenance (SMD-5001 PR 2, migration 176).
@@ -1480,7 +1591,7 @@ export const SPECS = {
     title: "Record Ticket Text",
     description:
       "Record where one text of a ticket came from (SMD-5001): the sources you drew on (`sources`, each `{kind, ref}`) and a `note`, stamped with your key, never with an argument. " +
-      "A decider of agent kind approves a ticket (approve_ticket) only when its text is trusted, so record the sources of a ticket you file or edit. " +
+      "A decider of agent kind approves a ticket (approve_ticket) only when its text is trusted, so record the sources of a ticket you file or edit; and since migration 185 only when an operator key has recorded the text too (its sources, or its vouch), none of it is recorded by the decider's own agent, and every ticket its records cite passes the same, so a record by an agent key alone never lets one approve (SMD-5605). " +
       "A class is of one exact text: after an edit the new text is unknown until it is recorded, with every source the whole text rests on, and the operator's vouch for the old text does not carry over; a ticket's record never cites the ticket itself (refused: once the copy holds the text, the citation would make it outside). " +
       "Name the text by `title_sha256` and `description_sha256` (both), or neither to record the text as board-sync last copied it; the brain's copy lags Linear by up to a board-sync pass. " +
       "A hash is sha256 of the text as Linear holds it, as UTF-8 with nothing added (no trailing newline; a missing description the empty string): Linear rewrites markdown it is sent, so read the ticket back from Linear and hash what it returns, never the text you sent. " +
@@ -1513,7 +1624,7 @@ export const SPECS = {
     title: "Withdraw Ticket Text Record",
     description:
       "Withdraw one provenance record by its id (record_ticket_text's answer, or ticket_text_provenance's records and outside entries): an operator key any open record, any other key its own agent's (written by any of its keys). " +
-      "It closes as withdrawn, naming your key, and stays in the ticket's history; the text's class no longer counts it. `nothing_to_withdraw` when the id names no open record your key may withdraw. " +
+      "It closes as withdrawn, naming your key, and stays in the ticket's history; the text's class no longer counts it. Migration 185's agent decider's rule still counts a record a decider's own agent wrote and withdrew itself where 176 would class that record outside (SMD-5605). `nothing_to_withdraw` when the id names no open record your key may withdraw. " +
       "Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), one whose agent id the registry does not give (PROVENANCE_UNATTRIBUTED), an id that is no uuid (REFUSED_INPUT).",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: {
@@ -1605,6 +1716,35 @@ export const SPECS = {
       limit: z.number().int().min(1).max(DEPENDENTS_MAX).optional().default(DEPENDENTS_DEFAULT).describe(`Rows to give, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT})`),
     },
   },
+  // Upstream entries (SMD-3895 PR 2, migration 190): a thought's, read; one closed.
+  thought_upstreams: {
+    title: "Thought Upstreams",
+    description:
+      "Read where one thought's content came from: its upstream entries, each a kind (url, document, dataset, instrument, import, thought), a ref, a version and when it was observed where given, " +
+      "its `status` as the brain set it (`verified`: the brain's own import entry, written by its importers from a source row they read; `asserted`: a key's word, a key's own `import` entry too; `unknown`: written with no key named) and the status the writer asked for where it differs (`askedStatus`), the key that wrote it, and when. " +
+      "`entries` holds the open entries and those closed `unavailable` (the source cannot be reached), in the order written; `history` the newest 100 closed otherwise (`replaced`, by their writer's later set or, for the brain's own, by its importers once the source moved; or `withdrawn`), newest first, and `more` how many older ones were left out. " +
+      "Each entry's `mark` is read now: `unavailable`; `gone` or `forgotten` for a thought entry whose thought is not there; `moved` for a verified import whose source row has changed or gone; else null. " +
+      "Each entry: `id` (withdraw_upstream takes it), `kind`, `ref`, `version`, `observedAt`, `status`, `askedStatus`, `writer` ({name, agentId, kind, scope}, null where no key was named), `recordedAt`, `closedAt`, `closeReason` (replaced, withdrawn, unavailable), `closedBy` ({name, agentId}) and `mark`. " +
+      "`found` says whether the thought stands; a deleted thought's entries went with it, and `forgottenAt` says when the brain forgot it. A withdrawn entry stays readable in the history, its ref whole: deleting or forgetting the thought is what removes it.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The thought's id"),
+    },
+  },
+  withdraw_upstream: {
+    title: "Withdraw Upstream",
+    description:
+      "Close one upstream entry by its id (thought_upstreams', capture_thought's or update_thought's answer): an operator key any entry, any other key its own, never the brain's own verified imports. " +
+      "`reason` `withdrawn` (the default: the entry was wrong) moves it to the thought's history; `unavailable` (the source cannot be reached) keeps it among the thought's upstreams, marked, and in your key's set: sending it again keeps it as it is. Neither can be undone, and the brain's importers never re-create a verified import an operator closed, of that source at that version on that thought (a new version is a new entry, and so is a take of the source to another thought). " +
+      "The answer's `outcome` is `withdrawn` for either reason; its `entry.closeReason` says which. A withdrawn entry stays readable in the thought's history, its ref whole: to remove a ref that holds a secret, delete or forget the thought. " +
+      "`nothing_to_withdraw` when it was closed already. To correct an entry, send your key's set again with update_thought's `upstreams`: the old one closes `replaced`. " +
+      "Refused: a key without write scope (a read key is not offered this tool; WRITE_SCOPE_REQUIRED through a caller of the core's own), an id that names no entry (NOT_FOUND), another key's entry or the brain's own verified import (REFUSED_UPSTREAM_NOT_YOURS, `brains` true for the latter: record the source in your own key's set and mark that one unavailable, or ask an operator).",
+    annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The entry's id"),
+      reason: z.enum(UPSTREAM_WITHDRAW_REASONS).optional().describe("withdrawn (the default) or unavailable"),
+    },
+  },
   // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
   thought_impact: {
     title: "Thought Impact",
@@ -1679,7 +1819,7 @@ export const SPECS = {
     description:
       "Everything the brain holds for a request, in one read, so you can judge whether and how to do it before you plan: not a planner, and no verdict. " +
       "For planning a request you already have; to choose what to work on next, the agenda answers that, and this read's `board.top` carries its first rows. " +
-      "Sections: `knowledge`, a search of the request with current work ranked first, each hit labelled as search_thoughts labels it (who wrote it and its trust, superseded, settled in part, moved, claimed, priority, relations) and its text fenced (over MCP the value gives a count for `moved`, `claimed`, `relations`, `priority` and `settled`, the trust as a word and `supersededBy` as an id, and not who wrote it: `settled` there is how many accepted settled parts stand on the hit, null when not read, and is not the board's `settled`, the finished tickets; REST's hit carries its claimed, relations, priority and settled lists held to their first few, the rest counted, its `settled` to one part with `settledMore` and that part's statement as one line, cut to 80 characters and an ellipsis where it is longer; `moved` is not capped); " +
+      "Sections: `knowledge`, a search of the request with current work ranked first, each hit labelled as search_thoughts labels it (who wrote it and its trust, superseded, its valid window, settled in part, moved, claimed, priority, relations) and its text fenced (over MCP the value gives a count for `moved`, `claimed`, `relations`, `priority` and `settled`, the trust as a word, `supersededBy` as an id and `window` only where it ended or an end or stated start is still to come (null when not read), and not who wrote it: `settled` there is how many accepted settled parts stand on the hit, null when not read, and is not the board's `settled`, the finished tickets; REST's hit carries its claimed, relations, priority and settled lists held to their first few, the rest counted, its `settled` to one part with `settledMore` and that part's statement as one line, cut to 80 characters and an ellipsis where it is longer; `moved` is not capped); " +
       "`board.top`, whatever the request: the agenda's first 3 rows as the agenda answers with no argument — open, startable, unclaimed and unstarted work — each its `rank`, `kind` (ticket or open item), `key`, title and `effective` score and `onBoard`, true where the board lists it too (its title cut to 40 characters, in REST's value too; over MCP under its own heading, before the board's, the compact value giving no title), with `total`, how many the agenda ranks, and `claimsRead`, false where claims could not be read, so claimed work may be among the rows; or `{read: false, reason}`, out of time or failed (SMD-5392); " +
       "`board`, the tickets those hits name, in agenda order — blocked, claimed and started ones included, each with its status, blockers, claims, effective priority and `unreviewed` and `override` marks, as the agenda's (read for the first 15 tickets, under what is left of the deadline; out of time or failed, a note in `notes`, `{note: \"unreviewed_not_read\", section, reason}`, as for the knowledge hits' marks out of their share of it), and its `claimedNeighbours` as the agenda's (SMD-4517; for the same first 15, in the same time; not read, each null and a note `{note: \"neighbours_not_read\", section: \"board\", reason}`; read without their claims' waiting state where a live claim is still said once the budget has cut the board, `{note: \"neighbour_waiting_not_read\", section: \"board\", reason}`; a line keeps its first neighbour (one holding a lapsed claim first) and one of its claims, a lapsed one first, the rest counted in `ticketMore` (`neighbours`, and `neighboursLapsed`, those holding a lapsed claim) and the neighbour's `claimsMore`) — with `others` (the named ones it does not rank: settled, or a status type unknown here) and `waiting` (those not yet startable, with when they will be); " +
       "`specs` and `procedures`, not available here yet, each saying the ticket it waits on; `tools`, the tools this key's scope may call (core and enabled plugins; another server's are unknown here); " +

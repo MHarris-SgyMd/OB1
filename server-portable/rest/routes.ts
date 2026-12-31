@@ -40,6 +40,8 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_CLIENT_KEY_SHAPE: 400,
   REFUSED_CLIENT_KEY_SCOPE: 403,
   REFUSED_SUPPORT_SCOPE: 403,
+  REFUSED_UPSTREAMS_SCOPE: 403,
+  REFUSED_UPSTREAM_NOT_YOURS: 403,
   REFUSED_DERIVED_VERSIONS: 400,
   REFUSED_INPUT: 400,
   REFUSED_SOURCE_RESERVED: 400,
@@ -50,6 +52,8 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_CITES_SHAPE: 400,
   CITES_MISSING: 422,
   REFUSED_GROUNDING_SCOPE: 403,
+  REFUSED_WINDOW_ORDER: 422,
+  REFUSED_WINDOW_TIME: 422,
   REFUSED_NOTHING_TO_UPDATE: 400,
   REFUSED_STALE_READ: 409,
   REFUSED_DUPLICATE_CONTENT: 409,
@@ -111,6 +115,7 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   APPROVAL_TEXT_DIFFERS: 409,
   REFUSED_APPROVAL_INPUT: 400,
   REFUSED_UNTRUSTED_TEXT: 403,
+  REFUSED_AGENT_DECIDER_RULE: 403,
   PROVENANCE_UNATTRIBUTED: 503,
   PROVENANCE_NO_BOARD_COPY: 422,
   REFUSED_PROVENANCE_INPUT: 400,
@@ -249,6 +254,10 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, each by the thought's id in the path.
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support", ok: 200, call: CALLS.thought_support },
   thought_dependents: { method: "GET", path: "/v1/thoughts/{id}/dependents", ok: 200, call: CALLS.thought_dependents },
+  // Upstream entries (SMD-3895 PR 2, migration 190): a thought's, by its id; one closed by its own id, the reason in the
+  // body, as a claim's release is.
+  thought_upstreams: { method: "GET", path: "/v1/thoughts/{id}/upstreams", ok: 200, call: CALLS.thought_upstreams },
+  withdraw_upstream: { method: "POST", path: "/v1/upstreams/{id}/withdraw", ok: 200, call: CALLS.withdraw_upstream },
   // What correcting a thought touches (SMD-3897 PR 2, migration 177): the thought in the path; the version, bounds and cursor in the query.
   thought_impact: { method: "GET", path: "/v1/thoughts/{id}/impact", ok: 200, call: CALLS.thought_impact },
   verify_deliverable: { method: "POST", path: "/v1/deliverables/{id}/verifications", ok: 200, call: CALLS.verify_deliverable },

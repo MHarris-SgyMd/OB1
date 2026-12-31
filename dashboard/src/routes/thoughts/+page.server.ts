@@ -1,10 +1,10 @@
 import type { PageServerLoad } from './$types';
 import { base } from '$app/paths';
 import { listInput, pageLinks, readBrowse } from '$lib/browse';
-import { firstLine, shortWord } from '$lib/format';
+import { firstLine, shortWord, windowWords } from '$lib/format';
 import { read } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
-import { deletedCookie, THOUGHT_ID } from '$lib/server/writes';
+import { deletedCookie, flashOf, THOUGHT_ID } from '$lib/server/writes';
 import type { ListThoughtsResult } from '$lib/types';
 
 // Browse (SMD-2280 PR 2a): every thought a page at a time, through the core's
@@ -14,11 +14,15 @@ import type { ListThoughtsResult } from '$lib/types';
 // words (rest.ts).
 export const load: PageServerLoad = async (event) => {
 	const q = readBrowse(event.url.searchParams);
-	// What the delete page just deleted (SMD-3322), said once: the flash cookie is cleared as it is read.
+	const session = event.locals.session!;
+	// What the delete page just deleted (SMD-3322), said once: the flash cookie is cleared as it is read. Said only to
+	// the session that deleted it (SMD-5420): one another session set — its list never reached, its key revoked or
+	// signed out — or one with no tag is cleared and not said, so no key is told of a delete it did not make.
 	const flash = deletedCookie(event.locals.sessionCookie);
-	const deleted = event.cookies.get(flash) ?? '';
-	if (deleted) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
-	const page = (await read(event, event.locals.session!, 'list_thoughts', listInput(q))) as ListThoughtsResult;
+	const said = event.cookies.get(flash) ?? '';
+	if (said) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
+	const deleted = said ? (flashOf(session.id, said) ?? '') : '';
+	const page = (await read(event, session, 'list_thoughts', listInput(q))) as ListThoughtsResult;
 	return {
 		q,
 		// Each thought as the list shows it, and no more: its text rides in the page (the overview's lesson, review pass 4).
@@ -27,6 +31,7 @@ export const load: PageServerLoad = async (event) => {
 			line: firstLine(t.content),
 			created_at: t.created_at,
 			superseded: t.supersededBy !== null,
+			valid: windowWords(t.window),
 			type: shortWord(t.metadata.type),
 			trust: shortWord(t.metadata.trust),
 		})),

@@ -162,7 +162,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # What a landing must carry (SMD-1857): a PR whose change
       # touches db/migrations/, server-portable/, rest-client/, mcp-server/, plugins/, evals/ or jev/ beyond tests and docs
@@ -208,6 +208,7 @@ jobs:
       # ../deploy/instance.ts it imports), ../deploy/operator-key.ts (with the
       # ../server-portable/auth.ts it imports),
       # ../deploy/orchestration/workflow-rules.ts (which imports nothing),
+      # ../server-portable/plugin-workflows.ts (which imports nothing),
       # ../server-portable/tools.ts and the
       # session-capture hook's module (recipes/session-capture-hook);
       # none of that needs a package installed, so this job installs only the types,
@@ -217,6 +218,69 @@ jobs:
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
+
+      # The job's slowest suites, started here and run in the background while the
+      # job's other steps run (SMD-5748), as portable-server runs its own
+      # (SMD-3470). One after another they were ~280 s of a job whose median was
+      # 505 s, the longest of the workflow, with a limit of 600 s that cut it off
+      # with every step passing. They leave most of the runner idle, waiting on a
+      # clock or using one core: of one core's time the broker's used 3%,
+      # backup.sh's 26-33%, the other three 59-81%. Each is a leg of
+      # .github/ci/legs.sh (SMD-4722); that script's header says how a leg runs
+      # and when one is refused. They share
+      # the runner's cores with the steps below, so a row that fails here and
+      # passes alone is load or a race: the first run of them together found one
+      # in backup.sh. The step "The job's background suites (started after the
+      # install)" collects them. What each holds:
+      # - test-backup-sh.ts.
+      #   SMD-5685: deploy/backup.sh, a brain's nightly backup, against a stub
+      #   runtime, aws, age, security, osascript, df and date: a good run's
+      #   dump, modes, counts, encrypted upload and monthly copy; each failure
+      #   leaving the last good dump whole with the warning raised; retention
+      #   over the job's own names alone; staleness, the lock, a signal mid-dump
+      #   and the LaunchAgent. The upload key's secret is held to appear in no
+      #   argument, no AWS_* variable, no output and no file left.
+      # - test-broker.ts, the slot broker over real WebSockets on loopback
+      #   (SMD-3379 PR 3a): live at once, background within the room live
+      #   leaves, turns across brains, the lease, the warm-up, a socket that
+      #   closes or goes silent. Bun only, no container.
+      # - test-session-capture.mjs.
+      #   The session capture hook (SMD-1298, SMD-2012, SMD-2035, SMD-2013, SMD-2014, SMD-1978): both transcript parsers, the segmenter, the
+      #   summary's shape, every secret pattern's probe, the refusal, the opt-in
+      #   model summary and its fallbacks, the detached hand-off and the MCP post —
+      #   against synthetic transcripts and fake endpoints on localhost. Bun only,
+      #   no database, so it runs here.
+      # - run-check.ts.
+      #   SMD-4087 cut 2b-2b-2: the run orchestrator on fixtures — a clean run
+      #   driven to a passing gate (the clone and review checkout deleted, the
+      #   bundle and diff kept), the one resume (with budget, without, and a resume
+      #   whose bundle is unusable), and every failure path (no bundle, a session
+      #   that ends without a result, a malformed bundle, an import the fsck
+      #   refuses, a gate failure, a clone failure, an unbriefable ticket), with the
+      #   two Claude Code sessions stubbed. The live whole run is cut 2c's brief probe.
+      # - round-run-check.ts.
+      #   SMD-5327 PR 2c-1: a rework round in run.ts's steps 4 to 7, on real
+      #   git, GitHub a local bare repository read through the round's seam:
+      #   the round's record (its round from the first write, no claim or PR
+      #   of its own) and its entry in the published run's record (numbered
+      #   past an again round's, marked started before the worker, ended at
+      #   every end); the base (the PR's head held to the runner's last push
+      #   before any fetch, held under its ref through a sweep, main not kept
+      #   a stop, a conflict ending short, the merge checked again); the
+      #   install at main, the review's checkout at the base; the review's
+      #   answers (no answer code resumes nothing; open, unanswered and new
+      #   resume once, the second read labelled F); a rewritten history
+      #   refused, no commit a no-op; the change record read against main;
+      #   step 7's changed workflows an environment end, no commit put on
+      #   main; each end's report fate; a first run unchanged. No key, no
+      #   network.
+      - name: Start the job's slowest suites, in the background
+        run: |
+          bash .github/ci/legs.sh start repo-consistency 300 test-backup-sh -- bun deploy/test-backup-sh.ts
+          bash .github/ci/legs.sh start repo-consistency 240 test-broker -- bun deploy/federated/test-broker.ts
+          bash .github/ci/legs.sh start repo-consistency 240 test-session-capture -- bun recipes/session-capture-hook/test-session-capture.mjs
+          bash .github/ci/legs.sh start repo-consistency 240 run-check -- bun scripts/agent-runner/run-check.ts --self-check
+          bash .github/ci/legs.sh start repo-consistency 240 round-run-check -- bun scripts/agent-runner/round-run-check.ts --self-check
 
       - name: Typecheck the scripts
         working-directory: scripts
@@ -237,14 +301,6 @@ jobs:
       # script says.
       - name: Copied code — jscpd's copies in our own code match scripts/copied-code.json
         run: bun scripts/check-copies.ts
-
-      # The session capture hook (SMD-1298, SMD-2012, SMD-2035, SMD-2013, SMD-2014, SMD-1978): both transcript parsers, the segmenter, the
-      # summary's shape, every secret pattern's probe, the refusal, the opt-in
-      # model summary and its fallbacks, the detached hand-off and the MCP post —
-      # against synthetic transcripts and fake endpoints on localhost. Bun only,
-      # no database, so it runs here.
-      - name: Session capture hook
-        run: bun recipes/session-capture-hook/test-session-capture.mjs
 
       # The recipes' shared atomizer (SMD-4723, SMD-1317): gmail-smart-pull's
       # call and the shared defaults against a stubbed fetch — the email fenced
@@ -286,15 +342,11 @@ jobs:
       # in front of the stack and a second brain.
       - name: The edge proxy's registry, table and shape
         run: bun deploy/edge/edge.ts --self-check
-      # SMD-3379 PR 3a: the federated coordinator's slot broker. Its registry's
-      # reading and its runner's checks on fixtures, then the broker itself over
-      # real WebSockets on loopback: live at once, background within the room
-      # live leaves, turns across brains, the lease, the warm-up, a socket that
-      # closes or goes silent. Bun only, no container.
+      # SMD-3379 PR 3a: the federated coordinator's slot broker: its registry's
+      # reading and its runner's checks on fixtures. The broker itself, over real
+      # WebSockets, is a leg of the job's background suites, started above.
       - name: The slot broker's registry and runner
         run: bun deploy/federated/broker.ts --self-check && bun deploy/federated/federated.ts --self-check
-      - name: The slot broker over WebSockets
-        run: bun deploy/federated/test-broker.ts
       # SMD-3305: the maintainer scripts' parsing and figures on fixtures — a CI job's step times over runs, and a
       # suite's sections by wall time. Neither is a gate; their self-checks keep the fixtures from going stale. The
       # first also holds the shifts ci-shift.yml warns of on main (SMD-3467) to four of main's real series.
@@ -402,15 +454,6 @@ jobs:
       # orchestration that produces a real bundle is cut 2b-2b-2.
       - name: The agent runner's bundle and review brief
         run: bun scripts/agent-runner/bundle-check.ts --self-check
-      # SMD-4087 cut 2b-2b-2: the run orchestrator on fixtures — a clean run
-      # driven to a passing gate (the clone and review checkout deleted, the
-      # bundle and diff kept), the one resume (with budget, without, and a resume
-      # whose bundle is unusable), and every failure path (no bundle, a session
-      # that ends without a result, a malformed bundle, an import the fsck
-      # refuses, a gate failure, a clone failure, an unbriefable ticket), with the
-      # two Claude Code sessions stubbed. The live whole run is cut 2c's brief probe.
-      - name: The agent runner's run orchestrator
-        run: bun scripts/agent-runner/run-check.ts --self-check
       # SMD-4087 cut 2c-1: the runner's REST claim client on a stubbed fetch and a
       # temp directory — the brain/tier check, claim/renew/release and every coded
       # refusal, and the token files round-tripped owner-only and never through a
@@ -571,6 +614,20 @@ jobs:
       # input the rows pass. No key, no network.
       - name: The agent runner's feedback walk
         run: bun scripts/agent-runner/feedback-html-check.ts --self-check
+      # SMD-5327 PR 2c-3a: a rework round's step 8 and leased push
+      # (round-push.ts roundPush), on real git, GitHub a local bare
+      # repository, the push through github.ts's own App client: step 8's
+      # answers (again ends with no head written, uncounted; acted and closed
+      # hand over), its reads tried three times 30 s then 90 s apart then an
+      # end marked step8End; the claim's renewal (claimLost written when
+      # taken); main read again before the push (any change an end marked
+      # step7End); the head written before git runs and the push's outcome
+      # with the end in one write; each way a push ends, a push not known to
+      # have landed settled by where the branch is; the rounds counted as
+      # readRounds reads them; run() then roundPush end to end. No key, no
+      # network.
+      - name: The agent runner's rework round's push
+        run: bun scripts/agent-runner/round-push-check.ts --self-check
       # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
       # stubbed Linear and brain, a temp runner directory and key files — the
       # refusals before any request (start flags, environment, key file, config),
@@ -637,15 +694,23 @@ jobs:
       # would be empty.
       - name: The record of what a job reads
         run: bash .github/ci/reads.sh --self-check
-      # SMD-4722: the background legs of portable-server, db-schema and
-      # data-layer, in scratch $RUNNER_TEMPs — a leg that passes, a stamped
-      # one, one that fails, one over its limit and one killed after it,
-      # each printed and summed up; and each refusal: a name used twice or
+      # SMD-4722: the background legs of portable-server, db-schema, data-layer
+      # and this job, in scratch $RUNNER_TEMPs — a leg that passes, each way a
+      # suite counts its rows, a stamped leg, one that fails, one over its
+      # limit and one killed after it, each printed and summed up; and each refusal: a name used twice or
       # shaped as a path, a limit that is no number, no `--`, a log already
       # there, a suite's log no leg wrote, a code with no log, no code by
       # the deadline, a collect with no legs.
       - name: The background legs of a job
         run: bash .github/ci/legs.sh --self-check
+
+      # The legs started after the install, collected by .github/ci/legs.sh:
+      # waited on up to their limits, each log printed, a failed or cut-off one
+      # failing the job. Run however the steps between ended, so a failure there
+      # does not hide one here.
+      - name: The job's background suites (started after the install)
+        if: ${{ !cancelled() }}
+        run: bash .github/ci/legs.sh collect repo-consistency "Repo consistency"
 
       # This job's suite counts, for publish-test-counts (SMD-3614): on a push
       # to main alone, the one run that publishes them, and after a failed
@@ -684,7 +749,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: server-portable
@@ -784,6 +849,22 @@ jobs:
         working-directory: dashboard
         run: bun test-parts-page.ts
 
+      # The approvals page (SMD-5658 PR 2b), offline: its address, the marking
+      # of the characters a reader cannot see in a ticket's text, the listing
+      # and one ticket's page, and its approve and withdraw actions on posted
+      # forms, the pins the hashes of the text as the server received it.
+      - name: The operator GUI's approvals page, rendered offline
+        working-directory: dashboard
+        run: bun test-approvals-page.ts
+
+      # SMD-5728: a thought whose valid window ended, whose end or stated start
+      # is still to come, or that a newer thought supersedes, marked on every
+      # page that lists or shows it, offline: the overview, browse, search in
+      # both modes and the thought's page, each page's own load and markup.
+      - name: The operator GUI's window and superseded marks, rendered offline
+        working-directory: dashboard
+        run: bun test-window-marks.ts
+
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that
       # drive an MCP server run each through it, with the REST core behind it
@@ -845,6 +926,23 @@ jobs:
       - name: Decision tier — contract, service and client
         working-directory: jev
         run: bun test-jev.ts
+
+      # The Mac's H2O tier is made by a script (SMD-5704): jev/h2o/install.sh
+      # against stubs for uname, curl and launchctl, and a stub Python inside
+      # an archive the stub curl serves, so the script's own sha256 check,
+      # unpacking and calls into the environment all run. No network, no
+      # launchd, no model. Held: the refusals with nothing made; the pip
+      # call, by hash and with no dependencies of its own choosing; the
+      # plist as the template filled, with & < > escaped; check mode changing
+      # nothing and naming a Python that is gone; a directory that is not as
+      # pinned left as it is and another made beside it; one install at a
+      # time in a directory; and the plist it replaced put back, byte for
+      # byte, when the new tier exits, never answers, names other weights,
+      # is refused by launchd or the run is signalled. What it pins is held
+      # to the list, the template and serve.py.
+      - name: H2O tier — the install script against stubs
+        working-directory: jev
+        run: bun test-h2o-install.ts
 
       # H2O's adapter (SMD-3326): serve.handle, the whole of its POST /decide —
       # one read at a time, SMD-2082's bounded queue, the 422 for a context it
@@ -1053,7 +1151,20 @@ jobs:
       # - compose's owner block;
       # - the key decisions against a fake n8n on loopback: reuse, renewal,
       #   rotation, the sweep, a copied or moved file (--adopt), a symlinked
-      #   env file, a failed env write, and a rate-limited sign-in.
+      #   env file, a failed env write, and a rate-limited sign-in;
+      # - a plugin's workflows (SMD-5502), from a scratch checkout against the
+      #   same fake: one that keeps the rules loaded with its credentials made,
+      #   pinned and put in place; one that breaks a rule refused before
+      #   anything is written (a Code node, saved runs, an unpinned credential,
+      #   one pinned to ollama); each of the rules module's planted cases that
+      #   changes no fact, refused or taken as the rules have it; the trigger
+      #   and run keys, read strictly; what a run no longer loads unloaded, and
+      #   what is not a plugin's left alone, an operator's workflow under a
+      #   loaded name among it; a setting n8n loses, changes or holds beside
+      #   the file's, on each workflow; a failure at each step, which keeps no
+      #   other workflow from loading or being unpublished, and keeps every
+      #   credential where it comes before the deletions; two workflows
+      #   trading paths.
       # Then the eval kit's egress judge (E) on crafted watcher logs, the
       # parsing of the engine's facts, and the watcher's filter. The kit runs
       # the rest against a live profile (evals/README.md).
@@ -1259,7 +1370,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         id: install
@@ -1436,7 +1547,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         id: install
@@ -1620,7 +1731,7 @@ jobs:
           retention-days: 14
 
   db-live:
-    name: "Schema against real Postgres (${{ matrix.shard }})"
+    name: "Schema against real Postgres (${{ matrix.shards }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: changes
@@ -1630,26 +1741,27 @@ jobs:
     env:
       OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
 
-    # The live suite in six shards, one cell each, on a database of its own
-    # (SMD-3048): sleep, long and extract are the sections test-live.ts's
-    # SHARDS lists, split by their CI times into cells about equally long
-    # (SMD-3469); sweep began as [38s] alone, the subject sweep under sleep,
-    # which no other cell had room for (SMD-3306 PR 6b-2), and went back
-    # to the rest when [38p] had grown to make sweep the run's longest
-    # cell (SMD-4882); claims is [10],
-    # which with [16] was four fifths of the rest, the run's longest cell by
-    # ~110 s, and [38b] from long, the next longest (SMD-4366); rest is [1]
-    # and every section SHARDS does not list. One job, not six copies of it,
-    # since the ruleset requires "Brain Checks passed" alone and not the
-    # cells' names (SMD-3168, SMD-3169).
+    # The live suite in twelve shards, four a cell, each on a Postgres of its
+    # own (SMD-5765). test-live.ts's SHARDS says which sections each runs, and
+    # rest is what no shard there lists. They ran one a cell in six cells
+    # (SMD-3048), then two (SMD-5762), and mostly wait out real clocks: four at
+    # once kept four cores 38-57% busy in their first half minute and 3-24%
+    # after it, in under 1 GB. Every job of a run holds one of the account's 20
+    # slots, so three fewer cells leave three more for the runs beside this
+    # one. A cell is named for its shards, each
+    # with its b. One job, not three copies of it, since the ruleset requires
+    # "Brain Checks passed" alone and not the cells' names (SMD-3168,
+    # SMD-3169). A regrouping gives its cells new names, as the lists the
+    # changes job skips by go by them.
     strategy:
       fail-fast: false
       matrix:
-        shard: [rest, sleep, long, extract, sweep, claims]
+        shards: [rest-long, sleep-extract, claims-sweep]
 
     steps:
-      # The job's Postgres, started by its first step in the background
-      # (SMD-3474): a service container was pulled and started in "Initialize
+      # The job's Postgres, one for each of the cell's four shards (each drops the
+      # schema, and roles are the cluster's), started by its first step in the
+      # background (SMD-3474): a service container was pulled and started in "Initialize
       # containers", 7-10 s before the first step, most of it the pull; this
       # pull overlaps the checkout, Bun's setup and the installs. Not
       # with-postgres.sh, which exists for developers, who mostly run podman.
@@ -1667,7 +1779,10 @@ jobs:
         run: |
           pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
           (set +e
-           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
+           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-2 -p 5433:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-3 -p 5434:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-4 -p 5435:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
            rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
         env:
           IMAGE: pgvector/pgvector:0.8.6-pg16
@@ -1683,7 +1798,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: db
@@ -1728,26 +1843,55 @@ jobs:
             done
           }
           started
-          ready postgres
+          ready postgres; ready postgres-2; ready postgres-3; ready postgres-4
 
       # Covers what test-schema does not reach (PGlite structurally could not,
       # until SMD-5549): the migration runner over TCP, Bun's driver-level jsonb
       # binding (where the double-encoding bug lived), and whether the planner
-      # actually reaches for the HNSW index at a size worth its while.
-      - name: Run the live suite's shard
+      # actually reaches for the HNSW index at a size worth its while. Each
+      # shard is a leg of .github/ci/legs.sh (SMD-4722), its lines stamped so
+      # its sections can be timed from the log. One step a cell, each shard
+      # written out on its call, as checks 34 and 35 read them; the step after
+      # them collects the cell's four.
+      - name: Start the live suite's rest and long shards, in the background
+        if: matrix.shards == 'rest-long'
         working-directory: db
-        run: bun test-live.ts
-        env:
-          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
-          OB1_LIVE_SHARD: ${{ matrix.shard }}
+        run: |
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=rest bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-rest -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=restb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-restb -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5434/ob1test OB1_LIVE_SHARD=long bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-long -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5435/ob1test OB1_LIVE_SHARD=longb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-longb -- bun test-live.ts
+
+      - name: Start the live suite's sleep and extract shards, in the background
+        if: matrix.shards == 'sleep-extract'
+        working-directory: db
+        run: |
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=sleep bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sleep -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=sleepb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sleepb -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5434/ob1test OB1_LIVE_SHARD=extract bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-extract -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5435/ob1test OB1_LIVE_SHARD=extractb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-extractb -- bun test-live.ts
+
+      - name: Start the live suite's claims and sweep shards, in the background
+        if: matrix.shards == 'claims-sweep'
+        working-directory: db
+        run: |
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=claims bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-claims -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=claimsb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-claimsb -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5434/ob1test OB1_LIVE_SHARD=sweep bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sweep -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5435/ob1test OB1_LIVE_SHARD=sweepb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sweepb -- bun test-live.ts
+
+      - name: The cell's four shards
+        if: ${{ !cancelled() }}
+        run: bash .github/ci/legs.sh collect db-live "Schema against real Postgres (${{ matrix.shards }})"
 
       # pgvector installed off the connection's search_path — how Supabase and
       # several managed providers ship it. The runner heals its own session and
       # preflight names the persistent fix. The test image installs pgvector into
       # public, so this suite relocates it into a schema to reproduce the shape.
-      # The rest's cell runs it, as the rest's job did.
+      # The rest's cell runs it, as the rest's job did, on the Postgres the rest
+      # shard is done with.
       - name: pgvector off the search path
-        if: matrix.shard == 'rest'
+        if: matrix.shards == 'rest-long'
         working-directory: db
         run: bun test-search-path.ts
         env:
@@ -1760,7 +1904,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-counts-db-live-${{ matrix.shard }}
+          name: test-counts-db-live-${{ matrix.shards }}
           path: /tmp/ob1-test-counts/
           if-no-files-found: warn
           retention-days: 7
@@ -1775,7 +1919,7 @@ jobs:
         if: always()
         run: |
           for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
-          for c in postgres; do
+          for c in postgres postgres-2 postgres-3 postgres-4; do
             echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
             docker rm -f "$c" > /dev/null 2>&1 || true
           done
@@ -1783,7 +1927,7 @@ jobs:
       # portable-server's "The job's reads" has why (SMD-2435).
       - name: The job's reads
         if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' }}
-        run: bash .github/ci/reads.sh list db-live ${{ matrix.shard }}
+        run: bash .github/ci/reads.sh list db-live ${{ matrix.shards }}
         env:
           JOB_STATUS: ${{ job.status }}
 
@@ -1792,7 +1936,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reads-db-live-${{ matrix.shard }}
+          name: reads-db-live-${{ matrix.shards }}
           path: ${{ runner.temp }}/reads/
           if-no-files-found: warn
           retention-days: 14
@@ -1823,11 +1967,12 @@ jobs:
              sleep 1
            done) > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
 
-      # Two Postgres, started by the job's second step in the background, as
-      # db-live's is (its comment has why, SMD-3474), from one pull:
+      # Three Postgres, started by the job's second step in the background, as
+      # db-live's are (its comment has why, SMD-3474), from one pull:
       # - postgres on 5432, the job's own;
       # - pair-postgres on 5433, the upgrade and preflight legs' own, which
-      #   the start step's legs reach: its comment has why (SMD-3195).
+      #   the start step's legs reach: its comment has why (SMD-3195);
+      # - local-postgres on 5434, the local-provider leg's own (SMD-5764).
       # The second with a /dev/shm of 1 GB, as db/with-postgres.sh gives
       # (its comment has why): a parallel HNSW build takes
       # maintenance_work_mem's 64 MB of it, all of Docker's default, and two
@@ -1842,7 +1987,8 @@ jobs:
           (set +e
            pull \
              && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
-             && docker run -d --name pair-postgres -p 5433:5432 --shm-size=1g -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1upgrade "$IMAGE"
+             && docker run -d --name pair-postgres -p 5433:5432 --shm-size=1g -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1upgrade "$IMAGE" \
+             && docker run -d --name local-postgres -p 5434:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
            rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
         env:
           IMAGE: pgvector/pgvector:0.8.6-pg16
@@ -1858,7 +2004,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: server-portable
@@ -1887,7 +2033,7 @@ jobs:
             done
           }
           started
-          ready postgres; ready pair-postgres
+          ready postgres; ready pair-postgres; ready local-postgres
 
       # Two suites side by side, each against its own database (SMD-2219), on
       # the second Postgres, pair-postgres, which they have to themselves:
@@ -1920,9 +2066,8 @@ jobs:
       # runs and when one is refused. Its harness is the one this step had
       # (review passes 1–4 of SMD-3195 and SMD-3468). Each line of a leg's
       # log is stamped with the seconds since the leg started, so its
-      # sections can be timed from its log (SMD-3468). A later step,
-      # "Incremental upgrade and preflight (started at the job's start)",
-      # collects them.
+      # sections can be timed from its log (SMD-3468). A later step, "The
+      # job's background suites (started after the installs)", collects them.
       - name: Start the incremental upgrade and preflight, in the background
         working-directory: db
         run: |
@@ -1955,6 +2100,22 @@ jobs:
       - name: Install the MCP server's pinned packages
         working-directory: mcp-server
         run: bun install --frozen-lockfile
+
+      # The fully local path: both model calls go to a configured endpoint with no
+      # credential, and a wrong-width vector is refused rather than stored. A
+      # leg of the group above, beside the suites below (SMD-5764): it was 89 s,
+      # mostly waits on real clocks, near the job's end, where the CPUs were
+      # ~10% busy. So it adds little to them while they bound the job, until the
+      # other legs end (SMD-3691). After the two installs, whose packages it
+      # imports. On a Postgres of its own, since it makes roles and reads the
+      # server's backends, both the cluster's. ci-parity runs it among the
+      # suites below on their Postgres, so what one leaves for another is still
+      # caught there.
+      - name: Start the local-provider suite, in the background
+        working-directory: server-portable
+        run: bash ../.github/ci/legs.sh start --stamp data-layer 600 test-local-provider -- bun test-local-provider.ts
+        env:
+          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5434/ob1test
 
       - name: End-to-end over MCP with no Supabase
         working-directory: server-portable
@@ -1990,14 +2151,6 @@ jobs:
       - name: The ported extensions' plugins answer through both servers
         working-directory: server-portable
         run: bun test-plugin-ports.ts
-        env:
-          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
-
-      # The fully local path: both model calls go to a configured endpoint with no
-      # credential, and a wrong-width vector is refused rather than stored.
-      - name: Local model provider, no OpenRouter
-        working-directory: server-portable
-        run: bun test-local-provider.ts
         env:
           DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
 
@@ -2154,16 +2307,16 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
 
-      # The two legs the job started after Install (SMD-3195, SMD-3468),
-      # collected by .github/ci/legs.sh (SMD-4722): waited on up to their
-      # limit and the kill after it, a passing log folded, a failing one open,
+      # The three legs the job started after its installs (SMD-3195, SMD-3468,
+      # SMD-5764), collected by .github/ci/legs.sh (SMD-4722): waited on up to
+      # their limit and the kill after it, a passing log folded, a failing one open,
       # and the summary lines last. It runs when a step before it failed too,
       # so a failure beside one of the legs' is seen beside it. A leg that
       # fails here and passes alone (db/with-postgres.sh) is load, or a leak
       # between legs: replay the start step's legs against with-postgres.sh,
       # in two databases of one Postgres (CREATE DATABASE, as the start step
-      # does).
-      - name: Incremental upgrade and preflight (started at the job's start)
+      # does); the local-provider suite has a Postgres to itself.
+      - name: The job's background suites (started after the installs)
         if: ${{ !cancelled() }}
         run: bash .github/ci/legs.sh collect data-layer "SQL data layer"
 
@@ -2234,7 +2387,7 @@ jobs:
         if: always()
         run: |
           for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
-          for c in postgres pair-postgres; do
+          for c in postgres pair-postgres local-postgres; do
             echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
             docker rm -f "$c" > /dev/null 2>&1 || true
           done
@@ -2312,7 +2465,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: server-portable
@@ -2415,7 +2568,7 @@ jobs:
       # built and drove the old SvelteKit dashboard until SMD-3310 retired it.)
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # The stack end to end: bring up Postgres, apply the schema and
       # serve MCP, with no Supabase CLI installed and no supabase.com account.
@@ -2706,7 +2859,7 @@ jobs:
             | jq -e "$members"' (on("default") == []) and ((.services.postgres.networks | keys) == ["data"]) and .networks.data.internal == true
               and (on("data") == ["api", "coordinator", "migrate", "orchestration-runner", "orchestration-runner-role", "pg-exporter", "pg-monitor-role", "postgres"])
               and (on("egress") == ["api", "coordinator", "jev", "n8n", "ollama", "ollama-pull", "orchestration-runner"])
-              and (on("auth-egress") == ["auth"]) and (on("edge") == ["breakglass", "forwarder"]) and (on("front") == ["breakglass", "forwarder", "proxy"]) and .networks.front.internal == true and (on("mesh") == ["api", "app", "auth", "lgtm", "mcp", "proxy"]) and (on("telemetry") == ["lgtm", "pg-exporter"]) and .networks.telemetry.internal == true
+              and (on("auth-egress") == ["auth"]) and (on("edge") == ["breakglass", "forwarder"]) and (on("front") == ["breakglass", "forwarder", "proxy"]) and .networks.front.internal == true and (on("mesh") == ["api", "app", "auth", "lgtm", "mcp", "proxy"]) and (on("runs") == ["api", "n8n"]) and .networks.runs.internal == true and (on("telemetry") == ["lgtm", "pg-exporter"]) and .networks.telemetry.internal == true
               and ([.services | to_entries[] | select((.value.environment // {}) | keys | any(startswith("OTEL_"))) | .key] == ["api", "mcp"])'
           docker compose -f compose.yaml -f compose.host-ports.yaml "${all[@]}" config --format json \
             | jq -e "$members"' (on("default") == []) and ((.services.postgres.networks | keys) == ["data", "postgres-port"]) and (on("postgres-port") == ["postgres"])'
@@ -3237,6 +3390,10 @@ jobs:
       # server's, and none of the nine names a package or an alias.
       # test-server [36h] walks from the smoke and holds that (SMD-4446
       # PR 3d-1, review pass 5: this said two modules, and nothing held it).
+      # SMD-5658 PR 2b: the approvals page too, read for a ticket no
+      # board-sync copies; under --writes its approve reaches the brain and is
+      # refused, the smoke key being unclassified and so no decider, and
+      # nothing is approved.
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |
@@ -3429,6 +3586,47 @@ jobs:
           LOG="$(docker compose -f compose.yaml logs --no-color api proxy)"
           if grep -qF -e "$OB1_SMOKE_KEY" -e "$OB1_SMOKE_FORWARD_KEY" <<<"$LOG"; then echo "the REST core's or the proxy's log holds the smoke key or the forwarder's" >&2; exit 1; fi
           grep -qE '\{"ts":"[^"]+","door":"api","method":"GET","route":"/v1/whoami","agent":"[^"]+","status":200,"outcome":"ok","ms":[0-9]+(,"trace":"[0-9a-f]{32}")?\}$' <<<"$LOG" || { echo "no REST core log line for the whoami, so the absence of the key proves nothing" >&2; exit 1; }
+
+      # SMD-5670: run calls are n8n's alone. The REST core's run listener
+      # answers on `runs` alone: a container there, from the stack's server
+      # image (standing in for n8n, which this job does not run), reaches it
+      # as run.ob1.internal, and a run call it makes is served past the run
+      # door; the coordinator on `egress`, which reaches the main listener,
+      # and the proxy on `mesh` reach the run listener neither by name, nor at
+      # the REST core's address on their network, nor at its address on
+      # `runs` (review pass 1: a route between networks would carry that);
+      # and the main listener refuses a run call.
+      - name: The REST core's run listener answers on the runs network alone
+        working-directory: deploy
+        run: |
+          IMAGE="$(docker compose -f compose.yaml config --format json | jq -r .services.api.image)"
+          # shellcheck disable=SC2016 # a script for bun, not the shell
+          ask='const r = await fetch(process.argv[1], { signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${await r.text()}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
+          on_runs=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" http://run.ob1.internal.:8001/health)
+          [ "$on_runs" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener: $on_runs" >&2; exit 1; }
+          # A run call, carrying a run's id beside a sound key, passes the run door and meets the run's own rule (SMD-5501): whoami
+          # is no core operation's route, so it answers a run's id CALL_NOT_DECLARED, a code no door gives.
+          # shellcheck disable=SC2016 # a script for bun, not the shell
+          run_call='const r = await fetch(process.argv[1], { headers: { "x-brain-key": process.env.OB1_SMOKE_KEY, "x-brain-run": "a run id" }, signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${(await r.json()).code}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
+          served=$(docker run --rm --network open-brain_runs -e OB1_SMOKE_KEY --entrypoint bun "$IMAGE" -e "$run_call" http://run.ob1.internal.:8001/v1/whoami)
+          [ "$served" = '403 CALL_NOT_DECLARED' ] || { echo "a run call from a container on runs was not served past the run door: $served" >&2; exit 1; }
+          runs_ip=$(docker inspect -f '{{with index .NetworkSettings.Networks "open-brain_runs"}}{{.IPAddress}}{{end}}' "$(docker compose -f compose.yaml ps -q api)")
+          [ -n "$runs_ip" ] || { echo "the REST core has no address on open-brain_runs" >&2; exit 1; }
+          # The address is the run listener's: a container on runs reaches it there, so the refusals below are of it (review pass 2).
+          at_ip=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" "http://$runs_ip:8001/health")
+          [ "$at_ip" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener at $runs_ip: $at_ip" >&2; exit 1; }
+          control=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" http://api:8000/health)
+          [ "$control" = '200 {"status":"ok"}' ] || { echo "the coordinator did not reach the main listener, so its refusals below prove nothing: $control" >&2; exit 1; }
+          for target in http://api:8001/health http://run.ob1.internal.:8001/health "http://$runs_ip:8001/health"; do
+            got=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" "$target")
+            case "$got" in refused*) ;; *) echo "the coordinator, on egress, reached $target: $got" >&2; exit 1;; esac
+          done
+          for target in http://api.ob1.internal.:8001/health http://run.ob1.internal.:8001/health "http://$runs_ip:8001/health"; do
+            if docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 "$target" > /dev/null 2>&1; then echo "the proxy, on mesh, reached $target" >&2; exit 1; fi
+          done
+          said=$(docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 --header "x-brain-key: $OB1_SMOKE_KEY" --header 'x-brain-run: a run id' http://api.ob1.internal.:8000/v1/whoami 2>&1 || true)
+          grep -q '403' <<<"$said" || { echo "the main listener did not refuse a run call 403: ${said:0:200}" >&2; exit 1; }
+          docker compose -f compose.yaml logs --no-color api | grep -F 'the run listener serves run calls alone' > /dev/null || { echo "the REST core did not say its run listener started" >&2; exit 1; }
 
       # SMD-2310: a plugin's webhook reaches the REST core only through the
       # /hooks overlay, and only for a plugin OB1_HOOKS names. The example
@@ -3832,7 +4030,7 @@ jobs:
       # and db/tier.ts --diff.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # The stack end to end: bring up Postgres, apply the schema and
       # serve MCP, with no Supabase CLI installed and no supabase.com account.
@@ -4724,7 +4922,7 @@ jobs:
       # id read back.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # The stack end to end: bring up Postgres, apply the schema and
       # serve MCP, with no Supabase CLI installed and no supabase.com account.
@@ -5706,7 +5904,7 @@ jobs:
       # .github/ci/auth-settings.sh runs.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # lgtm's image (2.6 GB) and pg-exporter's, pulled while the stack comes up
       # rather than inside the observability step, where the pull took 21–28 s
@@ -6155,7 +6353,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install the evals' pinned packages
         working-directory: evals
@@ -6253,7 +6451,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -6308,7 +6506,7 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
       - name: commitlint the pushed range against the house grammar
         env:
           PR_FROM: ${{ github.event.pull_request.base.sha }}

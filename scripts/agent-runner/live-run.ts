@@ -54,7 +54,7 @@ import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, approvalVerdict, type ApprovalFacts, type Ticket, type TicketApproval } from "./select.ts";
 import { readApprovalFacts } from "./approvals.ts";
 import { branchFor, listRuns, readRecord, runDir, runsDir } from "./record.ts";
-import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
+import { hoursText, isDefaultHours, isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
 import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
 import { run, type RunDeps, type RunInput, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
@@ -569,14 +569,22 @@ export const BARE_REPO = join(STATE_DIR, "repo.git");
  * config holds any key outside github.ts's allowlist before it fetches, so none can be there (review pass 6). Every
  * repo the runner's own git touches is local — the main checkout, its own bare repo, the per-run clone — never a
  * remote, so the file transport stays at git's default. facts.ts's GIT_SAFE (https only, no redirect) is for git's
- * talk with GitHub (the dry run's `ls-remote`, github.ts's push), and would wrongly refuse a local clone.
+ * talk with GitHub (the dry run's `ls-remote`, github.ts's push), and would wrongly refuse a local clone. No global
+ * attributes file either (`core.attributesFile`, which git reads from `~/.config/git/attributes` with no config at all;
+ * gitEnv's GIT_ATTR_NOSYSTEM turns off the system one): this git runs under the runner user's HOME, so the gate's
+ * remake of step 7's merge (which sets a HOME of its own as well: gate.ts `remadeTree`) merges as run()'s merge does,
+ * under an empty one (SMD-5327 PR 2c-2 review pass 2).
  */
-export const LOCAL_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
+export const LOCAL_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null"] as const;
 
-/** git for the runner's own steps (the bare repo, the clone, the install), hermetic (gitEnv: no maintainer config, no prompt) and local-only (LOCAL_GIT). */
+/**
+ * git for the runner's own steps (the bare repo, the clone, the install), hermetic (gitEnv: no maintainer config, no
+ * prompt) and local-only (LOCAL_GIT). A call's own `env` is added over gitEnv's for that call alone (gate.ts `GitRun`).
+ */
 export function gitRunner(home: string): GitRun {
-  const env = gitEnv(home);
-  return (args: string[], opts?: { maxBytes?: number }) => {
+  const base = gitEnv(home);
+  return (args: string[], opts?: { maxBytes?: number; env?: Record<string, string> }) => {
+    const env = opts?.env === undefined ? base : { ...base, ...opts.env };
     // A bound below a byte is none to Bun (a maxBuffer of 0 reads all), so it is refused, git never started.
     if (opts?.maxBytes !== undefined && !(opts.maxBytes >= 1)) return { code: -1, stdout: "", stderr: `a bound of ${opts.maxBytes} bytes is no bound`, overflow: true, stdoutBytes: 0 };
     // maxBuffer: Bun stops git once an output passes it (SIGTERM), holding at most a pipe's read past it.
@@ -1254,6 +1262,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // A limit at ten times its default or more is used, and said here before a run is tried
         // (gates.ts limitsWarnings).
         ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
+        // The hours the schedule's ticks start a run in (SMD-4962). A run started by hand asks no gate, these among them.
+        `  hours:    a tick starts one on ${hoursText(cfg.hours)}${isDefaultHours(cfg.hours) ? " (the default)" : " (set in config.json)"}`,
         runnerLine,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),

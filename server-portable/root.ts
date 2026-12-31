@@ -55,6 +55,25 @@ export type Env = {
    */
   OB1_LISTEN_HOST?: string;
   /**
+   * The REST core's run listener (SMD-5670, run-listener.ts): a name this
+   * container answers to on the `runs` network, or an IP address, where a
+   * second listener serves run calls alone, the calls n8n makes for a run.
+   * The main listener refuses them. Unset or blank, no run listener (compose
+   * puts its default in for a blank). A name that does not resolve, or
+   * resolves to no address of this host's, to addresses on more than one of
+   * its interfaces, or to several on one with no one IPv4 address among them,
+   * stops the server before it serves, exit 2; on one interface with IPv6 on,
+   * its IPv4 address is taken. compose sets it to `run.ob1.internal`, the
+   * REST core's alias on `runs` alone.
+   */
+  OB1_RUN_LISTEN_HOST?: string;
+  /**
+   * The run listener's port (SMD-5670): 8001 where unset or blank. One that is
+   * no port, or the main listener's PORT, stops the server before it serves,
+   * exit 2.
+   */
+  OB1_RUN_PORT?: string;
+  /**
    * Seconds between the vector mender's ticks (core/mend.ts, SMD-2889): the
    * REST core gives the thoughts saved without a vector theirs once the
    * provider answers and the egress gate allows. Whole seconds from 1 to
@@ -64,6 +83,13 @@ export type Env = {
    * the store's leader lock.
    */
   OB1_VECTOR_MEND_INTERVAL?: string;
+  /**
+   * Days a closed run's row is kept (SMD-5501 PR 2, core/run-sweep.ts): whole days from 1 to 3650; 7 unless set. A
+   * value that does not read deletes nothing, said. Read once, at start-up, from the process's environment, by
+   * api.ts, whose run sweep deletes the closed runs past it (migration 180's prune_coordinator_runs) two seconds
+   * after it starts and hourly after. An open run's row is never deleted: the sweep closes it at its deadline first.
+   */
+  OB1_RUN_RETENTION_DAYS?: string;
   /**
    * Background calls' share of each model server's slots (SMD-3379 PR 2b-1,
    * slots.ts): types with per-model overrides, `chat=1,embed=2,decide=1`, held

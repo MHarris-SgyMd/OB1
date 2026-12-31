@@ -53,11 +53,11 @@ chat only, beside Ollama:
 | `OB1_EMBEDDING_MODEL` / `OB1_EMBEDDING_DIM` | `openai/text-embedding-3-small` / 1536 | Must match the column; permanent once there is data |
 | `OB1_METADATA_MODEL` | `openai/gpt-4o-mini` | No schema dependency — safe to change anytime |
 | `OB1_JUDGE_MODEL` | the metadata model | The supersession judge's model (`db/consolidate.ts`), for running the judge — the harder task — on a stronger model than every capture's tagging; a model the chat endpoint serves. The pass key carries it, so a change starts a fresh pass (SMD-1901) |
-| `OB1_CONSOLIDATE_DECIDER` | unset (the judge decides) | Consolidation's decide mode: the typed-decision tier's model (its own at `OB1_CONSOLIDATE_DECIDER_URL`, else the shared tier at `OB1_JEV_BASE_URL`) gives each pair's verdict, and `OB1_JUDGE_MODEL` only writes the proposals it calls outdates at the pass's floor, both quotes checked in the texts without their markdown (SMD-3151). Since decide version 4 it first answers the mediated-pair test's link step for those pairs, and a pair linked only through a third subject or a passing mention is related at most, with no proposal (SMD-3203); since version 5 the tier's evolves is folded into related before a verdict is chosen, a work thread's edges giving evolves (SMD-3306). Since version 6 `OB1_JUDGE_MODEL` is asked for the settled parts of such a pair, each recorded as a proposal for review where its two quotes check out and are read back in the thoughts' own characters, and a whole-thought proposal is written only where it says a thought falls whole and such a part shows so (SMD-4446). The pass key names both models, so turning it on, or a new decide version, starts a fresh pass; preflight warns without a tier for it, or on the shared tier with `OB1_JEV_MODEL` naming another model, and `db/consolidate.ts` refuses to start then (SMD-3115) |
+| `OB1_CONSOLIDATE_DECIDER` | unset (the judge decides) | Consolidation's decide mode: the typed-decision tier's model (its own at `OB1_CONSOLIDATE_DECIDER_URL`, else the shared tier at `OB1_JEV_BASE_URL`) gives each pair's verdict, and `OB1_JUDGE_MODEL` only writes the proposals it calls outdates at the pass's floor, both quotes checked in the texts without their markdown (SMD-3151). Since decide version 4 it first answers the mediated-pair test's link step for those pairs, and a pair linked only through a third subject or a passing mention is related at most, with no proposal (SMD-3203); since version 5 the tier's evolves is folded into related before a verdict is chosen, a work thread's edges giving evolves (SMD-3306). Since version 6 `OB1_JUDGE_MODEL` is asked for the settled parts of such a pair, each recorded as a proposal for review where its two quotes check out and are read back in the thoughts' own characters, and since version 8 where its statement stands once in its thought (SMD-5667), and a whole-thought proposal is written only where it says a thought falls whole and such a part shows so (SMD-4446). The pass key names both models, so turning it on, or a new decide version, starts a fresh pass; preflight warns without a tier for it, or on the shared tier with `OB1_JEV_MODEL` naming another model, and `db/consolidate.ts` refuses to start then (SMD-3115) |
 | `OB1_CONSOLIDATE_DECIDER_URL` / `OB1_CONSOLIDATE_DECIDER_LOCAL` | unset (decide mode asks the shared tier at `OB1_JEV_BASE_URL`) | Decide mode's own tier (a tier per caller, SMD-3326): H2O-Lightning-4B served on the host by `jev/h2o/serve.py` (port 8022), reached as `http://host.containers.internal:8022` under podman machine, and `1` declaring it on this machine, as `OB1_JEV_LOCAL` declares the shared tier. Held to the decider, so an answer from another model is refused. Preflight's decide tier row dials it on every start and warns when it does not answer: the server starts, and the consolidation pass decides nothing until it does (`jev/h2o/README.md`, "When the tier is down") |
 | `OB1_LLM_LOCAL` / `OB1_CHAT_LOCAL` | unset (remote) | `1` declares the embeddings / chat endpoint on this machine or its private network, so the egress gate does not apply to it. Declared, never guessed from the address: a loopback URL with the flag unset is remote to the gate. A chat endpoint at the same base is the same box: either knob declares it (SMD-1903) |
 | `OB1_EGRESS_POLICY` | `deny` | What may leave the box for an endpoint not declared local: `deny` (only what an `OB1_EGRESS_ALLOW` term names), `allow` (everything but what an `OB1_EGRESS_DENY` term names), `off`. A knob that does not parse fails preflight and closes the gate |
-| `OB1_EGRESS_ALLOW` / `OB1_EGRESS_DENY` | none | Comma-separated `unit:value` terms — `actor` (the access key's name), `source`, `type`, `topic` (a row's metadata), `marker` (a literal in the text), `plugin` (a plugin whose operation asks the model, `ctx.model`) — read under `deny` and `allow` respectively |
+| `OB1_EGRESS_ALLOW` / `OB1_EGRESS_DENY` | none | Comma-separated `unit:value` terms — `actor` (the access key's name), `source`, `type`, `topic` (a row's metadata), `marker` (a literal in the text), `plugin` (a plugin whose operation asks the model, `ctx.model`) — read under `deny` and `allow` respectively. A `topic` term matches `topics` given as a string, an array of strings, or an array holding arrays of strings one level down, and nothing deeper. Metadata that is present and is no JSON object (a string, a number, a boolean, an array) carries unknown units: for an endpoint not declared local, every deny term refuses it and no allow term releases it, whatever the term's unit, and the reason says the metadata could not be read (rule `unreadable-metadata`); null or absent metadata is no metadata (SMD-4499) |
 
 The two calls fail differently and deliberately. A metadata failure lets the
 capture succeed and records why, because the content is the durable part and the
@@ -111,12 +111,68 @@ search as arm `literal` (migration 106). The provider's other answers refuse
 the search `EMBEDDING_PROVIDER_ERROR`, final, as a capture's do (SMD-2892) —
 `search_thoughts`, `search` and `plan_context` alike.
 
+The **run sweep** (`core/run-sweep.ts`, SMD-5501) is the REST core's loop that
+closes each run of a plugin workflow that nothing else closed, and deletes
+closed runs' rows past retention. It starts with `api.ts` wherever
+`DATABASE_URL` is set, on a brain that runs no workflow too, and has no
+switch. Every 5 s, counted from the end of the tick before, under an advisory
+lock of its own (`ob1:run-sweep`), it closes each open run past its deadline
+(so some seconds after it: 7.2 s at the latest in a soak of 2,843): `unavailable` where the run never
+fetched its input, `outcome_unknown` where it did, with the code
+`DEADLINE_PASSED`. A run with a call still in flight is left until that call
+ends. A server that is stopped says at once what the tick in flight has
+closed so far and begins no further close and no deletion; the close in hand is given a
+tenth of a second to end and be said, and may go unsaid past that. A
+deletion in flight at the stop that outlasts that moment runs to its end in the database, unsaid, and
+holds the sweep's lock until it does, so the next server's first tick can
+find the lock taken and sweep at its second. The runs the stopped tick left
+open are closed after the restart. Two seconds after the server starts, and hourly after, it deletes the
+rows of runs closed more than `OB1_RUN_RETENTION_DAYS` ago (7 unless set).
+The setting is read once, at start: a new value takes effect at the next
+restart, whose first tick deletes on it. A value that does not read (`0`,
+`off`, `365d`, a number over 3650) deletes nothing until it is set right, and
+the server says so at start, as preflight's `run retention` row does.
+
+What it logs, and never a run's id. A tick that closes or deletes says so,
+so a stack losing runs steadily has a line a tick; every other line is said
+when its state begins or changes, not at each tick:
+
+| Line begins | What it means | What to do |
+| --- | --- | --- |
+| `run sweep: closed N runs past the deadline that nothing else had closed` | Runs whose request was lost, whose coordinator or n8n went away, or which no request waited on, closed at their deadline. | Nothing. Many of them on a stack that serves workflows means runs are being lost upstream: look at the coordinator and n8n. |
+| `run sweep: N runs past the deadline have a call still in flight` | A call begun before the deadline is still running (a slow model call); the run closes at the first tick after it ends. Said when it begins, not again while it lasts. | Nothing, unless it never clears: then find the call (`SELECT pid, state, query_start FROM pg_stat_activity WHERE query LIKE '%coordinator_runs r LEFT JOIN%' AND state = 'idle in transaction'`). |
+| `run sweep: N runs past the deadline could not be closed` | A close threw; the line carries the first error. | Read the error. The runs are `SELECT encode(id_sha256, 'hex'), plugin, declaration, deadline FROM coordinator_runs WHERE state = 'open' AND deadline < now()`. |
+| `run sweep: deleted N run rows closed more than D days ago` | Retention. | Nothing. |
+| `run sweep: the closed runs' rows past retention could not be deleted` | The deletion failed, or was not asked because the role lacks `DELETE` on `coordinator_runs` (the line says which); it is tried again in an hour. | Where the line names the role's missing `DELETE`, grant the `runs` group whole (`db/README.md`, "Grants for a capturing role"). Otherwise read the error in the line. |
+| `run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables` | The role was never given the `runs` group, which a plain `--grant` leaves out, or holds part of it (the read alone, say). Not a fault on a server that serves no plugin workflow: it has no run to close. It looks again every 5 minutes. | Nothing, or grant the group if this REST core is to serve workflows (the line gives the command), and restart it: a running server takes up to 5 minutes to see the grant, and sweeps nothing meanwhile. |
+| `run sweep: the runs' tables can be swept now` | A server that was idle found the tables, or the grant, at one of its looks. | Nothing. |
+| `run sweep: idle — this database lacks one or both of the runs' tables` | Migration 180 is not applied, or one of its two tables is gone. It looks again every 5 minutes. | Run the migrator. |
+| `run sweep: the tick failed: …; tried again in N s` | The database did not answer, or refused; the wait doubles to at most 320 s and is 5 s again once a tick runs. | Read the error. |
+| `run sweep: the leader lock was not let go` | A pooler in statement or transaction mode sits between the server and Postgres. | Point `DATABASE_URL` at Postgres itself. |
+
+Nothing opens a run outside the suites yet (SMD-5503), so on a brain today
+the sweep's silence, or its one idle line, is what to expect. A retention
+value that does not read is said once at start, before any of these lines:
+`OB1_RUN_RETENTION_DAYS="…" is not a whole number of days from 1 to 3650; no
+closed run's row is deleted until it is`. Where two REST cores share a
+database, each tick is made by whichever takes the lock, so the lines can be
+in either server's log.
+
+A call that never ends keeps its run open. Once the query above has found
+it, `SELECT pg_terminate_backend(<pid>)` ends its hold: the call is answered
+`RUN_HOLD_LOST`, what it had still to write may yet be written, and the run
+closes at the next tick.
+
+Nothing shows counts of runs yet: `brain_info` reads none. Until it does,
+`SELECT state, count(*) FROM coordinator_runs GROUP BY state`.
+
 The **vector mender** (`core/mend.ts`, SMD-2889) is what gives a thought with
 no vector its vector, by itself — one the provider did not answer for, one the
 gate refused, or one an import wrote bare. The REST core runs one (`api.ts`;
 `index.ts` did too until SMD-2287 PR 6b), every `OB1_VECTOR_MEND_INTERVAL` seconds (60 unless set, 1 to 86400;
 `0` or `off` for none), and a tick acts only while it holds a Postgres advisory
-lock (`ob1:vector-mender`) taken on a connection of its own, never the pool's,
+lock (`ob1:vector-mender`) taken on one connection apart from the pool's, which
+the run sweep's lock and work share (above),
 so one tick acts at a time across replicas. Each server
 keeps its own cursor, holds and log; the lock only takes turns, so a brain's
 two servers mend up to 8 rows a tick each (16 an interval), and a held row is
@@ -425,10 +481,14 @@ the header says when one does). Since migration 077 (SMD-2271) a thought with no
 ticket of its own is demoted too when every ticket it is about is finished:
 the keys in its topics, action items or session-summary header all Done,
 Canceled or Duplicate — or, naming none of those, three or more keys in its text, all
-finished — and no open ticket named anywhere in it. Each
+finished — and no open ticket named anywhere in it. Since migration 189 (SMD-5728)
+a thought whose valid window has ended is demoted too, and one whose stated start
+is still to come; an end still to come moves nothing, and a fact whose every
+superseder states a start still to come ranks as current until one starts. Each
 demoted hit says `↓ Ranked ×0.25 — completed` (or `canceled`, `duplicate`, `superseded`,
-`references settled work (SMD-…)` with the deciding keys; the structured reply's
-`demoted` carries the token `references_settled`),
+`expired`, `not started yet`, `references settled work (SMD-…)` with the deciding
+keys; the structured reply's `demoted` carries the tokens `not_started` and
+`references_settled`),
 and the header says how many of the window were demoted, how many carry a
 lifecycle and the latest sync among them — and, when the window held fewer
 current matches than asked for, that one past it may have been missed (raise
@@ -767,29 +827,88 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 
 `search_thoughts`, `search_thoughts_keyword`, `list_thoughts` and `fetch` give
 each result its `window`, migration 183's reading of the valid window 179 put
-on the row: `from` (its stated start, else when it was captured), `until`
+on the row: `from` (its stated start, else when it was captured; null where none is
+stated and it ended before that), `until`
 (when it stopped holding, null while open; where a pointer closed it, never
 before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
-returned all the same, and nothing ranks by it. Over MCP a closed window adds
+returned all the same, and the default search ranks nothing by it; under
+`prefer_current`, and in `plan_context`, one that has ended ranks lower, as does
+one whose stated start is still to come (189, SMD-5728). Over MCP a closed window adds
 `⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
-where the end is still to come), and `fetch`'s title carries `[expired <when>]`
-(or `[valid until <when>]`) after its other marks.
-`fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
-`closedBy` is the thought the window closed at, not the current replacement.
+where the end is still to come), or `— the end its writer stated` where that is
+what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
+`fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
+`[valid from <when>]` (`, until <when>` after it where it also ends) after its
+other marks.
+All four carry `supersededBy` beside it, the newest thought whose pointer
+names it, read from the pointers and so not waiting for the window pass:
+`search_thoughts`, `list_thoughts` and `search_thoughts_keyword` give it on
+every result (null where none does), with a `⚠ Superseded by a newer thought`
+line over MCP; `fetch` only on a superseded thought, its title then saying
+`[superseded by <id>]` before the settled mark (SMD-5664). A read of the
+pointers that fails gives none, and nothing says so (SMD-4639).
 The window closes at sleep's next window pass after a pointer is set, not with
 the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
 line says no thought names it (where a pointer was cleared, the next pass
 reopens it; an end written by hand is never queued, and stays). With sleep off
-no window closes. One read a page, after the page's own (`ob1_windows_of`,
+no pointer closes a window; a stated end (187, below) closes one with the write.
+One read a page, after the page's own (`ob1_windows_of`,
 whose rule `validity` writes out); where it fails every result carries
 `window: null` and the log says why, once a reason (a result whose thought
 went between the two reads carries it too), and over MCP the page says
 windows were not read (`[window not read]` in `fetch`'s title).
-`plan_context`'s hits and `search`'s results carry none. `validity` carries
-the same window beside the validity state, moving none.
+`plan_context`'s hits carry it too, with the same lines over MCP, where the
+compact value gives `window` only where it says something: it ended, or an end
+or a stated start is still to come (null when not read). `search`, which keeps
+ChatGPT's shape, gives a result its `window` in those cases alone and its title
+the marks `fetch`'s has, and `supersededBy` with `[superseded by <id>]` where a
+newer thought supersedes it (SMD-5728). The operator GUI's lists and its page
+for one thought say both. What a window says at an instant is one rule
+(`window-words.ts`). `validity` carries the same window beside the validity
+state, moving none.
+
+### valid_now and valid_at (SMD-2011 PR 2b)
+
+`search_thoughts` and `list_thoughts` take `valid_at`, a time (ISO-8601
+with its zone, or a date read as UTC midnight; a clock with no zone, or a
+zone's abbreviation, is refused), and `valid_now` (default false). They read
+each result's valid window at that instant, in valid time: a thought holds
+then when its window had begun (`from` at or before it; an undated thought is
+taken to have begun) and had not ended (`until` after it, or open). A window
+of no length holds at no instant. A time is read to the millisecond, and a
+bound with microseconds (a capture's `now()` carries them) is read, and
+labelled, rounded up to the next millisecond: the first at which the window
+holds, or no longer holds. So each instant is judged as the stored row would
+judge it.
+
+- `valid_at` alone keeps every result and marks each: `notValidAt` true for
+  one that did not hold then (over MCP a `⚠ Not valid at <time>` line), false
+  for the rest. The reply's `validAt` gives `{at, read, notValidAt}`: the
+  instant, how many results it judged, how many it marked.
+- `valid_now` leaves out what did not hold, at `valid_at`'s time or, without
+  one, now, and counts it: `validAt` gives `{at, read, hidden}`. On
+  `search_thoughts` it reads a window of min(100, 4 × limit) hits, as the
+  eligible mode does, so the page it keeps is full where the window holds
+  enough, and `validAt.window` gives the window's size; on `list_thoughts`
+  each page leaves them out, so a page may hold fewer than `limit`, or none,
+  while its cursor walks on. With `eligible` as well, the window is judged
+  first and the eligible rule judges what held; `leftOut` counts what that
+  rule left out.
+
+Over MCP a marked result says which side of its window the instant fell on,
+a result that held says so (its `⚠ Superseded` and `⚠ Expired` lines say what
+holds now), and a result whose pointer says superseded while its window is
+still open says the window pass has not closed it yet.
+
+A call that asks for either gets it or an error, never a page judged by
+nothing: a brain before migration 183, or one whose `ob1_windows_of` is closed
+to the server's role, answers an error. The window lags its pointer until
+sleep's window pass runs, so a thought superseded since holds until then; and
+this is valid time, not what the brain had learned by a time, which is
+`db/fold.ts --as-of` (docs/event-log-as-truth.md, "Time").
 
 ### The eligible mode (SMD-3900 PR 3)
 
@@ -859,7 +978,7 @@ up. `bun api.ts` serves it on `PORT` (default 8000).
 Required in every environment:
 
 ```
-MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run, coordinate (no caller's: n8n's and the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
+MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read at its report of a run's end alone, and needed by no stack until the coordinator dispatches runs; SMD-5501) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
 DATABASE_URL                 the brain's postgres:// connection string — the SQL store, the default
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
@@ -869,7 +988,7 @@ was read in its place while it was unset, so a box that also ran a vendored
 server on the SQL shim could set one name for both; the alias went with the
 shim (SMD-3216, SMD-4739 part 2).
 
-Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
+Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above), `OB1_RUN_RETENTION_DAYS` (whole days the REST core keeps a closed run's row, 1 to 3650; default 7: its run sweep, `core/run-sweep.ts`, closes each run of a plugin workflow that nothing else closed, at its deadline, and deletes a closed run's row this long after, and a value it cannot read deletes nothing, which the server says at start; SMD-5501, `docs/brain-coordinator.md`) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
 
 On a container these are ordinary environment variables.
 
@@ -1286,7 +1405,7 @@ thought that holds the statement**: `fetch` whole (PR 3c-1), and `search_thought
 (`parts-on.ts`). The `validity` read marks it too (PR 3c-3; Validity, below): migration 165's `thought_validity`
 makes the same read in the database. The accept supersedes and demotes nothing, and nothing ranks by a part: a
 search gives the same results, in the same order, with the same scores. A thought that another supersedes whole
-shows its parts all the same, and `fetch` does not name what supersedes it (SMD-4686).
+shows its parts all the same, and each of these reads names what supersedes it beside them (`supersededBy`).
 
 - **On `fetch`, `settled`** rides only where the thought holds one: the first 20 parts in the order its text says
   them, with `settledMore` for the rest. No tool lists the rest of one thought's parts yet (SMD-4685).
@@ -2630,7 +2749,7 @@ reach it, each over REST and MCP alike:
 | --- | --- | --- | --- |
 | `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy, provenance}` |
 | `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
-| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
+| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…&include_text=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`, the copy carrying `title` and `description` with `include_text`, over REST alone (an MCP answer leaves both out); without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
 
 - **Who may approve.** A key with write scope that is of operator kind, or one the
   operator named a decider (`declare_approval_decider`, by psql). The write scope is
@@ -2653,10 +2772,28 @@ reach it, each over REST and MCP alike:
 - **Reading.** One ticket's read holds its open approvals and its newest 100 closed ones;
   the listing pages every ticket's open approvals 1000 at a time, the newest first, read on
   with `before_seq` set to `nextBeforeSeq`. Each approval says whether it is `live` (open,
-  its agent a decider now and holding a key not revoked), why not (`notLive`), and whether
+  its agent a decider now and holding a key not revoked, and for a decider not of operator
+  kind its text held to the provenance rules below), why not (`notLive`), and whether
   its hashes match the brain's copy now (`matchesCopy`). A withdrawn declaration, or an
   agent's last key revoked, suspends its approvals until it is declared again or holds a
   key again.
+- **The copy's text (SMD-5658).** With `ticket` and `include_text`, the copy carries the
+  `title` and `description` its hashes are of (`description` null where Linear holds none,
+  which hashes as the empty string), so a client with no Linear key, the operator GUI, can
+  show the text and pin the hashes it computes from what it showed. The store reads them from
+  board-sync's canonical of the issue in `thought_sources` (the server group's SELECT since
+  059) in the same statement as `ticket_approvals`, so from the same snapshot, and only where
+  174 found a readable copy; the reader holds the text to the copy's hashes, and a text
+  another hash is of is a fault, never shown. The text is the ticket's words
+  as Linear holds them, of any length: it is served over REST alone, to a client that shows
+  it to a person. An MCP answer carries neither field, in its lines or its value
+  (`structuredContent`, which some clients hand the model alone), and its lines say REST
+  serves them: an agent reads a ticket's words in its board-sync thought, with the trust its
+  writer has, or in Linear. A pin computed from this text proves the copy did not change
+  between showing and approving, not that Linear still holds it: the runner compares with
+  Linear's text at each tick. `include_text` without `ticket` is refused
+  (`REFUSED_APPROVAL_INPUT`, `include_text`): the listing would carry every approved ticket's
+  whole text.
 - **Provenance (migration 176, SMD-5001).** A decider not of operator kind approves only
   text whose provenance is trusted: refused `REFUSED_UNTRUSTED_TEXT` otherwise, and its
   approval's answer carries the class as `provenance`. In the read, such an approval is
@@ -2669,6 +2806,27 @@ reach it, each over REST and MCP alike:
   operator's vouch, or a record citing trusted sources); the operator's own approval of
   the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
   stored on the approval and the kind now.
+- **The agent decider's rule (migration 185, SMD-5605).** Text trusted by its sources is
+  approved by a decider not of operator kind only when an operator key has an open record
+  of its sources, the decider's own agent has none, and no ticket any of its counted
+  records cites has text that breaks either: refused `REFUSED_AGENT_DECIDER_RULE`
+  otherwise. In the read, such an approval is not live (`no_operator_record`,
+  `decider_recorded_text`, `cited_ticket_breaks_rule`) while the rule does not hold. An
+  agent's records alone, whatever they cite, never make a text an agent decider may
+  approve: an agent manipulated by outside text could otherwise cite any trusted thought
+  or ticket. A text the operator vouched for is approved as before. The second condition
+  counts the decider's agent's open record, and a record that agent wrote that 176 would
+  class outside and closed itself (withdrew, or replaced with its own), so the decider
+  cannot clear its own agent's finding and then approve. A record of trusted sources that
+  agent withdrew counts for nothing, nor one another key withdrew. What the operator does
+  for each word: `no_operator_record`, record the text's sources with an operator key,
+  vouch for it, or approve the ticket; `decider_recorded_text`, vouch for the text,
+  approve the ticket, or, where the decider's record is open, withdraw it; and
+  `cited_ticket_breaks_rule`, vouch for each ticket named (an operator's record of a
+  ticket mends it only where the decider's own agent has no record of that ticket), vouch
+  for this text, or approve the ticket. A decider meant to approve tickets sessions file
+  is best an agent of its own: a session's open record made with the decider's agent bars
+  it.
 
 Their refusals:
 
@@ -2681,6 +2839,7 @@ Their refusals:
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
 | `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP the value keeps each entry's `record` id, `kind`, `writer` and a `ref` in a shape 176 checks (a sha, a pull request, a uuid, a ticket key); any other ref and every reason are nulled there, and the text quotes the first three entries whole. |
+| `REFUSED_AGENT_DECIDER_RULE` | 403 | Migration 185 (SMD-5605): a decider not of operator kind approving text trusted by its sources that breaks the agent decider's rule. `rules` names which: `no_operator_record` (no operator key has an open record of the text's sources), `decider_recorded_text` (the decider's own agent has one open, or closed itself one that 176 would class outside; `recordIds` holds their ids, the first 10) and `cited_ticket_breaks_rule` (a ticket any counted record of the text cites has text that breaks the rule itself; `tickets` names the first 10). A text the operator vouched for breaks none. Asked after `REFUSED_UNTRUSTED_TEXT`, which refuses a text not trusted first. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the
@@ -2986,11 +3145,13 @@ argument writes it and two tools read it, over REST and MCP alike:
 
 A write that declares its content inferred names the thoughts it was inferred from, or
 is refused (migration 184). `capture_thought` and `update_thought` take three arguments
-for it, over REST (in the body) and MCP alike:
+for it, and since 188 a fourth, `acquisition` (SMD-3895), over REST (in the body) and MCP
+alike:
 
 | Argument | Takes | What it does |
 | --- | --- | --- |
 | `stance` | `stated`, `retrieved` or `inferred` | recorded on the write's audit event; `inferred` must rest on something |
+| `acquisition` | `observed`, `reported`, `copied`, `inferred` or `unknown` | how the content was obtained, recorded beside the stance (`thought_audit.acquisition`); `inferred` must rest on something, as an inferred stance must |
 | `cites` | thought ids, or the client_key a thought keeps, up to 200 | what an inferred write rests on, beside `derived_from` and a support record's sources |
 | `allow_ungrounded` | `true` | lets an inferred write with nothing it rests on in the brain land, loudly |
 
@@ -3004,27 +3165,144 @@ for it, over REST (in the body) and MCP alike:
   before any model call, and nothing is written.
 - **Refusals:** a `cites` entry that is no id, `REFUSED_CITES_SHAPE` (400); one naming
   no thought, `CITES_MISSING` (422, its `positions`). A capture-only key may declare
-  `stated` or `retrieved`; `inferred`, `cites` and the override are refused it
+  `stated` or `retrieved`, and any acquisition but `inferred`; `inferred` (as a stance
+  or an acquisition), `cites` and the override are refused it
   (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
   a thought it named exists.
-- **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
-  declared a stance or cites (`stance` null for cites alone). Over MCP a capture's reply
+- **The reply** carries `grounding: {stance, acquisition, restsOn, ungrounded}` when the
+  write declared a stance, an acquisition or cites (each of `stance` and `acquisition`
+  null where it declared none). Over MCP a capture's reply
   says it on a line of its own, the override's starting `Note:`; an edit's says it in
   the parentheses of its `Updated …` line. The audit event keeps the stance and what
   the write rests on, and only it: `thought_impact` and a delete's citation guard
   follow support records, so a write that should be re-checked when a source is
   corrected gives one (`support`); the reply says "citing N thoughts"; an inferred
   event with no cites is one the override let through, which nothing else writes.
-- **An edit** with a stance or cites and nothing else to change is recorded as a
-  restatement: an audit event with an empty diff (046), the text left as it is. An
-  empty `cites` declares nothing.
+- **An edit** with a stance, an acquisition or cites and nothing else to change is
+  recorded as a restatement: an audit event with an empty diff (046), the text left as
+  it is (migration 188 counts an acquisition a declared event, as 046 counts a stance).
+  An empty `cites` declares nothing. An `acquisition` beside a support record alone is
+  an edit, as a stance is, the record's sources its cites. A reader's re-capture of a
+  text already held, declaring an acquisition, records it the same way; a capture-only
+  key's re-capture leaves the row as it is.
 - **A support record refused after the thought** (`SOURCE_MOVED`, `THOUGHT_MOVED`)
   leaves the write grounded on the sources it named: the event records what the write
   claimed to rest on, and the reply's `support` says the record was not written.
 - **A write declaring no stance** is refused nothing new, and sends no stance.
 - Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
   without the rule back, and fails where 184's validator stands without
-  `ob1_write_event_grounded`; 046's remedy names 184 last.
+  `ob1_write_event_grounded`; 046's remedy names 184, then 187. Its `acquisition` row
+  warns where 188's column stands and a by-hand file put back a body without it, naming
+  each; every remedy naming a file that holds one of those bodies names 188 after
+  everything, 187 included.
+
+### Upstream entries (SMD-3895 PR 2)
+
+Where a thought's content came from (migration 190): its upstream entries, each a kind
+(`url`, `document`, `dataset`, `instrument`, `import` or `thought`), a ref, and where
+given a version and when it was observed. An argument writes them and two tools read
+and close them, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `capture_thought`'s `upstreams` | `POST /v1/thoughts`, in the body | capture (a capture-only key: no `thought` or `import` entry) | the capture's value with `upstreams`: record_thought_upstreams's answer or the server's UNAVAILABLE, or null when none was sent or a client_key matched a thought holding other text |
+| `update_thought`'s `upstreams` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `upstreams`; `upstreamsOnly` when it came alone (or beside `support` alone) |
+| `thought_upstreams` | `GET /v1/thoughts/{id}/upstreams` | read | `{thoughtId, found, forgottenAt, entries, history, more}` |
+| `withdraw_upstream` | `POST /v1/upstreams/{id}/withdraw`, `reason` in the body | write | `{outcome: withdrawn \| nothing_to_withdraw, entry}` |
+
+- **The status is the brain's.** `asserted` for any key's word, an `import` entry
+  naming the thought's own source row too; `unknown` for a write naming no key;
+  `verified` only for the brain's own import entry, which its importers write. A status
+  the caller sends that differs is kept beside it (`askedStatus`).
+- **Each key owns its set**, read by its agent id, or by its name where none was
+  recorded (a new key given an old key's name takes none of the entries the old key's agent id wrote). Sent again the same in
+  every field (kind, ref, version, `observed_at`, the status asked), an entry is kept;
+  one the key no longer sends is closed `replaced`; another key's entries are never
+  touched; an empty list closes the key's open ones. `withdraw_upstream` closes one
+  entry, `withdrawn` (into the history) or `unavailable` (kept among the thought's
+  upstreams, marked, and in the key's set: sent again, it stays so; it cannot be
+  reopened): an operator key any, any other key its own and never the brain's own
+  (`REFUSED_UPSTREAM_NOT_YOURS`,
+  403, naming the writer and whether the entry is the brain's own, the reply saying how to record the source in one's own set).
+- **A verified import is the brain's own**, one per source and in no key's set: the
+  import path (the board sync and the importers) writes it from the thought's source
+  row, closes one that no longer matches, on this thought or on one a take left, and
+  never re-creates one an operator withdrew or marked unavailable, of that source at that
+  hash on that thought (a new hash is a new entry, and so is a take of the source to
+  another thought); one it replaced itself is written again when the source comes back
+  to that hash (a revert, a take back).
+- **Refused before anything is written.** `observed_at` is a day (its UTC midnight) or
+  a time with its zone, and a time there is. Anything else, a NUL in a ref, a ref on two
+  lines (an import's identity excepted), a `thought` ref that is no id, an `import` ref that is no `<system>:<identity>`,
+  and two entries of one kind, ref and version in one list are refused by the schema
+  (`REFUSED_INPUT`), nothing written.
+- **History keeps a ref whole.** A withdrawn or replaced entry stays readable in
+  `thought_upstreams`' history: a ref that holds a secret (a URL with a token) is removed
+  by deleting or forgetting its thought, nothing else.
+- **Written after the thought**, in a transaction of its own, as a support record is:
+  refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the
+  server's `UNAVAILABLE` (a raise, its reason one of the server's words) are values beside
+  a write that stands. Alone, an edit of `upstreams` is refused `NOT_FOUND` for no
+  thought, whatever the brain would say of its entries, and checks `if_unchanged_since` as `support` alone
+  does; such an edit whose entries the brain refuses answers 200 with the refusal in
+  its `upstreams`, as `support` alone does.
+- **A capture-only key's re-capture** of a text already held writes its entries on that
+  thought too; the reply's counts tell it only whether its own earlier entries still
+  stand there. It cannot read or withdraw entries: it changes its set by capturing the
+  same text again with its new list.
+- **A capture-only key** may send a url, a document, a dataset or an instrument, each
+  asserted, its scope `capture`; a `thought` entry (whether one exists is a reader's to
+  learn) or an `import` entry (the brain's own source row) is refused
+  `REFUSED_UPSTREAMS_SCOPE` (403, naming the kind) before anything is written.
+- **Marks are read, never stored**: `gone` or `forgotten` for a thought entry whose
+  thought is not there, `moved` for a verified import that is no longer its thought's
+  source row (the canonical changed, the identity taken by another thought, or the row
+  gone), `unavailable`. A thought's entries go with it when it is deleted or forgotten.
+  MCP's structured value for a capture or an edit gives each entry's id and words, its `ref` where it is an id
+  (a URL or a name is nulled there, as every caller's free text is); the reply's text,
+  and the structured value of `thought_upstreams` and of a withdrawal, carry every ref whole.
+- **Imports.** The board sync and the importers keep the thought's own import as a
+  verified entry after its source row (`ingest-structure.ts`, 190's
+  `record_import_upstream`), the run's key the writer of a new one; migration 190
+  backfilled one for every source row, its writer named `migration 190`, which the next
+  import of a moved source replaces.
+- A role without the support group's grants on `thought_upstreams` writes no entries
+  beside a capture or an edit (the reply's `upstreams` `UNAVAILABLE`,
+  `no_upstreams_grant`), and an edit of `upstreams` alone, `thought_upstreams` and
+  `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the
+  table and the grants: before 190 a skip, a function or the table missing where 190 stands a failure, a grant missing a warning.
+
+### A stated valid window (SMD-2011 PR 3)
+
+`capture_thought` and `update_thought` take `valid_from` and `valid_until`, when what
+the thought says began and stopped being true (migration 187), over REST (in the
+body) and MCP alike. Each is a time with its zone, a day (its UTC midnight, so a fact
+true through 31 May ends at 1 June), or a local time and its IANA region
+(`2026-03-01T10:00 Europe/London`), which Postgres resolves (an hour a clock change
+skips is read an hour on, one it repeats as the later), kept to the millisecond; a
+clock with no zone, or a zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
+
+- **Where the window closes:** at the stated end or the earliest start among the
+  thoughts that supersede it, whichever comes first. The stated end is kept
+  (`stated_until`) when the other comes first, and the window reopens to it when the
+  pointer is cleared. A stated end is applied with the write; a pointer's by sleep's
+  window pass.
+- **An edit** leaves an end it does not name and clears one given null. A start after
+  the window's end moves the end with it. An end before the start the thought states is
+  refused, `REFUSED_WINDOW_ORDER` (422, `standing` true), as are two ends out of order.
+  The reply's `window` is what the edit left: `from`, `until`, `closedBy`, `fromStated`,
+  `untilStated`, `statedUntil`, `endMoved` and `endDropped` (an end written to the row by
+  hand, which a start past it drops).
+- **A capture's** window is recorded on a new thought; text already held keeps its own,
+  as it keeps its provenance. The reply's `window.written` says which to a key that can
+  read, and is null (`why`: `not_told`) to one that cannot; its `from` and `until` are the
+  ends as the database read them.
+- **Any key may state one:** it says nothing of the brain.
+- **A passed end** is a label on the default reads. It leaves the validity state and
+  `eligible` as they were; `valid_now` and `valid_at` read it, and `prefer_current`
+  and `plan_context` rank it lower (189). A fact that ended before its capture, with no start
+  stated, has `from` null and is taken to have begun.
+- A brain before 187 records the ends on the audit event alone, and the reply says so.
 
 ### What correcting a thought touches (SMD-3897)
 
@@ -3511,7 +3789,21 @@ stored in the same write").
   enabled plugin with tables adds a pool of two of its own, opened at its first
   call (SMD-2310), so what a plugin's SQL leaves on a session never meets a core
   query: a server's budget is `OB1_PG_POOL` plus two per such plugin, and the
-  stack runs two servers.
+  stack runs two servers. The REST core adds a second pool of `OB1_PG_POOL`
+  connections, opened at a run's first call (SMD-5501): each call a run makes
+  holds the run's row on one of them for as long as the call runs, model calls
+  included. So a REST core runs at most `OB1_PG_POOL` run calls at once, and a
+  run's call past that waits for one to end. A third pool, of two connections,
+  is the one a run's close, a retry's new handle and the coordinator's report
+  of an end use, opened at the first of them: each keeps a connection while it
+  waits for its run's calls in flight, so two that wait keep the others queued
+  for up to their waits. The run sweep works through the one connection its
+  leader lock and the vector mender's are on, opened at its first tick a few
+  seconds after the server starts: it looks there every 5 s, or every 5
+  minutes where it is idle, on a brain that runs no workflow too
+  ("The run sweep", above). The REST core's budget is twice
+  `OB1_PG_POOL` and two more, plus two per such plugin, beside that one
+  connection.
 - **Auth is unchanged**, which means it is still a single shared key accepted from
   a header or a `?key=` query parameter. Moving runtimes does not improve that; see
   [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).

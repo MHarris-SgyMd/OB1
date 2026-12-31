@@ -11,7 +11,7 @@
 import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAIM_BRANCH_MAX, brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken } from "./claims.ts";
+import { CLAIM_BRANCH_MAX, brainBase, brainReady, claimWork, claimsDir, deleteToken, lapseBound, listTokens, mayHaveLapsed, othersSinceLapse, readToken, releaseClaim, renewClaim, stampWaiting, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 
 /** A minimal Config with a REST URL, enough for the claim calls (the rest is unused here). */
@@ -257,6 +257,25 @@ export async function selfCheck(): Promise<number> {
       // The markdown-escaped form, which a server's message can carry: masked here as in a PR's text (SMD-4325).
       const esc = await claimWork(stub(() => ({ status: 400, body: { code: "REFUSED_CLAIM_INPUT", message: "leaked wc\\_" + "d".repeat(64) } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l" });
       ok(esc.kind === "refused" && esc.detail.includes("wc_…") && !esc.detail.includes("d".repeat(10)), "the markdown-escaped wc\\_ form is masked in the detail too");
+    });
+
+    await section("the lapse rule step 0 and a round before its push read alike (SMD-5327 PR 2c-3a review pass 2)", () => {
+      const t = (iso: string): number => Date.parse(iso);
+      ok(lapseBound({ leaseEnd: "2026-12-22T00:00:00.000Z", startedAt: "2026-12-01T00:00:00.000Z" }) === t("2026-12-22T00:00:00.000Z"), "the bound: the lease's end as the record last knew it");
+      ok(lapseBound({ startedAt: "2026-12-01T00:00:00.000Z" }) === t("2026-12-02T00:00:00.000Z") && lapseBound({ leaseEnd: "not a time", startedAt: "2026-12-01T00:00:00.000Z" }) === t("2026-12-02T00:00:00.000Z"), "never known, or not a time: the run's start plus a day");
+      ok(Number.isNaN(lapseBound({ startedAt: "not a time" })), "neither reads: no bound (NaN)");
+      const b = t("2026-12-22T00:00:00.000Z");
+      ok(mayHaveLapsed(b, b + 1) && !mayHaveLapsed(b, b) && !mayHaveLapsed(b, b - 1), "may have lapsed only past the bound, not at it");
+      ok(mayHaveLapsed(NaN, b), "a bound that can't be read: may have lapsed");
+      const row = (id: string, claimedAt: string, renewedAt: string | null = null) => ({ id, claimedAt, renewedAt });
+      const own = row("own", "2026-12-20T00:00:00.000Z", "2026-12-22T12:00:00.000Z");
+      const ids = (xs: { id: string }[]): string => xs.map((x) => x.id).join();
+      ok(ids(othersSinceLapse([own], "own", b)) === "", "the runner's own claim, renewed since the bound, is never another's");
+      ok(ids(othersSinceLapse([own, row("made", "2026-12-22T06:00:00.000Z")], "own", b)) === "made", "another made since the bound counts");
+      ok(ids(othersSinceLapse([own, row("renewed", "2026-12-19T00:00:00.000Z", "2026-12-22T06:00:00.000Z")], "own", b)) === "renewed", "another renewed since the bound counts, made before it");
+      ok(ids(othersSinceLapse([own, row("old", "2026-12-19T00:00:00.000Z", "2026-12-21T00:00:00.000Z"), row("at", "2026-12-19T00:00:00.000Z", "2026-12-22T00:00:00.000Z")], "own", b)) === "", "another made and renewed before the bound, or renewed at it exactly, doesn't");
+      ok(ids(othersSinceLapse([own, row("after", "2026-12-21T00:00:00.000Z"), row("before", "2026-12-19T00:00:00.000Z")], "own", NaN)) === "after", "no bound that reads: since the runner's own claim was made");
+      ok(ids(othersSinceLapse([row("a", "2026-12-19T00:00:00.000Z"), row("b", "2026-12-01T00:00:00.000Z", null)], "own", NaN)) === "a,b", "no bound that reads and the runner's own not listed: every other claim");
     });
 
     await section("the token files round-trip, owner-only, never through a link", () => {

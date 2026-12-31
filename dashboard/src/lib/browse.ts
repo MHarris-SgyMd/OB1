@@ -41,6 +41,8 @@ export type BrowseQuery = {
 	said_by?: TrustWord;
 	min_trust?: TrustWord;
 	days?: number;
+	/** A key the thought's metadata holds at its top level, whatever its value (SMD-5527): sent as given, for the core's rule. */
+	has_metadata?: string;
 	sort: 'newest' | 'oldest';
 	limit: number;
 	/** The cursor this page starts after, as the previous page gave it; absent on the first page. */
@@ -52,7 +54,7 @@ export type BrowseQuery = {
 };
 
 /** The filters alone, for the form and for the links that keep them. */
-export const FILTER_KEYS = ['type', 'topic', 'person', 'actor', 'said_by', 'min_trust', 'days'] as const;
+export const FILTER_KEYS = ['type', 'topic', 'person', 'actor', 'said_by', 'min_trust', 'days', 'has_metadata'] as const;
 
 /**
  * A free-text filter: trimmed, cut at TEXT_MAX, and without NUL, which no
@@ -64,10 +66,20 @@ const text = (v: string | null, max = TEXT_MAX) => {
 };
 const trust = (v: string | null): TrustWord | undefined => (TRUST_WORDS as readonly string[]).includes(v ?? '') ? (v as TrustWord) : undefined;
 /**
+ * A metadata key (SMD-5527): trimmed, as a typed filter is, and empty is unset; otherwise sent as given, a NUL
+ * included, so the core's rule decides it. A key it refuses is its refusal on the page, never the list of a key
+ * the GUI made of it (one cut at 64, or with a character dropped). Cut only at TEXT_MAX, which the core refuses as well.
+ */
+const metadataKey = (v: string | null) => {
+	const t = v?.trim();
+	return t ? t.slice(0, TEXT_MAX) : undefined;
+};
+/**
  * A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page
  * rather than sent. One rule for the lists whose cursor has that shape, this one and the settled parts page (the
- * change feed's cursor is an audit row's id, read by a pattern of its own). The module's own, not exported (review
- * pass 6): a list that read its cursor by the shape alone would read it untrimmed, which is what cursorIn mended.
+ * change feed's cursor is an audit row's id, read by params.ts's changeCursorIn, which trims it as cursorIn trims
+ * these: SMD-4836). The module's own, not exported (review pass 6): a list that read its cursor by the shape alone
+ * would read it untrimmed, which is what cursorIn mended.
  */
 const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
 /**
@@ -88,7 +100,8 @@ export const cursorIn = (v: string | null | undefined): string | undefined => {
  * filter it cannot hold is dropped, a page size past 1–PAGE_MAX is the default,
  * and a cursor of the wrong characters starts the list again. A cursor of the
  * right characters the core does not read (made under the other sort, or
- * altered) is the core's to refuse, which the page says in words.
+ * altered) is the core's to refuse, which the page says in words; so is a
+ * metadata key outside the core's rule (SMD-5527).
  */
 export function readBrowse(params: URLSearchParams): BrowseQuery {
 	const days = Number(params.get('days'));
@@ -105,6 +118,7 @@ export function readBrowse(params: URLSearchParams): BrowseQuery {
 		min_trust: trust(params.get('min_trust')),
 		// The core takes up to 365,000 days; a whole number of them here.
 		days: Number.isInteger(days) && days >= 1 && days <= 365_000 ? days : undefined,
+		has_metadata: metadataKey(params.get('has_metadata')),
 		sort: params.get('sort') === 'oldest' ? 'oldest' : 'newest',
 		limit: Number.isInteger(limit) && limit >= 1 && limit <= PAGE_MAX ? limit : DEFAULT_PAGE_SIZE,
 		after,
@@ -141,6 +155,13 @@ function address(path: string, q: BrowseQuery, after: string | undefined, trail:
 }
 
 /**
+ * The first page's address for these filters, sort and size: no cursor and no trail. What First page opens, and the
+ * way back the error page offers from a cursor the core refused (SMD-4650: that link was the bare path, so a filtered
+ * list came back unfiltered at the default size).
+ */
+export const browseFirstOf = (path: string, q: BrowseQuery): string => address(path, q, undefined, []);
+
+/**
  * The links around a page: the next (from the core's cursor, with this page's
  * own cursor pushed onto the trail), the previous (the trail's last, or the
  * first page), the first page — each keeping the filters — and the first page
@@ -154,7 +175,7 @@ export function pageLinks(path: string, q: BrowseQuery, next: string | null) {
 	return {
 		next: next ? address(path, q, next, onFirst ? [] : [...q.trail, q.after!], q.cut) : null,
 		previous: onFirst || (q.cut && behind === undefined) ? null : address(path, q, behind, q.trail.slice(0, -1), q.cut),
-		first: onFirst ? null : address(path, q, undefined, []),
+		first: onFirst ? null : browseFirstOf(path, q),
 		clear: address(path, q, undefined, [], false, true),
 	};
 }

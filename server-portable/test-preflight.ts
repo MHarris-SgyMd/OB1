@@ -8,7 +8,8 @@
  * MCP handshake, and failed only on the first real tool call.
  *
  * Runs preflight as a subprocess so real exit codes are observed; [1k] and [1l]
- * run check modules and the report in-process instead (SMD-4720). The
+ * run check modules and the report in-process instead (SMD-4720), and [1m]
+ * reads the restart commands the workers rows print (SMD-4584). The
  * connectivity cases need DATABASE_URL; without one they are skipped, not
  * silently passed.
  *
@@ -34,11 +35,13 @@ import { consolidateKey } from "./consolidate.ts";
 import { consolidatePassKey } from "./consolidate-decide.ts";
 import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
-import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
+import { apply039, bytesText, memoryRows, memorySizing, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
+import { restartCommand } from "../db/pass-remedies.mjs";
 import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
 import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
+import { COORDINATOR_UP, RUNNER_UP, retagFollowerStart } from "./preflight/schema/workers.ts";
 import { check as checkDeep } from "./preflight/deep.ts";
 import { check as checkTier } from "./preflight/tier.ts";
 import { report as preflightReport } from "./preflight/report.ts";
@@ -238,6 +241,15 @@ if (want("1k")) {
   const embLocal = knobs({ ...hosted, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "https://chat.example.invalid/v1", OB1_CHAT_API_KEY: "c" });
   assert(chatLocal[0]?.status === "warn" && /chat takes every one/.test(chatLocal[0].detail) && embLocal[0]?.status === "ok" && !/takes every one/.test(embLocal[0].detail),
          `…only where the chat endpoint is the local one: declared local alone it warns, beside a local embeddings endpoint it does not (${chatLocal[0]?.status}, ${embLocal[0]?.status})`);
+  // The runs' retention (SMD-5501 PR 2): a row only when set; a value the REST core cannot read warns that no closed run's row is deleted until it reads.
+  const kept = knobs({ OB1_RUN_RETENTION_DAYS: "30" });
+  const keptOne = knobs({ OB1_RUN_RETENTION_DAYS: " 1 " });
+  const unread = knobs({ OB1_RUN_RETENTION_DAYS: "a week" });
+  assert(kept.map((r) => `${r.name}: ${r.status}`).join(", ") === "run retention: ok, background slots: ok" && /^30 days \(OB1_RUN_RETENTION_DAYS\) — the REST core's run sweep deletes a run's row that long after the run closed/.test(kept[0].detail)
+         && /^1 day \(OB1_RUN_RETENTION_DAYS\)/.test(keptOne[0].detail)
+         && unread[0].name === "run retention" && unread[0].status === "warn" && /^OB1_RUN_RETENTION_DAYS="a week" is not a whole number of days from 1 to 3650; no closed run's row is deleted until it is \(unset, they are kept 7 days\)$/.test(unread[0].detail) && /whole days from 1 to 3650, or unset it for 7\. Until then the REST core closes runs as before and deletes no closed run's row\.$/.test(unread[0].fix ?? "")
+         && knobs({ OB1_RUN_RETENTION_DAYS: "5000" })[0]?.status === "warn",
+         `the runs' retention: its row only when set, the days it reads, and a warning for a value it cannot read or past its range, under which nothing is deleted (${JSON.stringify([kept[0]?.detail.slice(0, 40), keptOne[0]?.detail.slice(0, 30), unread[0]?.detail])})`);
   // The context trims the environment as the server does, and a shared endpoint is one object in it, which rows
   // compare by identity (review pass 2). The mender's row echoes the value it cannot read, so it shows the trim; the
   // grace's and the slots' parsers trim on their own, so they would not (review pass 3).
@@ -293,12 +305,77 @@ if (want("1l")) {
          `…and decide mode's URL with no decider warns that nothing asks it, before the jev tier's row (${JSON.stringify(urlAlone)})`);
 }
 
+if (want("1m")) {
+  console.log("\n[1m] Each restart command the workers and sleep rows print pastes as it is: bash -n reads every one (SMD-4584)");
+  // restartCommand (db/pass-remedies.mjs) gives the restart those rows print, for each worker and job. Its commands are
+  // read as a reader reads them: from each head (podman compose, cd db, bun) to the first comma, semicolon or full stop
+  // that a space or the text's end follows. A note in parentheses inside one, a consolidate or re-tag follower's job,
+  // made bash refuse the paste ("syntax error near unexpected token '('"), so each runs through bash -n, syntax only.
+  const commandsIn = (text: string) => [...text.matchAll(/(?:podman compose |cd db && |bun )[^]*?(?=[,.;] |[,.;]?$)/g)].map((m) => m[0]);
+  const parses = (command: string) => {
+    const r = Bun.spawnSync(["bash", "-n", "-c", command], { stdout: "ignore", stderr: "pipe" });
+    return { code: r.exitCode, said: r.stderr.toString().trim() };
+  };
+  // The probe can fail: each restart of that shape, as it was printed before this change, is refused.
+  for (const before of [
+    "cd db && bun retag.ts --url $DATABASE_URL --follow (its job, retag:stub-meta@p1, follows OB1_METADATA_MODEL and the prompt version)",
+    "from a checkout, cd db && bun consolidate.ts --url $DATABASE_URL --follow (its job, consolidate:qwen2.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL)",
+    "from a checkout, cd db && bun extract-entities.ts --url $DATABASE_URL --follow --job my-job (drop --job when OB1_METADATA_MODEL or the prompt version has changed since)",
+    "(docker compose alike; from a checkout, cd db && OB1_PASSES=board-sync bun coordinator.ts, or one pass: bun sync-linear.ts --url $DATABASE_URL)",
+  ]) {
+    const refused = commandsIn(before).map(parses).filter((p) => p.code !== 0);
+    assert(refused.length === 1 && /syntax error/.test(refused[0].said), `a restart as it was printed is refused by bash -n (${before.slice(0, 70)}…: ${refused.map((p) => p.said).join(" | ")})`);
+  }
+  // Every branch, with each kind of job it takes, and the number of commands it prints.
+  const cases: [Parameters<typeof restartCommand>[0], string | null, number][] = [
+    ["sleep", null, 2], ["board-sync", null, 3],
+    ["extract", null, 2], ["extract", "extract:qwen2.5:7b@p2", 2], ["extract", "my-job", 2],
+    ["consolidate", null, 2], ["consolidate", "consolidate:qwen2.5:7b@p3", 2], ["consolidate", "consolidate:h2o+qwen2.5:7b@p4d6", 2],
+    ["retag", null, 1], ["retag", "retag:stub-meta@p1", 1],
+    ["reembed", null, 1], ["reembed", "reembed:nightly", 1], ["reembed", "nightly", 1], ["reembed", "reembed:stub-embed@1024", 1],
+  ];
+  for (const [worker, job, count] of cases) {
+    const text = restartCommand(worker, job);
+    const commands = commandsIn(text);
+    const refused = commands.map((c) => ({ c, ...parses(c) })).filter((p) => p.code !== 0);
+    // Inside a row's words, as workers.ts prints it, the same commands: its words after the restart do not run on into one.
+    const inRow = commandsIn(`has not stamped for 10 min: start it again — ${text}. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:x'.`);
+    // A consolidate or re-tag follower's job is named in a sentence after the command, an extraction follower's is its --job.
+    const jobAt = job === null || worker === "reembed" ? true
+      : worker === "extract" ? commands.at(-1)?.endsWith(` --job ${job}`) === true
+      : text.includes(`. Its job, ${job}, follows `) && !commands.some((c) => c.includes(job));
+    assert(commands.length === count && refused.length === 0 && JSON.stringify(inRow) === JSON.stringify(commands) && jobAt,
+           `${worker}${job === null ? "" : ` (${job})`}: its ${count} command(s) each pass bash -n, read the same inside a row's words${job === null || worker === "reembed" ? "" : worker === "extract" ? ", the job its --job" : ", the job named after them"} (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((p) => `${p.c} — ${p.said}`).join(" | ")}` : ""})`);
+  }
+  // The workers rows' other restarts. A re-tag follower they do not retire is started by retagFollowerStart, not
+  // restartCommand (review pass 1): its whole text is the command, under this configuration's model or the model of the
+  // key a follower here runs, named as one shell word — a space, a quote and a semicolon in it included. A name with a
+  // punctuation mark and a space in it is no command a reader can tell from the prose, so only bash -n reads that one.
+  for (const [keyModel, metaModel] of [[null, "stub-meta"], ["stub-meta", "stub-meta"], ["tag-model", "stub-meta"], ["tag model", "stub-meta"], ["it's; a model", "stub-meta"]] as const) {
+    const start = retagFollowerStart(keyModel, metaModel);
+    const p = parses(start);
+    const named = keyModel !== null && keyModel !== metaModel;
+    const inRow = commandsIn(`has not stamped for 10 min: start it again — ${start}. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:x'.`);
+    assert(p.code === 0 && start.endsWith(" bun retag.ts --url $DATABASE_URL --follow") && start.includes("OB1_METADATA_MODEL=") === named
+             && (/[,.;] /.test(start) || JSON.stringify(inRow) === JSON.stringify([start])),
+           `a re-tag follower's start${named ? ` under ${keyModel}` : ""} passes bash -n, whole, and reads the same inside a row's words (${start}${p.code ? `; refused: ${p.said}` : ""})`);
+  }
+  // The coordinator's and the import runner's, which the tasks and slot relay rows print: the command before ", with".
+  for (const [what, up] of [["the coordinator's", COORDINATOR_UP], ["the import runner's", RUNNER_UP]] as const) {
+    const commands = commandsIn(up);
+    const refused = commands.map(parses).filter((r) => r.code !== 0);
+    assert(commands.length === 1 && refused.length === 0 && up.startsWith(`${commands[0]}, with `),
+           `${what} restart is one command, which passes bash -n (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((r) => r.said).join(" | ")}` : ""})`);
+  }
+}
+
 if (want("2")) {
   console.log("\n[2] A short raw access key is refused (SMD-2309)");
   const base = { ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OPENROUTER_API_KEY: "k", MCP_ACCESS_KEYS: undefined };
   const r = await run({ ...base, MCP_ACCESS_KEY: "short" });
   assert(/✗\s+access key strength\s/.test(row(r.out, "access key strength")) && /alone opens the endpoint/.test(r.out), `a short access key fails its row: ${row(r.out, "access key strength")}`);
-  assert(/openssl rand -hex 32/.test(fix(r.out, "access key strength")), "…with the command to generate a real one");
+  assert(/Generate 32 bytes: openssl rand -hex 32\. Or move to MCP_ACCESS_KEYS with bun keygen\.ts --name laptop --scope write, and unset MCP_ACCESS_KEY\./.test(fix(r.out, "access key strength")),
+         "…with the command to generate a real one, the other way in a sentence of its own, not in parentheses after it, which bash refused pasted with it (SMD-4584)");
   const ok = await run({ ...base, MCP_ACCESS_KEY: "x".repeat(32) });
   assert(/!\s+access keys\s/.test(row(ok.out, "access keys")) && row(ok.out, "access key strength") === "", `a 32-character raw key alone is the legacy warning and no strength row: ${row(ok.out, "access keys")}`);
   // Beside a hashed list the raw key still authenticates (auth.ts), so it is judged there too.
@@ -420,12 +497,12 @@ if (want("3c")) {
   // beside it must not move, since the two models are two tables.
   const base = { ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OB1_EXTRACT_CHUNK_TOKENS: undefined, OB1_EXTRACT_MAX_WINDOWS: undefined };
   const qwen = await run({ ...base, OB1_METADATA_MODEL: "qwen2.5:7b" });
-  // The per-thought bound closes the row (SMD-2240): the count, where it came from, and the text it allows.
-  assert(/extraction window\s+[^\n]*, read whole; a thought over 24 windows \(the default; OB1_EXTRACT_MAX_WINDOWS widens it\), or whose whitespace-free runs take it past 28800 estimated tokens, is extracted over its opening and recorded succeeded with a caveat naming the coverage$/m.test(qwen.out),
-         "the row ends with the per-thought bound: 24 windows by default, the runs' text bound at 24 × 1200 tokens, and what a thought over it gets");
+  // The per-thought bound closes the row (SMD-2240): the count and where it came from.
+  assert(/extraction window\s+[^\n]*, read whole; a thought over 24 windows \(the default; OB1_EXTRACT_MAX_WINDOWS widens it\) is extracted over its opening and recorded succeeded with a caveat naming the coverage$/m.test(qwen.out),
+         "the row ends with the per-thought bound: 24 windows by default, and what a thought over it gets");
   const widened = await run({ ...base, OB1_METADATA_MODEL: "qwen2.5:7b", OB1_EXTRACT_MAX_WINDOWS: "80" });
-  assert(/extraction window\s+[^\n]*; a thought over 80 windows \(from OB1_EXTRACT_MAX_WINDOWS\), or whose whitespace-free runs take it past 96000 estimated tokens, is extracted over its opening/.test(widened.out),
-         "…and OB1_EXTRACT_MAX_WINDOWS moves both numbers, the row naming the variable");
+  assert(/extraction window\s+[^\n]*; a thought over 80 windows \(from OB1_EXTRACT_MAX_WINDOWS\) is extracted over its opening/.test(widened.out),
+         "…and OB1_EXTRACT_MAX_WINDOWS moves the number, the row naming the variable");
   assert(/extraction window\s+thoughts over 1200 estimated tokens are extracted in 1200-token windows \(overlap 150\), derived from qwen2\.5:7b's 32768-token served context — held at 1200, the size the default model was measured to finish reliably \(evals\/README\.md, SMD-1879\); the answer is streamed and a call is aborted once it holds 3 copies of one item or ends in 24 copies of one short word, number or phrase, and a call aborted so or run to its answer budget is made once more with a 0\.5 frequency penalty, read whole/.test(qwen.out),
          "the default model derives the measured size from its 32,768-token context, the row says the context would have allowed more, and names the stream abort and the runaway retry");
   const unknown = await run({ ...base, OB1_METADATA_MODEL: "some-chat-model" });
@@ -470,14 +547,54 @@ if (want("4")) {
   const indexSrc = readFileSync(join(SCHEMA_DIR, "index.ts"), "utf8");
   const runOrder = [...indexSrc.slice(indexSrc.indexOf("export async function run(")).matchAll(/await (\w+)\.check\(/g)].map((m) => m[1]);
   assert(JSON.stringify(runOrder) === JSON.stringify(AREAS), `run() calls every area once, in AREAS' order (${runOrder.join(", ")})`);
+  // Every add() call in a source that can add a row, between `from` and `to` (SMD-5610): a bare add(, or a method's,
+  // `ctx.add(…)` included, on anything but a Set the source makes or types as one (`seen.add(x)`); not `add()`, a
+  // comment's spelling. `at` is where its add( stands, and `name` its first argument when that is one string literal
+  // and nothing more.
+  const addCalls = (src: string, from = 0, to = src.length) => {
+    const sets = new Set([...src.matchAll(/\b([\w$]+)\s*(?::\s*(?:Weak)?Set<[^=]*)?=\s*new\s+(?:Weak)?Set\b|\b([\w$]+)\??\s*:\s*(?:Weak)?Set</g)].map((m) => m[1] ?? m[2]));
+    return [...src.matchAll(/(?<![\w$])add\((?!\))(?:\s*"([^"\\\n]*)"(?=\s*[,)]))?/g)]
+      .map((m) => ({ at: m.index ?? 0, name: m[1] as string | undefined }))
+      .filter(({ at }) => at >= from && at < to && !sets.has(/([\w$]+)\s*\??\.\s*$/.exec(src.slice(Math.max(0, at - 200), at))?.[1] ?? ""));
+  };
+  /** The line a call stands on, for a message. */
+  const lineAt = (src: string, at: number) => src.slice(src.lastIndexOf("\n", at) + 1, src.indexOf("\n", at)).trim();
+  // A call whose name is computed says nothing in the source of what it adds, so each is listed here (SMD-5610):
+  // its area, the call as the source spells it from its add(, and every name it can add, which the area's CHECKS
+  // must list where the call stands. A computed call listed nowhere fails, since a throw before it would leave its
+  // row unreported. memoryRows' names are read from memoryRows itself, over inputs that reach each of its own
+  // branches: no index, indexes that fit shared_buffers and ones that don't; none, one or two staging indexes left
+  // out; an empty heap, one of one page, one of ten, and one past the GIN-route gate, each against a work_mem its
+  // bitmaps pass (0) and one they fit; and a ledger 039 can be applied under, and a locked one.
+  const memoryNames = [...new Set([0, 1, 2 ** 40].flatMap((hnswBytes) => [0, 8192, 81920, 2 ** 40].flatMap((heapBytes) => [[], ["thoughts"], ["thoughts", "thought_chunks"]].flatMap((stagedTables) =>
+    [0, 2 ** 50].flatMap((workMemBytes) => (["pending", "locked"] as const).flatMap((state) =>
+      memoryRows(memorySizing({ hnswBytes, stagedBytes: stagedTables.length, stagedTables, sharedBuffersBytes: 1048576, heapBytes, blockSize: 8192, workMemBytes }), { ledger: { state } }).map((r) => r.name)))))))];
+  const COMPUTED: { area: string; call: string; names: string[] }[] = [
+    { area: "plan", call: "add(row.name, row.status, row.detail, row.fix)", names: memoryNames },
+  ];
   // First appearance in an area's source is the order it reports in, and the
   // catch blames the FIRST listed name not yet reported — so each list must be
-  // in that order, not merely the same set.
+  // in that order, not merely the same set. A listed computed call's names count
+  // where the call stands, in the order it can add them.
+  const unlisted: string[] = [];
+  const found = new Set<(typeof COMPUTED)[number]>();
   const areas = await Promise.all(AREAS.map(async (a) => {
     const src = readFileSync(join(SCHEMA_DIR, `${a}.ts`), "utf8");
     const { CHECKS } = (await import(`./preflight/schema/${a}.ts`)) as { CHECKS: string[] };
-    return { a, added: [...new Set([...src.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))], CHECKS };
+    const added = addCalls(src).flatMap(({ at, name }) => {
+      if (name !== undefined) return [name];
+      const entry = COMPUTED.find((c) => c.area === a && src.startsWith(c.call, at));
+      if (entry) found.add(entry);
+      else unlisted.push(`${a}: ${lineAt(src, at)}`);
+      return entry?.names ?? [];
+    });
+    return { a, added: [...new Set(added)], CHECKS };
   }));
+  assert(unlisted.length === 0, `every add() in an area names its check as a string literal, or is listed in [4]'s COMPUTED with the names it can add (${unlisted.join("; ") || "none unlisted"})`);
+  const stale = COMPUTED.filter((c) => !c.names.length || !found.has(c));
+  assert(stale.length === 0, `…and each COMPUTED entry is a call its area makes, with at least one name (${stale.map((c) => `${c.area}: ${c.call}`).join("; ") || `${COMPUTED.length} listed`})`);
+  const unnamed = COMPUTED.flatMap((c) => c.names.filter((n) => !areas.find((x) => x.a === c.area)?.CHECKS.includes(n)).map((n) => `${c.area}: ${n}`));
+  assert(unnamed.length === 0, `…and each name a COMPUTED call can add is in its area's CHECKS (${unnamed.join(", ") || COMPUTED.flatMap((c) => c.names).join(", ")})`);
   const off = areas.filter((x) => JSON.stringify(x.added) !== JSON.stringify(x.CHECKS));
   assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it first adds each (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
   const listed = [...DIRECT_CHECKS];
@@ -486,7 +603,7 @@ if (want("4")) {
   assert(new Set(listed).size === listed.length, `…and no check is listed by two areas: a row's adds live in one area (${listed.filter((n, i) => listed.indexOf(n) !== i).join(", ") || "none twice"})`);
   // An add() anywhere else in the block's try is in no list, so a throw before it would leave it silent: none in
   // preflight.ts's try around run(), and none in a file under preflight/schema/ that AREAS does not name (review
-  // passes 1 and 2).
+  // passes 1 and 2), whether its name is a literal or computed (SMD-5610).
   const pfSrc = readFileSync(join(HERE, "preflight.ts"), "utf8");
   const runAt = pfSrc.indexOf("await runSchemaChecks(");
   // The try the `if (conn)` before run() opens, not the nearest `try {` above run(): an inner try between them would
@@ -494,8 +611,8 @@ if (want("4")) {
   const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
   assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
   const elsewhere = [
-    ...[...pfSrc.slice(tryFrom, tryTo).matchAll(/add\("([^"]+)"/g)].map((m) => `preflight.ts's ${m[1]}`),
-    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && /add\("/.test(readFileSync(join(SCHEMA_DIR, f), "utf8"))),
+    ...addCalls(pfSrc, tryFrom, tryTo).map(({ at, name }) => `preflight.ts's ${name ?? lineAt(pfSrc, at)}`),
+    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && addCalls(readFileSync(join(SCHEMA_DIR, f), "utf8")).length > 0),
   ];
   assert(elsewhere.length === 0, `…and no add() sits elsewhere in the block's try: not in preflight.ts around run(), nor in a file under preflight/schema/ AREAS does not name (${elsewhere.join(", ") || "none"})`);
   assert(listed.every((n) => r.out.includes(n)), `…and an unreachable database names every one of them (${listed.filter((n) => !r.out.includes(n)).join(", ") || "all named"})`);
@@ -978,7 +1095,7 @@ else {
       assert(/✓  ticket claims\s+claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; the logging settings read print no bind value/.test(whole.out),
              `on a brain at 115 the four claim functions, the claims grant and no token-printing log: ok (${line(whole.out).trim()})`);
       // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
-      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
+      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present, both approval bodies calling migration 185's agent decider's rule; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
              `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
       // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
       // missing is a fail naming it and 176's file, the server not starting.
@@ -987,8 +1104,83 @@ else {
       await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
       let noWithdraw: { code: number; out: string };
       try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }
-      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out) && /176_ticket_text_provenance\.sql/.test(noWithdraw.out),
-             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 160)})`);
+      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out)
+             && /176_ticket_text_provenance\.sql, then 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)/.test(noWithdraw.out),
+             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file, then 185's, the last definer of the approval's two functions (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 240)})`);
+      // One of 174's missing (SMD-5605): 174 by hand alone would put approve_ticket and ob1_approval_read back over
+      // 176's and 185's, so the remedy names both after it, in order.
+      await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval(text, jsonb) RENAME TO withdraw_ticket_approval_away");
+      let noApprovalWithdraw: { code: number; out: string };
+      try { noApprovalWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval_away(text, jsonb) RENAME TO withdraw_ticket_approval"); }
+      assert(noApprovalWithdraw.code === 1 && /approvals\s+migration 174's withdraw_ticket_approval\(text,jsonb\) missing under 174's signature; the approval tools call them/.test(noApprovalWithdraw.out)
+             && /174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)/.test(noApprovalWithdraw.out),
+             `withdraw_ticket_approval missing under 174's signature: does not start, and a by-hand remedy names 174, then 176 and 185, the last definer (exit ${noApprovalWithdraw.code}; ${noApprovalWithdraw.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 240)})`);
+      // Each remedy names the files after it only where a ledger, if read, does not stop before them (review pass 1): a
+      // ledger stopping at 173 is told 174 alone; one holding 176 but not 174 or 185, 174 then 176; one stopping at 175,
+      // 176 alone.
+      const ledgerAway = async (away: string, back: string, names: string[]) => {
+        await ticket.unsafe(away);
+        await ticket.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        try {
+          for (const n of names) await ticket.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${n}', 'test')`);
+          return await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        } finally { await ticket.unsafe(`DROP TABLE schema_migrations`); await ticket.unsafe(back); }
+      };
+      const AWAY_174 = ["ALTER FUNCTION withdraw_ticket_approval(text, jsonb) RENAME TO withdraw_ticket_approval_away", "ALTER FUNCTION withdraw_ticket_approval_away(text, jsonb) RENAME TO withdraw_ticket_approval"] as const;
+      const AWAY_176 = ["ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away", "ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"] as const;
+      const at173 = fix((await ledgerAway(...AWAY_174, ["173_support_records.sql"])).out, "approvals");
+      const at176only = fix((await ledgerAway(...AWAY_174, ["176_ticket_text_provenance.sql"])).out, "approvals");
+      const at175 = fix((await ledgerAway(...AWAY_176, ["175_rejudge_proposal.sql"])).out, "text provenance");
+      assert(/→ Apply db\/migrations\/174_ticket_approvals\.sql\.$/.test(at173.trim()) && !/176_|185_/.test(at173)
+             && /→ Apply db\/migrations\/174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql \(176 the last definer of approve_ticket and ob1_approval_read\)\./.test(at176only) && !/185_/.test(at176only)
+             && /→ Apply db\/migrations\/176_ticket_text_provenance\.sql\.$/.test(at175.trim()) && !/185_/.test(at175),
+             `a remedy names a later definer only where a ledger read does not stop before it: 174 alone at 173, 174 then 176 with 176 alone recorded, 176 alone at 175 (${at173.trim()} | ${at176only.trim()} | ${at175.trim()})`);
+      // …and names it where the ledger records it (review pass 2): 174's names 176 and 185, 176's names 185.
+      const at185 = fix((await ledgerAway(...AWAY_174, ["176_ticket_text_provenance.sql", "185_agent_decider_rule.sql"])).out, "approvals");
+      const at185prov = fix((await ledgerAway(...AWAY_176, ["185_agent_decider_rule.sql"])).out, "text provenance");
+      assert(/→ Apply db\/migrations\/174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185)
+             && /→ Apply db\/migrations\/176_ticket_text_provenance\.sql, then 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185prov),
+             `a ledger recording 185 has each remedy name it: 174 then 176 and 185, 176 then 185 (${at185.trim()} | ${at185prov.trim()})`);
+      // A helper the rule calls missing (review pass 4): the row fails, naming it and 185.
+      await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes(text, uuid) RENAME TO ob1_agent_decider_ticket_passes_away");
+      let noHelper: { code: number; out: string };
+      try { noHelper = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes_away(text, uuid) RENAME TO ob1_agent_decider_ticket_passes"); }
+      assert(noHelper.code === 1 && /✗  approvals\s+migration 185's ob1_agent_decider_ticket_passes\(text,uuid\) missing beside its ob1_agent_decider_rule, which calls them: an agent decider's approval and read of text trusted by its sources fail/.test(noHelper.out)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(noHelper.out, "approvals")),
+             `a helper of 185's rule missing: does not start, naming it and 185 (exit ${noHelper.code}; ${noHelper.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
+      // 176 applied by hand over 185 (SMD-5605 review pass 1): every function present, but approve_ticket and
+      // ob1_approval_read are 176's, holding an agent decider to no operator record; a fail naming them and 185, and 185
+      // applied again makes the row green.
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_ticket_text_provenance\.sql$/.test(f) });
+      let unruled: { code: number; out: string };
+      let named: { code: number; out: string };
+      let reruled185 = "", byHand185 = "";
+      let before185: { code: number; out: string } = { code: -1, out: "" };
+      try {
+        unruled = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        // 176's bodies with the rule named in a comment in each (review pass 2): a name is not a call, so still a fail.
+        for (const fn of ["approve_ticket(text,text,text,text,text,jsonb)", "ob1_approval_read(ticket_approvals,text,text)"]) {
+          const [{ def }] = (await ticket.unsafe(`SELECT pg_get_functiondef('${fn}'::regprocedure) AS def`)) as { def: string }[];
+          await ticket.unsafe(def.replace("AS $function$", "AS $function$\n-- ob1_agent_decider_rule(a.issue) is not read here\n"));
+        }
+        named = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        // A ledger recording 185 gets the re-run, not a hand apply (review pass 2).
+        reruled185 = fix((await ledgerAway("SELECT 1", "SELECT 1", ["176_ticket_text_provenance.sql", "185_agent_decider_rule.sql"])).out, "approvals");
+        // …and one recording 176 but not 185, its rule applied by hand, is told to apply 185 (the remedy keyed on 185).
+        byHand185 = fix((await ledgerAway("SELECT 1", "SELECT 1", ["176_ticket_text_provenance.sql"])).out, "approvals");
+        // With the rule's function gone, as on a brain before 185, the row reads the bodies no further, green.
+        await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_rule(text, text, text, uuid, jsonb) RENAME TO ob1_agent_decider_rule_away");
+        try { before185 = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); }
+        finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_rule_away(text, text, text, uuid, jsonb) RENAME TO ob1_agent_decider_rule"); }
+      } finally { await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_agent_decider_rule\.sql$/.test(f) }); }
+      const reruled = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+      assert(unruled.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text/.test(unruled.out)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(unruled.out, "approvals")) && /✓  approvals\s/.test(reruled.out)
+             && named.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule/.test(named.out)
+             && /→ The ledger records that migration but the schema installed is older/.test(reruled185)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(byHand185) && !/ledger records that migration/.test(byHand185)
+             && /✓  approvals\s/.test(before185.out),
+             `176 applied by hand over 185: does not start, naming both bodies and 185, and so with the rule named in a comment in each; a ledger recording 185 told to re-run, one recording 176 alone to apply 185; with the rule's function gone, as before 185, the row green; 185 applied again, the row is green (exit ${unruled.code}, ${named.code}, ${before185.code}; unruled → ${fix(unruled.out, "approvals").trim()} | rerun → ${reruled185.trim()} | by hand → ${byHand185.trim()} | before → ${before185.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 120)} | ${unruled.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -1534,13 +1726,13 @@ else {
   const twoBehind = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("027") || f.startsWith("074") || f.startsWith("075") });
   const twoBack = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
-  assert(pre075.code === 0 && /search signatures[^\n]*search_thoughts_hybrid has no 8-argument min_trust form, from before migration 075: every search answers, and min_trust \(SMD-1724\) does not reach the hybrid the search tools read/.test(pre075.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql \(077 last defines search_thoughts_current's 8-argument body\)\./.test(pre075.out),
+  assert(pre075.code === 0 && /search signatures[^\n]*search_thoughts_hybrid has no 8-argument min_trust form, from before migration 075: every search answers, and min_trust \(SMD-1724\) does not reach the hybrid the search tools read/.test(pre075.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql\. Then, where thoughts has valid_until \(migration 179\), db\/migrations\/189_ended_facts_rank_lower\.sql, which last defines search_thoughts_current's 8-argument body\./.test(pre075.out),
     "a brain before 075 — the hybrid's 7-argument form alone, 027's body — starts with a warning naming 075");
-  assert(wrapperAlone.code === 1 && /search signatures[^\n]*is 075's 7-argument search_thoughts_hybrid, which calls its 8-argument form, and that form is missing/.test(wrapperAlone.out),
+  assert(wrapperAlone.code === 1 && /search signatures[^\n]*is 075's 7-argument search_thoughts_hybrid, which calls its 8-argument form, and that form is missing/.test(wrapperAlone.out) && /8-argument body\. 075 re-creates the hybrid's 8-argument form beside the 7\./.test(wrapperAlone.out),
     "…075's wrapper with its 8-argument form dropped fails the start: every search would fail");
-  assert(no7.code === 1 && /search signatures[^\n]*the 7-argument search_thoughts_hybrid the servers call is missing beside 075's 8-argument form/.test(no7.out) && bothBack.code === 0 && /search signatures[^\n]*with min_trust's 8-argument hybrid beside them \(075\)/.test(bothBack.out),
+  assert(no7.code === 1 && /search signatures[^\n]*the 7-argument search_thoughts_hybrid the servers call is missing beside 075's 8-argument form/.test(no7.out) && /8-argument body\. 075's CREATE OR REPLACE puts the hybrid's 7-argument form back/.test(no7.out) && bothBack.code === 0 && /search signatures[^\n]*with min_trust's 8-argument hybrid beside them \(075\)/.test(bothBack.out),
     "…its 8-argument form alone fails the start, the servers' call gone; 075 re-applied is the shipped pair again");
-  assert(stale7.code === 0 && /search signatures[^\n]*search_thoughts_hybrid's 7-argument form is not 075's — an earlier migration re-applied by hand over it — so the servers' call runs that body/.test(stale7.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql \(077 last defines search_thoughts_current's 8-argument body\)\./.test(stale7.out),
+  assert(stale7.code === 0 && /search signatures[^\n]*search_thoughts_hybrid's 7-argument form is not 075's — an earlier migration re-applied by hand over it — so the servers' call runs that body/.test(stale7.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql\. Then, where thoughts has valid_until \(migration 179\), db\/migrations\/189_ended_facts_rank_lower\.sql, which last defines search_thoughts_current's 8-argument body\./.test(stale7.out),
     "…and a 7-argument form that is not 075's wrapper beside the 8 — 027 re-applied by hand — is a warning naming 075 (first review pass, run-it)");
   assert(twoBehind.code === 0 && /search signatures[^\n]*match_thoughts' is 020's, from before migration 074; and search_thoughts_hybrid's 7-argument form is not 075's/.test(twoBehind.out)
       && /Apply db\/migrations\/074_min_trust\.sql, then 075_min_trust_hybrid\.sql and 077_references_settled\.sql\./.test(twoBehind.out)
@@ -3166,7 +3358,7 @@ else {
   // The parts are gone again by this run, which no part is written before (review pass 2: a preflight run of its own
   // was spent on this line).
   assert(/^\s*✓\s+settled parts\s+none pending\s*$/m.test(consBoth.out), `…and with no part pending or stale the settled parts row says none (${row(consBoth.out, "settled parts").trim()})`);
-  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
+  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list, --list stale for the stale ones, or the list_supersession_proposals tool/m.test(consBoth.out),
          `…and pending beside stale reads as two clauses, the listing naming both (${row(consBoth.out, "proposals").slice(0, 240)})`);
   // The queue's age (SMD-2680): the oldest pending row past
   // OB1_PROPOSALS_WARN_DAYS (7 unset) warns — a backlog, never a failure —
@@ -3178,7 +3370,7 @@ else {
   const qOld = await run(SQL_ENV);
   const qOldJson = JSON.parse((await run(SQL_ENV, "--json")).out) as { ok: boolean; checks: { name: string; status: string }[] };
   assert(qOld.code === 0 && /^\s*!\s+proposals\s+1 pending review, the oldest judged 8 d ago; 1 stale \([^)]*\) — unreviewed past 7 day\(s\)\s*$/m.test(qOld.out)
-      && /^\s*→ A backlog, not a fault: review them — cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool, then --accept or --reject each\. OB1_PROPOSALS_WARN_DAYS \(7\) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock\.\s*$/.test(fix(qOld.out, "proposals"))
+      && /^\s*→ A backlog, not a fault: review them — cd db && bun consolidate\.ts --url \$DATABASE_URL --list, --list stale for the stale ones, or the list_supersession_proposals tool, then --accept or --reject each\. OB1_PROPOSALS_WARN_DAYS \(7\) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock\.\s*$/.test(fix(qOld.out, "proposals"))
       && qOldJson.ok === true && qOldJson.checks.some((c) => c.name === "proposals" && c.status === "warn"),
          `a pending proposal past 7 days warns, ok:true, naming the listing, the tool and the knob (exit ${qOld.code}: ${row(qOld.out, "proposals").slice(0, 200)} / ${fix(qOld.out, "proposals").trim().slice(0, 200)})`);
   const qKnob = await run({ ...SQL_ENV, OB1_PROPOSALS_WARN_DAYS: "10" });
@@ -3544,12 +3736,13 @@ else {
   // 055 and 060, the writers' last definers, then 139 and 144 (SMD-5098: it
   // said 055 last defined the refusal trigger and named nothing after 060).
   const audit046Fix = fix(reapplied025.out, "audit events");
-  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179 184"
+  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179 184 187 188"
       && /Then apply db\/migrations\/184_grounding_rule\.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator without the grounding rule, under which a write the override lets through fails on a key the shape does not have/.test(audit046Fix)
       && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
       && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
+      && /Then apply db\/migrations\/188_acquisition\.sql — it last defines validate_write_event and ob1_write_event_grounded \(on 184's bodies, with the acquisition key\), ob1_append_thought_event \(on 055's, with the acquisition column\), upsert_thought, update_thought and the audit trigger \(on 187's\), each counting an acquisition a declared event/.test(audit046Fix)
       && !/055 last defines/.test(audit046Fix),
-    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011), then 184 (SMD-1733) (${audit046Fix.trim().slice(0, 600)})`);
+    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011), then 184 (SMD-1733), and 187 (SMD-2011 PR 3), then 188 after it (SMD-3895) (${audit046Fix.trim().slice(0, 600)})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") });
   // 046 re-applied over 055 puts 046's audit trigger back: the event shape is
   // whole, the payload is not — a warning naming 055 (SMD-2115); 055
@@ -3560,6 +3753,12 @@ else {
   assert(/!  grounding rule\s+validate_write_event is 046's where 184 stands: a re-applied 046 put it back, so a write the override \(allow_ungrounded\) lets through fails on a key the event's shape does not have, and a raw SQL writer's inferred write lands with nothing it rests on/.test(pre055.out)
       && /Apply db\/migrations\/184_grounding_rule\.sql\./.test(row(pre055.out, "grounding rule") + fix(pre055.out, "grounding rule")),
     `…and 046 re-applied over 184 puts back a validator without the grounding rule: the grounding rule row warns, naming 184 (${row(pre055.out, "grounding rule").trim().slice(0, 240)})`);
+  // SMD-3895 (188): …and without the acquisition key, where 188's column stands: the acquisition row warns, naming the
+  // validator (and 055's append, which the restore lists above put back without 188) and 188; the grounding row's remedy names 188 after 184, which carries 184's bodies with the key.
+  assert(/!  acquisition\s+thought_audit\.acquisition stands \(188\) but a re-applied file put back a body without it: validate_write_event refuses every write that declares an acquisition, on a key the event's shape does not have/.test(row(pre055.out, "acquisition"))
+      && [...(row(pre055.out, "acquisition") + fix(pre055.out, "acquisition")).matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "188"
+      && [...fix(pre055.out, "grounding rule").matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "184 188",
+    `…and the acquisition row warns of the validator, naming 188; the grounding rule row names 184 then 188 (${row(pre055.out, "acquisition").trim().slice(0, 400)} | ${fix(pre055.out, "acquisition").trim().slice(0, 200)} | ${fix(pre055.out, "grounding rule").trim().slice(0, 200)})`);
   // …and with 184's function gone too, the brain reads as one before 184: a skip naming 184 (review pass 2; pass 3 moved
   // it here, under 046's validator, where it is that brain's).
   {
@@ -3580,11 +3779,11 @@ else {
   // hand put back a gate that refuses every forget).
   const namedFiles = (line: string) => [...line.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ");
   const audit055Fix = fix(pre055.out, "audit events");
-  assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144 181 162 179"
+  assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144 181 162 179 187 188"
       && /— 139 last defines the refusal trigger \(055's, with the arm under which a forget redacts a forgotten thought's audit rows\), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails; and 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit055Fix)
       && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply/.test(audit055Fix)
       && audit055Fix.split("bun migrate.ts --reapply").length === 2,
-    `…and with no ledger the 055 remedy names 060, the writers' last definers with 073's stamps, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339) and 179 (SMD-2011), saying the order once (${audit055Fix.trim().slice(0, 600)})`);
+    `…and with no ledger the 055 remedy names 060, the writers' last definers with 073's stamps, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339) and 179 (SMD-2011), and 187, then 188 (SMD-3895), saying the order once (${audit055Fix.trim().slice(0, 600)})`);
   // 046's gate refuses the redaction every forget makes, and 139's table
   // stands: the row says every forget fails (SMD-5098).
   assert(/!  audit events\s+[^\n]*; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails/.test(pre055.out),
@@ -3611,24 +3810,24 @@ else {
   };
   const no144 = await schemaHeld("ALTER FUNCTION ob1_forget_thought_body(uuid, jsonb, boolean) RENAME TO ob1_forget_thought_body_held", "ALTER FUNCTION ob1_forget_thought_body_held(uuid, jsonb, boolean) RENAME TO ob1_forget_thought_body");
   const no144Fix = fix(no144.out, "audit events");
-  assert(namedFiles(no144Fix) === "055 060 073 080 148 139 162 179" && /Then apply db\/migrations\/139_forget_thought\.sql — 139 last defines the refusal trigger [^\n]* and every forget fails\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(no144Fix),
-    `…a brain without 144's renamed body is told 139 alone after the writers, then 162 and 179 (${no144Fix.trim().slice(0, 600)})`);
+  assert(namedFiles(no144Fix) === "055 060 073 080 148 139 162 179 187 188" && /Then apply db\/migrations\/139_forget_thought\.sql — 139 last defines the refusal trigger [^\n]* and every forget fails\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(no144Fix),
+    `…a brain without 144's renamed body is told 139 alone after the writers, then 162, 179, 187 and 188 (${no144Fix.trim().slice(0, 600)})`);
   const no139 = await schemaHeld("ALTER TABLE thought_forgotten RENAME TO thought_forgotten_held", "ALTER TABLE thought_forgotten_held RENAME TO thought_forgotten");
   const no139Fix = fix(no139.out, "audit events");
-  assert(namedFiles(no139Fix) === "055 060 073 080 148 162 179" && !/before 139/.test(row(no139.out, "audit events")),
+  assert(namedFiles(no139Fix) === "055 060 073 080 148 162 179 187 188" && !/before 139/.test(row(no139.out, "audit events")),
     `…and one without 139's table is told neither, the row saying nothing of the gate (${no139Fix.trim().slice(0, 400)})`);
   // Without 073's ob1_declared_trust, as on a brain at 053 whose ledger this
   // role cannot read, no 073, 080 or 148: 073's guard would refuse a hand
   // apply there (review pass 1).
   const no073 = await schemaHeld("ALTER FUNCTION ob1_declared_trust(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust_held", "ALTER FUNCTION ob1_declared_trust_held(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust");
   const no073Fix = fix(no073.out, "audit events");
-  assert(namedFiles(no073Fix) === "055 060 139 144 181 162 179",
+  assert(namedFiles(no073Fix) === "055 060 139 144 181 162 179 187 188",
     `…and one without 073's ob1_declared_trust is told no 073, 080 or 148 (${no073Fix.trim().slice(0, 400)})`);
   // Without 162's record_thought_mentions, as on a brain before 162 whose ledger this role cannot read: no 162,
   // whose guard would refuse a hand apply there, and which the migrator applies in its turn (review pass 4).
   const no162 = await schemaHeld("ALTER FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions_held", "ALTER FUNCTION record_thought_mentions_held(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions");
   const no162Fix = fix(no162.out, "audit events");
-  assert(namedFiles(no162Fix) === "055 060 073 080 148 139 144 181 179",
+  assert(namedFiles(no162Fix) === "055 060 073 080 148 139 144 181 179 187 188",
     `…and one without 162's record_thought_mentions is told no 162 (${no162Fix.trim().slice(0, 400)})`);
   // 046 re-applied over 060 puts 046's WRITERS back too: the row written first,
   // the trigger deriving the event after it. The capture pair, the edit and
@@ -3651,9 +3850,13 @@ else {
   // alone, and followed by hand left every forget failing.
   const pre060Fix = fix(pre060.out, "audit events");
   assert(/; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(row(pre060.out, "audit events"))
-      && namedFiles(pre060Fix) === "060 073 080 148 139 144 181 162 179"
+      && namedFiles(pre060Fix) === "060 073 080 148 139 144 181 162 179 187 188"
       && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply db\/migrations\/139_/.test(pre060Fix),
-    `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers, then 181 (SMD-5472), then 162, which last defines a function each of 060 and 139 holds (SMD-3339), then 179 (SMD-2011) (${pre060Fix.trim().slice(0, 400)})`);
+    `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers, then 181 (SMD-5472), then 162, which last defines a function each of 060 and 139 holds (SMD-3339), then 179 and 187 (SMD-2011), then 188 (SMD-3895) (${pre060Fix.trim().slice(0, 400)})`);
+  // SMD-3895 (188): 055 re-applied put its append back, which records no acquisition: the acquisition row names it beside
+  // the validator 046 put back.
+  assert(/!  acquisition\s+[^\n]*validate_write_event refuses every write that declares an acquisition[^\n]*; ob1_append_thought_event records no acquisition a write declares/.test(row(pre060.out, "acquisition")),
+    `…and the acquisition row names 055's append beside 046's validator (${row(pre060.out, "acquisition").trim().slice(0, 300)})`);
   // Restored with 139 and 144 too: 055 re-applied put its gate back. And 141 and 162 after 060, 061 and 139: they last
   // define record_thought_entities, ob1_thought_events_in_order and ob1_audit_redacted_diff (SMD-3339). And 179: it
   // last defines the audit trigger and the projector, which 060 also holds (SMD-2011).
@@ -3697,8 +3900,8 @@ else {
   assert(pre073.code === 0 && /!  atomic capture\s+the 2- and 3-argument upsert_thought present, and the 3-argument body records the tags' lineage with the write \(061\), but it is from before migration 073 \(migrations 073 and 080 are not yet applied, or 061 was re-applied by hand\): the trust a capture declares never reaches the row/.test(pre073.out)
       && /; and the 2-argument body is not 080's either — it is from before migration 073 \(migrations 073 and 080 are not yet applied, or 060 was re-applied by hand\)/.test(pre073.out)
       && /!  edit signature\s+update_thought\(uuid,text,jsonb,vector,jsonb,timestamp with time zone,jsonb,text,jsonb,jsonb,jsonb\): the form the servers and reembed\.ts call since migration 061, alone, but its body is from before migration 073/.test(pre073.out)
-      && /→ Apply db\/migrations\/073_thought_trust_on_the_row\.sql, then db\/migrations\/080_recapture_keep\.sql and db\/migrations\/148_update_thought_settles_tags\.sql\.\s*$/.test(fix(pre073.out, "atomic capture")) && /→ Apply db\/migrations\/073_thought_trust_on_the_row\.sql\. Then apply db\/migrations\/080_recapture_keep\.sql and db\/migrations\/148_update_thought_settles_tags\.sql — they last define upsert_thought and update_thought, which 073 also holds/.test(fix(pre073.out, "edit signature")),
-    `061 re-applied over 073 and 080 is a warning on the capture pair and on the edit, each naming 073 then 080 — 073 alone would put its merging upsert_thought back (${pre073.out.split("\n").filter((l) => /atomic capture|edit signature/.test(l)).map((l) => l.trim().slice(0, 140)).join(" | ")})`);
+      && /→ Apply db\/migrations\/073_thought_trust_on_the_row\.sql, then db\/migrations\/080_recapture_keep\.sql and db\/migrations\/148_update_thought_settles_tags\.sql\. Then apply db\/migrations\/187_stated_window\.sql, last — [^\n]*\. Then apply db\/migrations\/188_acquisition\.sql — [^\n]*\(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(fix(pre073.out, "atomic capture")) && /→ Apply db\/migrations\/073_thought_trust_on_the_row\.sql\. Then apply db\/migrations\/080_recapture_keep\.sql and db\/migrations\/148_update_thought_settles_tags\.sql — they last define upsert_thought and update_thought, which 073 also holds/.test(fix(pre073.out, "edit signature")),
+    `061 re-applied over 073 and 080 is a warning on the capture pair and on the edit, each naming 073 then 080, then 187 and 188 (SMD-3895) — 073 alone would put its merging upsert_thought back (${pre073.out.split("\n").filter((l) => /atomic capture|edit signature/.test(l)).map((l) => l.trim().slice(0, 140)).join(" | ")})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("073") || f.startsWith("080") });
   // 073 re-applied over 080 (SMD-2539): 073's upsert_thought bodies stamp the
   // declared trust and merge a capture-only key's re-capture into the row it
@@ -3709,8 +3912,8 @@ else {
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("073") });
   const pre080 = await run(SQL_ENV);
   assert(pre080.code === 0 && /!  atomic capture\s+the 2- and 3-argument upsert_thought present, and the 3-argument body stamps the trust the write declares \(073\), but it is from before migration 080 \(migration 080 is not yet applied, or 073 was re-applied by hand\): a capture-only key's re-capture of text another key wrote merges its metadata and source into that thought and moves its updated_at — an alteration the capture scope rules out \(SMD-2539\); and the 2-argument body is not 080's either — it is from before migration 080 \(migration 080 is not yet applied, or 073 was re-applied by hand\): a PostgREST caller's recapture "keep" is not honoured/.test(pre080.out)
-      && /→ Apply db\/migrations\/080_recapture_keep\.sql\.\s*$/.test(fix(pre080.out, "atomic capture")) && /✓  edit signature\s+[^\n]*with 073's body \(which 088, 099 and 148 carry\)/.test(pre080.out),
-    `073 re-applied over 080 is a warning on the capture pair naming 080, both bodies said, the edit untouched (${pre080.out.split("\n").filter((l) => /atomic capture|edit signature/.test(l)).map((l) => l.trim().slice(0, 160)).join(" | ")})`);
+      && /→ Apply db\/migrations\/080_recapture_keep\.sql\. Then apply db\/migrations\/187_stated_window\.sql, last — [^\n]*\. Then apply db\/migrations\/188_acquisition\.sql — [^\n]*\(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(fix(pre080.out, "atomic capture")) && /✓  edit signature\s+[^\n]*with 073's body \(which 088, 099 and 148 carry\)/.test(pre080.out),
+    `073 re-applied over 080 is a warning on the capture pair naming 080 then 187 and 188 (SMD-3895), both bodies said, the edit untouched (${pre080.out.split("\n").filter((l) => /atomic capture|edit signature/.test(l)).map((l) => l.trim().slice(0, 160)).join(" | ")})`);
   /** One CREATE statement of a migration's, from its head to the `$$` that closes it, as a hand re-apply of that form alone runs it. */
   const statementOf = (file: string, head: string) => {
     const text = readFileSync(join(HERE, "..", "db", "migrations", file), "utf8");
@@ -3735,6 +3938,33 @@ else {
     `the 4-argument body alone from before 080 is a warning naming 080 (${fourPre080.out.split("\n").filter((l) => /atomic capture/.test(l)).map((l) => l.trim().slice(0, 200)).join(" | ")})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("080") });
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped/.test((await run(SQL_ENV)).out), "…and 080 re-applied is the shipped set again");
+  // SMD-3895 (188): the writers 188 carries, each counting acquisition a declared event — the acquisition row's check of
+  // them survived every suite (review pass 2). 188 applied: ok. 148 by hand over it: the row names update_thought alone,
+  // and 188 as its remedy. 179 too: the audit trigger beside it. 188 again: ok. 080 by hand over it: the two inserting
+  // upsert_thought forms alone (review pass 3: their entries in the check survived). Then 073 and 080, the state the
+  // rows below read.
+  {
+    const only = (p: string) => applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith(p) });
+    await only("188");
+    const at188 = await run(SQL_ENV);
+    await only("148");
+    const pre148 = await run(SQL_ENV);
+    await only("179");
+    const pre179 = await run(SQL_ENV);
+    await only("188");
+    const again188 = await run(SQL_ENV);
+    await only("080");
+    const pre080w = await run(SQL_ENV);
+    await only("073");
+    await only("080");
+    const files = (out: string) => [...(row(out, "acquisition") + fix(out, "acquisition")).matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ");
+    assert(/✓  acquisition\s+a write may declare how its content was obtained/.test(at188.out)
+        && /!  acquisition\s+thought_audit\.acquisition stands \(188\) but a re-applied file put back a body without it: update_thought records no acquisition a write changing nothing declares/.test(row(pre148.out, "acquisition")) && files(pre148.out) === "188"
+        && /put back a body without it: update_thought, the audit trigger record no acquisition a write changing nothing declares/.test(row(pre179.out, "acquisition")) && files(pre179.out) === "188"
+        && /✓  acquisition\s+a write may declare/.test(again188.out)
+        && /put back a body without it: upsert_thought\(text, jsonb\), upsert_thought\(text, jsonb, vector\) record no acquisition a write changing nothing declares/.test(row(pre080w.out, "acquisition")) && files(pre080w.out) === "188",
+      `the acquisition row reads the writers 188 carries: ok under 188, 148 by hand names update_thought, 179 the audit trigger beside it, 080 the two inserting upsert_thought forms alone, each with 188 as the remedy, and 188 again is ok (${row(pre080w.out, "acquisition").trim().slice(-160)} | ${row(pre148.out, "acquisition").trim().slice(0, 240)} | ${row(pre179.out, "acquisition").trim().slice(-120)} | ${files(pre148.out)}/${files(pre179.out)})`);
+  }
   // The same capture state — 060 re-applied by hand, so both capture bodies
   // are 060's — under three ledgers (SMD-2539 review pass 1): the cause names
   // only what the ledger does not record, and the remedy is a file whose
@@ -3888,9 +4118,9 @@ else {
   // apply ahead of 166's helpers. Such a brain is from before the window reads' file too (SMD-2011 PR 2a), so its
   // function is away for the run as well, or the remedy would name that file after the chain.
   const SEVEN_067 = "uuid, text, text, jsonb, boolean, text, timestamptz";
-  await parts067.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN_067}) RENAME TO review_settled_part_away; ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away`);
+  await parts067.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN_067}) RENAME TO review_settled_part_away; ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away; ALTER FUNCTION ob1_window_close(uuid, timestamptz, timestamptz, timestamptz) RENAME TO ob1_window_close_away`);
   let pre067NoDecisions: Awaited<ReturnType<typeof run>> | null = null;
-  try { pre067NoDecisions = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN_067}) RENAME TO review_settled_part; ALTER FUNCTION ob1_windows_of_away(uuid[]) RENAME TO ob1_windows_of`); }
+  try { pre067NoDecisions = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN_067}) RENAME TO review_settled_part; ALTER FUNCTION ob1_windows_of_away(uuid[]) RENAME TO ob1_windows_of; ALTER FUNCTION ob1_window_close_away(uuid, timestamptz, timestamptz, timestamptz) RENAME TO ob1_window_close`); }
   assert(pre067NoDecisions !== null && pre067NoDecisions.code === 0 && fix(pre067NoDecisions.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — `)
          && !fix(pre067NoDecisions.out, "lineage").includes("_part_decisions.sql") && !fix(pre067NoDecisions.out, "lineage").includes("Then apply"),
          `…and on a brain where the seven-argument decision does not stand, the chain is the whole remedy: the part decisions' file is not named (${pre067NoDecisions ? fix(pre067NoDecisions.out, "lineage").trim().slice(-160) : "preflight did not run"})`);
@@ -4288,11 +4518,12 @@ else {
   const [{ gate, definer }] = (await claims`SELECT (SELECT prosrc FROM pg_proc WHERE proname = 'thought_audit_refuse_mutation') AS gate,
                                                    (SELECT prosecdef FROM pg_proc WHERE proname = 'forget_thought') AS definer`) as { gate: string; definer: boolean }[];
   const afterRemedy = await run(SQL_ENV);
-  // Twelve since 179 (SMD-2011), 181 (SMD-5472) and 184 (SMD-1733): 181 last defines forget_thought, 144's wrapper
-  // followed by 181's; 184 the validator 046 holds, named last.
-  assert(pre046Files.length === 12 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && pre046Files[11] === "db/migrations/184_grounding_rule.sql"
-      && /✓  grounding rule\s+validate_write_event refuses a write that declares its content inferred/.test(afterRemedy.out) && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
-    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, 179's window pass row ok, and 184 last, the grounding rule row ok (SMD-5098, SMD-2011, SMD-1733; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+  // Thirteen since 179 (SMD-2011), 181 (SMD-5472), 184 (SMD-1733) and 187 (SMD-2011 PR 3): 181 last defines forget_thought, 144's wrapper
+  // followed by 181's; 184 the validator 046 holds; 187 the write functions, the trigger and the projector; then 188,
+  // which carries 184's two and four of 187's with acquisition (SMD-3895), last.
+  assert(pre046Files.length === 14 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && pre046Files[11] === "db/migrations/184_grounding_rule.sql" && pre046Files[12] === "db/migrations/187_stated_window.sql" && pre046Files[13] === "db/migrations/188_acquisition.sql"
+      && /✓  grounding rule\s+validate_write_event refuses a write that declares its content inferred/.test(afterRemedy.out) && /✓  acquisition\s+a write may declare how its content was obtained/.test(afterRemedy.out) && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
+    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, 179's window pass row ok, 184 the grounding rule row ok, 187, and 188 last, the acquisition row ok (SMD-5098, SMD-2011, SMD-1733, SMD-3895; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
   // SMD-1733 (184): the rule's function gone while 184's validator stands, which calls it — every write carrying an
   // event fails: a failure naming 184 (review pass 3: it read as a brain before 184, a skip).
   {
@@ -4454,12 +4685,12 @@ else {
              /INSERT, DELETE on thought_chunks; INSERT on thought_audit; UPDATE on thought_facets/.test(writeLine(missingBoth.out)) &&
              /GRANT INSERT, DELETE ON thought_chunks TO ob1_pf_capture;\s+GRANT INSERT ON thought_audit TO ob1_pf_capture;\s+GRANT UPDATE ON thought_facets TO ob1_pf_capture;/.test(missingBoth.out),
              `a role missing the chunk, audit and facet writes does not start, each named in order with its GRANT (exit ${missingBoth.code})`);
-      assert(/a windowed capture, an edit with content, or 008's audit trigger \(060's snapshot trigger writes ob1_embedding_snapshot as the caller on every capture or edit that carries a vector\) \(061's vector lineage trigger and the write functions record derivations as the caller on every capture and edit, and drop a replaced set's row\), and every delete of a thought \(042's citation guard reads and writes thought_facets as the caller\), and a write that sets, moves or clears a supersedes pointer, and a delete of a thought that holds one or that one names \(179's queue trigger inserts into ob1_window_queue as the caller\) would fail/.test(writeLine(missingBoth.out)),
+      assert(/a windowed capture, an edit with content, or 008's audit trigger \(060's snapshot trigger writes ob1_embedding_snapshot as the caller on every capture or edit that carries a vector\) \(061's vector lineage trigger and the write functions record derivations as the caller on every capture and edit, and drop a replaced set's row\), and every delete of a thought \(042's citation guard reads and writes thought_facets as the caller\), and a write that sets, moves or clears a supersedes pointer, a delete of a thought that holds one or that one names, and an edit that states or clears an end of a valid window, or a start beside one \(179's queue trigger inserts into ob1_window_queue as the caller\) would fail/.test(writeLine(missingBoth.out)),
              "…and says what each missing privilege breaks: the capture path for the chunk, audit, snapshot and lineage writes (060's and 061's triggers named), every delete for the facet one, every pointer write for the window queue's (179)");
       assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped/.test(missingBoth.out), "…while atomic capture, a separate fact, is ok for it");
       // 179's queue (SMD-2011): its INSERT is the capture set's, named with its GRANT and what it breaks.
       assert(/INSERT on ob1_window_queue/.test(writeLine(missingBoth.out)) && /GRANT INSERT ON ob1_window_queue TO ob1_pf_capture;/.test(missingBoth.out)
-          && /a write that sets, moves or clears a supersedes pointer, and a delete of a thought that holds one or that one names \(179's queue trigger inserts into ob1_window_queue as the caller\)/.test(missingBoth.out),
+          && /a write that sets, moves or clears a supersedes pointer, a delete of a thought that holds one or that one names, and an edit that states or clears an end of a valid window, or a start beside one \(179's queue trigger inserts into ob1_window_queue as the caller\)/.test(missingBoth.out),
         "…and the window queue's INSERT, named with its GRANT: every pointer write, and a delete of a thought that holds one or that one names, would fail (SMD-2011)");
       // 115's claims group (SMD-3598): soft — a warning naming the group, never the refusal the capture set's is.
       assert(/!  ticket claims\s+the server's role holds no INSERT, UPDATE on work_claims: claim_work, renew_claim and release_claim fail naming the table, and nothing else does/.test(missingBoth.out)
@@ -4511,6 +4742,11 @@ else {
       assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
+      // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
+      // not written and the two tools failing, the support group the fix.
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+             && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
+             `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
       // warning names thought_support failing as well, then the grant is put back.
       const runWithout = async (table: string) => {
@@ -4628,6 +4864,20 @@ else {
         if (plantedLedger) await claims.unsafe(`DROP TABLE schema_migrations`);
         else if (added) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '149_thought_validity.sql' AND sha256 = 'test'`);
       }
+      // SMD-2011 PR 3: 187 last defines nine functions earlier files hold. One of those files applied by hand over it is
+      // a warning naming each body put back and 187, whose own remedy names no file after it but 188, which carries four
+      // of its bodies with acquisition (SMD-3895); applied again, 187 and then 188, none.
+      const STATED_WINDOW_FILE = "187_stated_window.sql", RECAPTURE_KEEP_FILE = "080_recapture_keep.sql", ACQUISITION_FILE = "188_acquisition.sql";
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === RECAPTURE_KEEP_FILE || f === WINDOW_READS_FILE });
+      let before187: { out: string } = { out: "(not run)" };
+      try { before187 = await run(SQL_ENV); } finally {
+        await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === STATED_WINDOW_FILE || f === ACQUISITION_FILE });
+      }
+      const after187 = await run(SQL_ENV);
+      assert(/!  window pass\s+ob1_windows_of, thought_validity, upsert_thought are from before 187 \(an earlier file applied by hand over it\): a valid window a write states is dropped/.test(before187.out)
+             && fix(before187.out, "window pass").includes(`Apply db/migrations/${STATED_WINDOW_FILE}`) && fix(before187.out, "window pass").split("Then apply").length === 2
+             && fix(before187.out, "window pass").includes(`Then apply db/migrations/${ACQUISITION_FILE}`) && /✓  window pass/.test(after187.out),
+             `the capture's and the window reads' files applied by hand over 187 are a warning naming the three functions they put back; 187 applied again, the row is ok (${row(before187.out, "window pass").trim().slice(0, 240)} | ${row(after187.out, "window pass").trim().slice(0, 100)})`);
       // SMD-2011 PR 2a: the partly settled file applied by hand over the window reads' file, whose function stands: the
       // validity tool answers with no window, where the pages carry one. A warning naming that file, and none once it
       // is applied again.
@@ -5039,6 +5289,73 @@ else {
                && goneUnread.out.includes(`Apply db/migrations/${REVIEW_FILE}.`) && !gone.out.includes(`Apply db/migrations/${REVIEW_FILE}.`),
                `…review_list gone while the ledger records its migration is a failure whose remedy is the re-run, and to a role that cannot read the ledger a warning that names the one file (${reviewLine(gone.out).slice(0, 130)} | ${reviewLine(goneUnread.out).slice(0, 110)})`);
         assert(reviewLine(goneBefore.out) === "(no review list row)", `…and on a brain before the file, its ledger not recording it, preflight says nothing of the review list (${reviewLine(goneBefore.out)})`);
+
+        // 180's runs (SMD-5501 PR 2): the tables, the retention function and the role's grant, which is given by name
+        // alone. Ok for the owner; for a role without the grant, ok where no run or coordinate key is listed and a
+        // warning naming the keys and the grant where one is; a table or the function gone, as the review list's function above.
+        const runsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+runs\s/.test(l))?.trim() ?? "(no runs row)";
+        const RUNS_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_coordinator_runs.sql")) ?? "no _coordinator_runs.sql";
+        const RUNS_NUM = RUNS_FILE.slice(0, 3);
+        const SERVICE_KEYS = { MCP_ACCESS_KEYS: `n8n-example:run:${"a".repeat(64)},coordinator:coordinate:${"b".repeat(64)},reader:read:${"c".repeat(64)}` };
+        const runsOwner = await run({ ...SQL_ENV, DATABASE_URL: LIVE, OB1_RUN_RETENTION_DAYS: "30" });
+        const runsOwnerUnread = await run({ ...SQL_ENV, DATABASE_URL: LIVE, OB1_RUN_RETENTION_DAYS: "5000" });
+        // The suite's role reads every table (its setup's grant), so it lacks the three writes on each here.
+        const runsReadOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        let runsUngrantedKeyed: { out: string }, runsPartKeyed: { out: string }, runsGrantedKeyed: { out: string };
+        await claims.unsafe("REVOKE SELECT ON coordinator_runs, coordinator_run_inputs FROM ob1_pf_capture");
+        try {
+          runsUngrantedKeyed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL, ...SERVICE_KEYS });
+          await claims.unsafe("GRANT SELECT, INSERT, UPDATE ON coordinator_runs TO ob1_pf_capture");
+          runsPartKeyed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL, ...SERVICE_KEYS });
+          await claims.unsafe("GRANT DELETE ON coordinator_runs TO ob1_pf_capture; GRANT SELECT, INSERT, UPDATE, DELETE ON coordinator_run_inputs TO ob1_pf_capture");
+          runsGrantedKeyed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL, ...SERVICE_KEYS });
+        } finally {
+          // As the setup left it: the read alone.
+          await claims.unsafe("REVOKE ALL ON coordinator_runs, coordinator_run_inputs FROM ob1_pf_capture; GRANT SELECT ON coordinator_runs, coordinator_run_inputs TO ob1_pf_capture");
+        }
+        assert(/^✓  runs\s+coordinator_runs and its inputs present; the server's role opens, closes and sweeps runs, each closed at its deadline if nothing else closed it, and a closed run's row kept 30 days$/.test(runsLine(runsOwner.out))
+               && /^✓  runs\s+the server's role lacks coordinator_runs \(INSERT\), coordinator_runs \(UPDATE\), coordinator_runs \(DELETE\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds no run or coordinate key: no run is served here \(the runs group is granted by name alone/.test(runsLine(runsReadOnly.out))
+               && /^✓  runs\s+coordinator_runs and its inputs present; .* kept 7 days$/.test(runsLine(runsGrantedKeyed.out))
+               && /^✓  runs\s+coordinator_runs and its inputs present; .* and a closed run's row kept until OB1_RUN_RETENTION_DAYS reads \(the run retention row\)$/.test(runsLine(runsOwnerUnread.out)) && /^\s*!\s+run retention\s+OB1_RUN_RETENTION_DAYS="5000" is not a whole number of days/m.test(runsOwnerUnread.out),
+               `the runs row: ok where the role holds the tables, saying the days kept, or that they are kept until the setting reads; and ok where it lacks the writes and no run or coordinate key is listed, naming each (${runsLine(runsOwner.out).slice(0, 90)} | ${runsLine(runsReadOnly.out).slice(0, 90)} | ${runsLine(runsGrantedKeyed.out).slice(0, 60)})`);
+        assert(/^!  runs\s+the server's role lacks coordinator_runs \(SELECT\), coordinator_runs \(INSERT\), coordinator_runs \(UPDATE\), coordinator_runs \(DELETE\), coordinator_run_inputs \(SELECT\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds n8n-example, coordinator: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE; the run sweep is idle without what a close needs, and deletes nothing without DELETE on coordinator_runs; a run opened that cannot then be closed stays open, its input with it$/.test(runsLine(runsUngrantedKeyed.out))
+               && runsUngrantedKeyed.out.includes("--grant <role> --groups runs")
+               && /^!  runs\s+the server's role lacks coordinator_runs \(DELETE\), coordinator_run_inputs \(SELECT\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds n8n-example, coordinator:/.test(runsLine(runsPartKeyed.out)),
+               `…and a warning where a run or a coordinate key is listed and the role lacks a privilege, naming each one it lacks, the keys and the grant (${runsLine(runsUngrantedKeyed.out).slice(0, 110)} | ${runsLine(runsPartKeyed.out).slice(0, 110)})`);
+        {
+          const planted = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+          if (planted) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+          const held = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${RUNS_FILE}'`)).length > 0;
+          const roleReads = !planted && Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'schema_migrations', 'SELECT') AS r`)[0].r);
+          let gone: { out: string }, goneUnread: { out: string }, goneBefore: { out: string }, noPrune: { out: string }, noPruneUnread: { out: string };
+          await claims.unsafe("ALTER TABLE coordinator_run_inputs RENAME TO coordinator_run_inputs_away_pf");
+          try {
+            // A brain before the file: its ledger does not record it.
+            if (held) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${RUNS_FILE}'`);
+            goneBefore = await run({ ...SQL_ENV, DATABASE_URL: LIVE, ...SERVICE_KEYS });
+            await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${RUNS_FILE}', 'test') ON CONFLICT DO NOTHING`);
+            gone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+            if (roleReads) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
+            goneUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+            await claims.unsafe("ALTER TABLE coordinator_run_inputs_away_pf RENAME TO coordinator_run_inputs");
+            await claims.unsafe("ALTER FUNCTION prune_coordinator_runs(integer) RENAME TO prune_coordinator_runs_away_pf");
+            noPrune = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+            noPruneUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+          } finally {
+            await claims.unsafe("DO $$ BEGIN IF to_regclass('public.coordinator_run_inputs_away_pf') IS NOT NULL THEN ALTER TABLE coordinator_run_inputs_away_pf RENAME TO coordinator_run_inputs; END IF; IF to_regprocedure('public.prune_coordinator_runs_away_pf(integer)') IS NOT NULL THEN ALTER FUNCTION prune_coordinator_runs_away_pf(integer) RENAME TO prune_coordinator_runs; END IF; END $$");
+            if (roleReads) await claims.unsafe("GRANT SELECT ON schema_migrations TO ob1_pf_capture");
+            if (planted) await claims.unsafe(`DROP TABLE schema_migrations`);
+            else if (!held) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${RUNS_FILE}' AND sha256 = 'test'`);
+          }
+          assert(new RegExp(`^✗  runs\\s+migration ${RUNS_NUM}'s coordinator_run_inputs missing though the ledger records ${RUNS_NUM}; no run can be opened, served or closed, and the REST core's run sweep idles$`).test(runsLine(gone.out))
+                 && new RegExp(`^!  runs\\s+coordinator_run_inputs missing, and .*so whether migration ${RUNS_NUM} is recorded is unknown; no run can be opened until it is there$`).test(runsLine(goneUnread.out))
+                 && goneUnread.out.includes(`Apply db/migrations/${RUNS_FILE}.`) && !gone.out.includes(`Apply db/migrations/${RUNS_FILE}.`)
+                 && new RegExp(`^✗  runs\\s+migration ${RUNS_NUM}'s prune_coordinator_runs\\(integer\\) missing though the ledger records ${RUNS_NUM}; the REST core's run sweep cannot delete closed runs past retention, though runs open and close$`).test(runsLine(noPrune.out)),
+                 `…a runs table or the retention function gone while the ledger records the migration is a failure whose remedy is the re-run, each saying what then fails, and to a role that cannot read the ledger a warning naming the one file (${runsLine(gone.out).slice(0, 110)} | ${runsLine(goneUnread.out).slice(0, 90)} | ${runsLine(noPrune.out).slice(0, 90)})`);
+          assert(new RegExp(`^!  runs\\s+prune_coordinator_runs\\(integer\\) missing, and .*so whether migration ${RUNS_NUM} is recorded is unknown; closed runs are not deleted past retention until it is there$`).test(runsLine(noPruneUnread.out)),
+                 `…and the retention function alone gone, to a role that cannot read the ledger, a warning that says what stops (${runsLine(noPruneUnread.out).slice(0, 140)})`);
+          assert(runsLine(goneBefore.out) === "(no runs row)" && !/runs\s+.*not reached/.test(goneBefore.out), `…and on a brain before the file, its ledger not recording it, preflight says nothing of runs, a listed run key notwithstanding (${runsLine(goneBefore.out)})`);
+        }
 
         // 167's claim place (SMD-5193): a row of its own (review pass 3: as a branch of the ticket claims row any warning
         // before it hid it). Ok with the fill, the columns and ob1_work_claim_json's place; the fill gone, a warning that
@@ -5482,6 +5799,35 @@ else {
              && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
              && /^✓\s+support\s/.test(supportLine(supportBack.out)),
              `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
+      // 190's upstreams row (SMD-3895 PR 2), granted: ok. Then 190's functions and table, each renamed away and put back:
+      // one gone is a failure naming it and 190's file; all gone with no ledger a skip; all gone where the ledger records
+      // 190 a failure whose remedy is the re-run.
+      const upstreamsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+upstreams\s{2,}\S/.test(l))?.trim() ?? "(no upstreams row)";
+      const UPSTREAMS_OBJECTS = [["FUNCTION", "record_thought_upstreams", "(uuid, jsonb)"], ["FUNCTION", "withdraw_thought_upstream", "(uuid, text, jsonb)"], ["FUNCTION", "thought_upstreams", "(uuid)"], ["FUNCTION", "record_import_upstream", "(uuid)"], ["TABLE", "thought_upstreams", ""]] as const;
+      const away190 = async (which: readonly (typeof UPSTREAMS_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}${args} RENAME TO ${name}_away190`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('190_thought_upstreams.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}_away190${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const upOneAway = await away190([UPSTREAMS_OBJECTS[1]], false);
+      const upAllAway = await away190(UPSTREAMS_OBJECTS, false);
+      const upAllAwayRecorded = await away190(UPSTREAMS_OBJECTS, true);
+      const upBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+upstreams\s+record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them$/.test(upstreamsLine(okRun.out))
+             && /^✗\s+upstreams\s+migration 190's withdraw_thought_upstream\(uuid,text,jsonb\) missing under 190's signature/.test(upstreamsLine(upOneAway.out))
+             && /Apply db\/migrations\/190_thought_upstreams\.sql\./.test(fix(upOneAway.out, "upstreams"))
+             && /^·\s+upstreams\s+not checked — thought_upstreams does not exist \(migration 190 not applied\)/.test(upstreamsLine(upAllAway.out))
+             && /^✗\s+upstreams\s+migration 190's record_thought_upstreams\(uuid,jsonb\), record_import_upstream\(uuid\), withdraw_thought_upstream\(uuid,text,jsonb\), thought_upstreams\(uuid\), the table thought_upstreams missing/.test(upstreamsLine(upAllAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(upAllAwayRecorded.out, "upstreams"))
+             && /^✓\s+upstreams\s/.test(upstreamsLine(upBack.out))
+             // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.
+             && /^✓\s+support\s/.test(supportLine(upAllAway.out)),
+             `granted, the upstreams row is ok; a function of 190's gone fails naming it and 190's file; all gone with no ledger is a skip, the support row still ok; all gone where the ledger records 190 fails, the remedy the re-run; put back, ok again (${[okRun, upOneAway, upAllAway, upAllAwayRecorded, upBack].map((r) => upstreamsLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
@@ -5804,7 +6150,7 @@ else {
     await claims.unsafe(`DELETE FROM schema_migrations WHERE name LIKE '${last}%'`);
     const behind = await run(SQL_ENV);
     assert(behind.code === 0 && new RegExp(`!\\s+migration ledger\\s+the ledger reaches ${prev} but this server's tree ends at ${last} — the brain is behind`).test(behind.out)
-             && /bun migrate\.ts --url \$DATABASE_URL \(--dry-run lists them\)/.test(behind.out)
+             && /bun migrate\.ts --url \$DATABASE_URL\. Its --dry-run lists them\./.test(behind.out)
              // As in the current case: past the release range the version row
              // warns in its own words, and a merge of main moves the range's
              // top under this test (review pass 5: 052 behind 053 is past 051).
@@ -6374,7 +6720,8 @@ else {
     assert(/!\s+workers\s+board-sync stale \(last stamped 16 min ago, every 300 s\); extract/m.test(stale.out), `a heartbeat past three intervals is stale, a warning (${row(stale.out, "workers")})`);
     assert(/board-sync has not stamped for 16 min: start it again — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with board-sync in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with.*Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:board-sync'\./.test(fix(stale.out, "workers")),
       `…whose fix names the restart command and how to retire it (${fix(stale.out, "workers")})`);
-    assert(/up -d --no-deps --force-recreate coordinator, with board-sync in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike; from a checkout, cd db && OB1_PASSES=board-sync bun coordinator\.ts, or one pass: bun sync-linear\.ts --url \$DATABASE_URL\)\./.test(fix(stale.out, "workers")), "…the checkout's form beside it");
+    assert(/up -d --no-deps --force-recreate coordinator, with board-sync in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && OB1_PASSES=board-sync bun coordinator\.ts, or one pass: bun sync-linear\.ts --url \$DATABASE_URL\./.test(fix(stale.out, "workers")),
+      "…the checkout's form beside it, after the parenthesis closes: closed after it, it ended the command, which bash refused (SMD-4584)");
     // A worker that said it ended is stopped at once, not alive for three intervals (review pass 1).
     await beat("heartbeat:board-sync", v({ outcome: "stopped" }), 60);
     const stopped = await run(SQL_ENV);
@@ -6418,8 +6765,18 @@ else {
     // A custom --job: the restart names the job the follower works, not its key (review pass 1).
     await beat("heartbeat:extract:my-job", v({ job: "my-job", every_s: 60 }), 600);
     const custom = await run(SQL_ENV);
-    assert(/extract-entities\.ts --url \$DATABASE_URL --follow --job my-job \(drop --job when OB1_METADATA_MODEL or the prompt version has changed since\)\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:extract:my-job'\./.test(fix(custom.out, "workers")),
-      `a custom job's restart names it as given, and its retire names its row (${fix(custom.out, "workers")})`);
+    assert(/extract-entities\.ts --url \$DATABASE_URL --follow --job my-job\. Drop --job when OB1_METADATA_MODEL or the prompt version has changed since\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:extract:my-job'\./.test(fix(custom.out, "workers")),
+      `a custom job's restart names it as given, the note on dropping it in a sentence after the command (SMD-4584), and its retire names its row (${fix(custom.out, "workers")})`);
+
+    // A re-embed follower's custom key too, but not one without the reembed: prefix, which reembed.ts refuses (SMD-1311).
+    await beat("heartbeat:reembed:nightly", v({ job: "reembed:nightly", every_s: 60 }), 600);
+    const backfillStale = fix((await run(SQL_ENV)).out, "workers");
+    await beat("heartbeat:reembed:nightly", v({ job: "nightly", every_s: 60 }), 600);
+    const bareStale = fix((await run(SQL_ENV)).out, "workers");
+    await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly'`;
+    assert(/bun reembed\.ts --url \$DATABASE_URL --follow --job reembed:nightly\. Retired on purpose/.test(backfillStale)
+        && /nightly has not stamped for 10 min: start it again — cd db && bun reembed\.ts --url \$DATABASE_URL --follow\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly'\./.test(bareStale) && !/--job nightly/.test(bareStale),
+      `a re-embed follower's restart names its backfill key, and never a --job reembed.ts refuses (${backfillStale} | ${bareStale})`);
 
     // A follower that ended on a failure (a refusal, a thrown pass) is a gone
     // process, not alive (review pass 2); a stopped one with an alarm is told
@@ -6978,7 +7335,7 @@ else {
       assert(/Re-embed is set aside while the brain records .* recreate api and sleep, which read it once\./.test(stoppedSwitchFix) && !/run on meanwhile/.test(stoppedSwitchFix),
         `a stopped scheduler's switch is not said to let the others run on (review pass 4: ${stoppedSwitchFix})`);
       assert(/!\s+sleep\s+.*; re-embed set aside — the brain records old-embed, this stack is configured for new-embed$/.test(row(switched.out, "sleep"))
-          && /Re-embed is set aside while the brain records old-embed and this stack is configured for new-embed: to keep new-embed, cd db && OB1_EMBEDDING_MODEL=new-embed bun reembed\.ts --url \$DATABASE_URL --switch-model .*; to keep old-embed, set OB1_EMBEDDING_MODEL=old-embed \(and OB1_EMBEDDING_DIM to its width\) in deploy\/\.env and recreate api and sleep, which read it once\. The other passes run on meanwhile\./.test(fix(switched.out, "sleep"))
+          && /Re-embed is set aside while the brain records old-embed and this stack is configured for new-embed: to keep new-embed, cd db && OB1_EMBEDDING_MODEL=new-embed bun reembed\.ts --url \$DATABASE_URL --switch-model, whose record a sleep reads again each poll; to keep old-embed, set OB1_EMBEDDING_MODEL=old-embed \(and OB1_EMBEDDING_DIM to its width\) in deploy\/\.env and recreate api and sleep, which read it once\. The other passes run on meanwhile\./.test(fix(switched.out, "sleep"))
           && !/Its last pass failed/.test(fix(switched.out, "sleep")),
         `a model switch set aside is said, with both ways out and not the generic failure (${row(switched.out, "sleep")} | ${fix(switched.out, "sleep")})`);
       await beat("heartbeat:sleep", v({ every_s: 60, running: true, outcome: "failed", aside: { reembed: { kind: "model" } }, slept: { from: await at(130), to: null } }), 10);
@@ -7194,7 +7551,7 @@ else {
       // follower: the row retired, a one-shot run for the backlog (SMD-3486 review passes 1 and 2). Its sleep row says so too.
       const unfitStopped = await run({ ...LOG_ON, OB1_EMBEDDING_MODEL: "my embed model", OB1_EMBEDDING_DIM: "1024" });
       const unfitStoppedFix = fix(unfitStopped.out, "workers");
-      const retiredUnfit = /reembed:stub-embed@1024 stopped, and the sleep scheduler here will not run beside a re-embed follower, nor runs re-embed under this stack's model name \(the sleep row\): it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work, cd db && bun reembed\.ts --url \$DATABASE_URL \(the vector models row says when\); its pass under reembed:stub-embed@1024, to another model or width, is the re-embed pass row's to end, if it has not\./;
+      const retiredUnfit = /reembed:stub-embed@1024 stopped, and the sleep scheduler here will not run beside a re-embed follower, nor runs re-embed under this stack's model name \(the sleep row\): it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work \(the vector models row says when\), cd db && bun reembed\.ts --url \$DATABASE_URL; its pass under reembed:stub-embed@1024, to another model or width, is the re-embed pass row's to end, if it has not\./;
       assert(retiredUnfit.test(unfitStoppedFix) && !/runs re-embed here instead|start it again/.test(unfitStoppedFix) && /; started again, re-embed does not run in sleep — this stack's OB1_EMBEDDING_MODEL is no model name its row can carry/.test(row(unfitStopped.out, "sleep")),
         `beside a stopped scheduler configured with a model name no row carries, a stopped hand follower is retired for a one-shot run, and the sleep row says re-embed will not run (${unfitStoppedFix} | ${row(unfitStopped.out, "sleep")})`);
       // The same beside this version's running scheduler under such a name, its row with no key (review pass 2).
@@ -7207,7 +7564,13 @@ else {
       await beat("heartbeat:reembed:backfill1", v({ job: "reembed:backfill1", every_s: 60, outcome: "stopped", ended: true }), 30);
       const unfitAlone = fix((await run({ ...LOG_ON, OB1_EMBEDDING_MODEL: "my embed model", OB1_EMBEDDING_DIM: "1024" })).out, "workers");
       await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:backfill1'`;
-      assert(/reembed:stub-embed@1024 stopped, and under this stack's model name a re-embed follower is refused, its heartbeat row being one no reader takes: it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work, cd db && bun reembed\.ts --url \$DATABASE_URL \(the vector models row says when\)/.test(unfitAlone)
+      // A key without the reembed: prefix, which reembed.ts refuses: a one-shot run under the model's own key (SMD-1311).
+      await beat("heartbeat:reembed:nightly", v({ job: "nightly", every_s: 60, outcome: "stopped", ended: true }), 30);
+      const unfitBare = fix((await run({ ...LOG_ON, OB1_EMBEDDING_MODEL: "my embed model", OB1_EMBEDDING_DIM: "1024" })).out, "workers");
+      await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly'`;
+      assert(/nightly stopped, .*retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly' — and re-embed with a one-shot run when there is work \(the vector models row says when\), cd db && bun reembed\.ts --url \$DATABASE_URL\./.test(unfitBare) && !/--job nightly/.test(unfitBare),
+        `…and one under a key without the prefix is offered no --job reembed.ts refuses (${unfitBare})`);
+      assert(/reembed:stub-embed@1024 stopped, and under this stack's model name a re-embed follower is refused, its heartbeat row being one no reader takes: it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work \(the vector models row says when\), cd db && bun reembed\.ts --url \$DATABASE_URL[;.]/.test(unfitAlone)
           && /reembed:backfill1 stopped, .*— and re-embed with a one-shot run when there is work, its own pass finished under its key — cd db && bun reembed\.ts --url \$DATABASE_URL --job reembed:backfill1\./.test(unfitAlone)
           && !/start it again|--follow\b(?! run by hand)/.test(unfitAlone),
         `with no scheduler, under a model name no row carries, stopped hand followers are retired for a one-shot run, a backfill by its own key — never "start it again" (${unfitAlone})`);
@@ -7456,12 +7819,12 @@ else {
     // another key.)
     await beat("heartbeat:consolidate:h2o+qwen2.5:7b@p4d6", v({ job: "consolidate:h2o+qwen2.5:7b@p4d6", every_s: 60 }), 600);
     const claimFix = fix((await run(SQL_ENV)).out, "workers");
-    assert(claimFix.includes("--follow (its job, consolidate:h2o+qwen2.5:7b@p4d6, follows OB1_CONSOLIDATE_DECIDER and its writer, OB1_JUDGE_MODEL, else OB1_METADATA_MODEL: without the decider's knob it runs judge mode, under another key). Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:h2o+qwen2.5:7b@p4d6'.")
+    assert(claimFix.includes("--follow. Its job, consolidate:h2o+qwen2.5:7b@p4d6, follows OB1_CONSOLIDATE_DECIDER and its writer, OB1_JUDGE_MODEL, else OB1_METADATA_MODEL: without the decider's knob it runs judge mode, under another key. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:h2o+qwen2.5:7b@p4d6'.")
         && claimFix.split("without the decider's knob").length === 2,
       `a decide-mode follower's stale row names the decider's knob beside the writer's, and a judge-mode follower's does not (${claimFix.slice(-520)})`);
-    assert(/extract:qwen2\.5:7b@p2 has not stamped for 10 min: start it again, once OB1_METADATA_MODEL, the endpoint and the prompt are checked \(its last block passed the malformed alarm\) — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun extract-entities\.ts --url \$DATABASE_URL --follow --job extract:qwen2\.5:7b@p2 .*DELETE FROM ob1_config WHERE key = 'heartbeat:extract:qwen2\.5:7b@p2'\./.test(claimFix)
-        && /consolidate:qwen2\.5:7b@p3 has not stamped for 10 min: start it again — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun consolidate\.ts --url \$DATABASE_URL --follow \(its job, consolidate:qwen2\.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL\)\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:qwen2\.5:7b@p3'\./.test(claimFix),
-      `each claim worker's stale row names its own restart and row, a stale alarm its restart first (${claimFix})`);
+    assert(/extract:qwen2\.5:7b@p2 has not stamped for 10 min: start it again, once OB1_METADATA_MODEL, the endpoint and the prompt are checked \(its last block passed the malformed alarm\) — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun extract-entities\.ts --url \$DATABASE_URL --follow --job extract:qwen2\.5:7b@p2\. .*DELETE FROM ob1_config WHERE key = 'heartbeat:extract:qwen2\.5:7b@p2'\./.test(claimFix)
+        && /consolidate:qwen2\.5:7b@p3 has not stamped for 10 min: start it again — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun consolidate\.ts --url \$DATABASE_URL --follow\. Its job, consolidate:qwen2\.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:qwen2\.5:7b@p3'\./.test(claimFix),
+      `each claim worker's stale row names its own restart and row, a stale alarm its restart first, a consolidation follower's job in a sentence after its command (SMD-4584) (${claimFix})`);
     // ob1_config refused to this role: the row warns it could not verify.
     await claims.unsafe("CREATE ROLE pf_hb_noread LOGIN PASSWORD 'pf'");
     try {
@@ -7705,6 +8068,12 @@ if (want("8")) {
   assert(bad.code === 1 && /✗\s+egress policy\s+OB1_EGRESS_DENY: `nonsense` is not unit:value \(units: actor, source, type, topic, marker, plugin\) — the gate fails closed \(deny\) until this is fixed/.test(bad.out),
          "a term that does not parse fails by name");
   assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse/.test(bad.out), "…and the endpoint row says every call is refused meanwhile");
+  // A plugin: term beside the bad one releases nothing either (SMD-4190): the
+  // chat consequence says so, and does not offer the term as a way out.
+  const badPlugin = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: HOSTED, OPENROUTER_API_KEY: "k", OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "plugin:smart-ingest" });
+  assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse — .*an enabled plugin's model call \(ctx\.model\) is refused, whatever OB1_EGRESS_ALLOW plugin: term is set, until the policy parses/.test(badPlugin.out)
+         && !/unless an OB1_EGRESS_ALLOW plugin: term names it/.test(badPlugin.out),
+         "…and its chat consequence says a plugin: term releases no plugin's call until the policy parses");
   // Terms in the knob the mode does not read: a warning naming both knobs.
   const unread = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: LOCAL, OB1_LLM_LOCAL: "1", OB1_EGRESS_DENY: "marker:#phi" });
   assert(/!\s+egress policy\s+OB1_EGRESS_DENY has 1 term\(s\) but the mode is deny, which reads OB1_EGRESS_ALLOW — they decide nothing/.test(unread.out) && /→ Move them to OB1_EGRESS_ALLOW, or change OB1_EGRESS_POLICY\./.test(unread.out),
@@ -8382,7 +8751,7 @@ if (want("10")) {
       && /→ Point OB1_CONSOLIDATE_DECIDER_URL at the typed-decision tier serving verdict-v1\.4 \(jev\/h2o\/README\.md\), or unset OB1_CONSOLIDATE_DECIDER for the judge\./.test(fix(decideNoTier.out, "consolidate decide mode")),
          `decide mode with no tier warns, naming both knobs (${row(decideNoTier.out, "consolidate decide mode").trim().slice(0, 160)})`);
   const decideUp = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_JEV_BASE_URL: TIER, OB1_JEV_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "verdict-v1.4" });
-  assert(/✓\s+consolidate decide mode\s+verdict-v1\.4 gives each verdict through the shared tier \(OB1_JEV_BASE_URL\); \S+ only names the settled parts of the pairs it calls outdates, and a whole-thought proposal where it says a thought falls whole \(OB1_CONSOLIDATE_DECIDER, pass key consolidate:verdict-v1\.4\+\S+@p\d+d7\)/.test(decideUp.out)
+  assert(/✓\s+consolidate decide mode\s+verdict-v1\.4 gives each verdict through the shared tier \(OB1_JEV_BASE_URL\); \S+ only names the settled parts of the pairs it calls outdates, and a whole-thought proposal where it says a thought falls whole \(OB1_CONSOLIDATE_DECIDER, pass key consolidate:verdict-v1\.4\+\S+@p\d+d8\)/.test(decideUp.out)
       && /✓\s+jev tier\s+http:\/\/127\.0\.0\.1:\d+ serves verdict-v1\.4 .* \(OB1_CONSOLIDATE_DECIDER\)\s*$/.test(row(decideUp.out, "jev tier")),
          `a tier serving the decider: decide mode's row names the pass key, and the tier row the knob that held it (${row(decideUp.out, "consolidate decide mode").trim().slice(0, 200)})`);
   const decideElse = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_JEV_BASE_URL: TIER, OB1_JEV_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "h2o-lightning-4b" }, "--deep");
@@ -8411,7 +8780,7 @@ if (want("10")) {
   const ownDead = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1", OB1_CONSOLIDATE_DECIDER_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "h2o-lightning-4b" }, "--deep");
   // A warning, not a failure (review pass 1): only the consolidation pass asks this tier, and it decides nothing
   // until it answers; capture and search must still start.
-  assert(/!\s+decide tier\s+nothing answers at http:\/\/127\.0\.0\.1:1/.test(ownDead.out) && /→ Start it on the host — jev\/h2o\/serve\.py in decider-4b's venv, kept running by its LaunchAgent/.test(fix(ownDead.out, "decide tier"))
+  assert(/!\s+decide tier\s+nothing answers at http:\/\/127\.0\.0\.1:1/.test(ownDead.out) && /→ Start it on the host — on a Mac, jev\/h2o\/install\.sh makes it and keeps it running as a LaunchAgent, and its --check says what is wrong/.test(fix(ownDead.out, "decide tier"))
       && /Capture and search are unaffected/.test(fix(ownDead.out, "decide tier")) && /·\s+decide decision\s+not checked — the decide tier row warned/.test(ownDead.out),
          `its own tier down warns with the host process's remedy — the server still starts — and --deep dials no decision (${fix(ownDead.out, "decide tier").trim().slice(0, 120)})`);
   const both = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_JEV_BASE_URL: TIER, OB1_JEV_LOCAL: "1", OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1", OB1_CONSOLIDATE_DECIDER_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "h2o-lightning-4b" });
@@ -8468,11 +8837,14 @@ if (want("11")) {
   console.log("\n[11] --deep's provider probes are each a span and a point where a collector is named, sent before the report and said in a telemetry row; a plain preflight starts no telemetry (SMD-1849 PR 2d)");
   const posted: { path: string; body: string }[] = [];
   let collectorStatus = 200;
+  // How long the collector takes to answer (SMD-3277's row: a second).
+  let collectorDelayMs = 0;
   const collector = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req) {
       posted.push({ path: new URL(req.url).pathname, body: await req.text() });
+      if (collectorDelayMs > 0) await Bun.sleep(collectorDelayMs);
       return new Response(collectorStatus === 200 ? "{}" : "down", { status: collectorStatus, headers: { "content-type": "application/json" } });
     },
   });
@@ -8487,7 +8859,9 @@ if (want("11")) {
   });
   const OTEL_UNSET = Object.fromEntries(["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_SDK_DISABLED", "OTEL_SERVICE_NAME", "OTEL_TRACES_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER",
     // The whole-number settings too, so a developer's own cannot put a note ahead of a row's (SMD-3235 review pass 2).
-    ...["OTEL_BSP", "OTEL_BLRP"].flatMap((p) => [`${p}_MAX_QUEUE_SIZE`, `${p}_MAX_EXPORT_BATCH_SIZE`, `${p}_SCHEDULE_DELAY`, `${p}_EXPORT_TIMEOUT`]), "OTEL_METRIC_EXPORT_INTERVAL", "OTEL_METRIC_EXPORT_TIMEOUT"].map((k) => [k, undefined]));
+    ...["OTEL_BSP", "OTEL_BLRP"].flatMap((p) => [`${p}_MAX_QUEUE_SIZE`, `${p}_MAX_EXPORT_BATCH_SIZE`, `${p}_SCHEDULE_DELAY`, `${p}_EXPORT_TIMEOUT`]), "OTEL_METRIC_EXPORT_INTERVAL", "OTEL_METRIC_EXPORT_TIMEOUT",
+    // And the exporters' timeout, read here since SMD-3277.
+    "OTEL_EXPORTER_OTLP_TIMEOUT", "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"].map((k) => [k, undefined]));
   const ENV = { ...DB_DOWN, ...NO_KEYS, ...OTEL_UNSET, OB1_LLM_BASE_URL: `http://user:s3cret-2d@127.0.0.1:${provider.port}/v1`, OB1_METADATA_MODEL: "meta-7b" };
   const COLLECTOR = `http://127.0.0.1:${collector.port}`;
 
@@ -8553,6 +8927,23 @@ if (want("11")) {
   const pastedPieces = Array.from({ length: PASTED.length - 3 }, (_, i) => PASTED.slice(i, i + 4)).filter((piece) => pasted.out.includes(piece));
   assert(/!\s+telemetry\s+the provider probes' spans and points sent — OTEL_BSP_SCHEDULE_DELAY \(a value not shown\) is not a whole number of at least 0: 5000 is used; /.test(pasted.out) && pastedPieces.length === 0,
     `a secret in OTEL_BSP_SCHEDULE_DELAY: named in the row, no four characters of it in any line (${pastedPieces.join(", ") || "none said"}; ${row(pasted.out, "telemetry").trim().slice(0, 240)})`);
+  // A secret of digits alone in OTEL_EXPORTER_OTLP_TIMEOUT and each signal's own, the collector answering in a second
+  // (SMD-3277): the SDK handed it to its transport's timer, and Bun's TimeoutOverflowWarning printed it whole on
+  // stderr at every export. Now the exporters are given the bound: the probes' spans and points are sent, each signal's
+  // own named held, and no line holds four characters of the value.
+  const OVERFLOW = "4111111111111111";
+  const timeoutsPasted = Object.fromEntries(["OTEL_EXPORTER_OTLP_TIMEOUT", "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"].map((k) => [k, OVERFLOW]));
+  collectorDelayMs = 1_000;
+  posted.length = 0;
+  const overflowed = await run({ ...ENV, OTEL_EXPORTER_OTLP_ENDPOINT: COLLECTOR, ...timeoutsPasted }, "--deep");
+  collectorDelayMs = 0;
+  // The ports left out first, which could hold four of its digits by chance.
+  const overflowOut = [collector.port, provider.port].reduce((s, p) => s.replaceAll(`:${p}`, ":<port>"), overflowed.out);
+  const overflowPieces = Array.from({ length: OVERFLOW.length - 3 }, (_, i) => OVERFLOW.slice(i, i + 4)).filter((piece) => overflowOut.includes(piece));
+  assert(/!\s+telemetry\s+the provider probes' spans and points sent — /.test(overflowed.out)
+    && ["TRACES", "METRICS"].every((s) => row(overflowed.out, "telemetry").includes(`OTEL_EXPORTER_OTLP_${s}_TIMEOUT (a value not shown) is held to `))
+    && !overflowed.out.includes("TimeoutOverflowWarning") && overflowPieces.length === 0 && posted.some((p) => p.path === "/v1/traces") && posted.some((p) => p.path === "/v1/metrics"),
+    `the OTLP timeout variables at ${OVERFLOW.length} digits, a collector answering in 1 s: the probes' spans and points sent, each signal's own named held, no TimeoutOverflowWarning, no four characters of the value in any line (${overflowPieces.join(", ") || "none said"}; ${row(overflowed.out, "telemetry").trim().slice(0, 400)})`);
   const halfWrong = await run({ ...ENV, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "not a url", OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${COLLECTOR}/v1/metrics` }, "--deep");
   assert(/!\s+telemetry\s+the provider probes' points sent — .*OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is not an http\(s\) URL/.test(halfWrong.out),
     `a traces endpoint that is no URL beside one for metrics: a warning that names it, points sent (${row(halfWrong.out, "telemetry").trim().slice(0, 200)})`);

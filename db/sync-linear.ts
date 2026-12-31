@@ -115,8 +115,8 @@ import { fileURLToPath } from "node:url";
 import { SQL } from "bun";
 import { SqlStore } from "../server-portable/store-sql.ts";
 import { createEmbedder, resolveEmbedConfig, type EmbedConfig, type EmbedEnv, type EmbeddedCapture } from "../server-portable/embed.ts";
-import { decideCalls, type EgressSubject } from "../server-portable/egress.ts";
-import { egressRefusal, type StartRefusal } from "./worker-bootstrap.ts";
+import { decideCalls, type EgressPolicy, type EgressSubject } from "../server-portable/egress.ts";
+import { egressRefusal, unparsedRemedy, type StartRefusal } from "./worker-bootstrap.ts";
 import { extractMetadata, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { captureLineage } from "../server-portable/lineage.ts";
 import { actorPayload, type Actor } from "../server-portable/store.ts";
@@ -1237,6 +1237,18 @@ export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotte
   return report;
 }
 
+/**
+ * What the refusal of an endpoint refused wholesale advises, after its reason: the local knobs, this writer's allow
+ * term, or --allow-refused; under a policy that did not parse, which no term passes until it does, unparsedRemedy's
+ * text in place of the allow term (SMD-5749).
+ */
+export function wholesaleAdvice(policy: Pick<EgressPolicy, "problems">): string {
+  const allowRefused = "pass --allow-refused to land every ticket without the refused call's result on purpose.";
+  const unparsed = unparsedRemedy(policy, { local: "declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is", opens: true });
+  if (unparsed) return `${unparsed}; or ${allowRefused}`;
+  return `Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:${ACTOR_NAME}), or ${allowRefused}`;
+}
+
 export function formatReport(r: PassReport, dryRun: boolean): string {
   const p = r.plan;
   const lines = [
@@ -2346,7 +2358,7 @@ async function main(): Promise<void> {
   if (wholesale && !cli.has("allow-refused") && !cli.has("audit")) {
     await store.close();
     await sql.close();
-    return await refuse("egress", `  Refusing to run: ${wholesale}. Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:${ACTOR_NAME}), or pass --allow-refused to land every ticket without the refused call's result on purpose.\n  Read: ${describeEnv(envSources)}`);
+    return await refuse("egress", `  Refusing to run: ${wholesale}. ${wholesaleAdvice(ticketPolicy)}\n  Read: ${describeEnv(envSources)}`);
   }
   const embedder = createEmbedder(() => cfg, { rememberRefusal: false });
   const session = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
@@ -2428,7 +2440,13 @@ async function main(): Promise<void> {
     // edge-less until it next moved when the second failed (third review pass,
     // independent read).
     ...(has053 ? {
-      structure: async (id: string, s: Structure) => { await sql.begin(async (tx) => { await recordStructure(tx, id, s, run, { take: true }); }); },
+      // The run's actor for the transaction (SMD-3895 PR 2): the verified import entry recordStructure writes names it.
+      // An entry not written (a refusal, or a raise its savepoint kept from the structure) is said, as the importer's
+      // summary counts it (review pass 2: the result was dropped).
+      structure: async (id: string, s: Structure) => {
+        const r = await sql.begin(async (tx) => { await tx`SELECT set_config('ob1.actor', ${JSON.stringify(actorPayload(actor))}, true)`; return recordStructure(tx, id, s, run, { take: true }); });
+        if (r.upstream !== undefined && r.upstream !== "written" && r.upstream !== "unchanged") console.error(`  ${s.identity.system} ${s.identity.key}: its verified import entry ${r.upstream}`);
+      },
       // A ticket's dated sections find their row by identity (SMD-2059).
       holderOfIdentity: async (system: string, key: string) => {
         const [r] = await sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE id = source_thought(${system}, ${key})`;

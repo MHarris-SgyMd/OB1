@@ -29,6 +29,9 @@ import { refusesEverything, resolveEgressPolicy } from "./egress.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { definePlugin, ok, operation, refuse, z, type PluginContext, type PluginManifest } from "./plugin-sdk.ts";
 import { PLUGINS } from "../plugins/registry.ts";
+import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, declarationProblems, declaredWorkflows, RUN_DEADLINE_MAX_S, unmatchedWorkflows } from "./plugin-workflows.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { pluginLoginPassword, pluginLoginUrl } from "../db/plugin-logins.mjs";
 
 const { assert, report } = createAssert();
@@ -304,8 +307,8 @@ console.log("\n[4] The operation over REST: the gate, the input held to its sche
   assert(r.status === 403 && r.body.code === "FORBIDDEN" && r.body.needs === "read" && calls.length === 0, `a capture key → 403 FORBIDDEN needs read, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
   r = await json(await hit(enabled, "/v1/plugins/example/recent"));
   assert(r.status === 401 && r.body.code === "UNAUTHORIZED", "no key → 401");
-  // A service's key is no caller's at a plugin's route either: a forwarder's (SMD-2284), and the run path's two, which
-  // nothing reads yet (SMD-5499).
+  // A service's key is no caller's at a plugin's route either: a forwarder's (SMD-2284), the coordinator's, which
+  // nothing reads yet (SMD-5499), and a run key, read only beside a run's id (SMD-5501).
   for (const key of ["fwd-raw", "run-raw", "coord-raw"]) {
     r = await json(await hit(enabled, "/v1/plugins/example/recent", { key }));
     assert(r.status === 401 && r.body.code === "UNAUTHORIZED" && calls.length === 0, `${key} alone → 401, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
@@ -797,7 +800,7 @@ console.log("\n[11] Webhooks: served only for a plugin OB1_HOOKS names, POST alo
       && JSON.stringify(events[0].attributes) === JSON.stringify({ "exception.type": "TypeError", "ob1.fault.code": "ECONNRESET" }) && !JSON.stringify(spans.map((sp) => [sp.attributes, sp.events])).includes("secret-host"),
       `a webhook's fault on its request's span: the throw's kind and code, FAILED, nothing of the message (${JSON.stringify(spans.map((sp) => [sp.name, sp.events]))})`);
   }
-  // Past the anonymous budget, a delivery the plugin accepted still sends its span; one it refused does not (SMD-1849 PR 3a review pass 3).
+  // Past the anonymous budget, a delivery whose signature the plugin verified still sends its span; one it refused does not (SMD-1849 PR 3a review pass 3, SMD-4083).
   {
     const { InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
     const { setUpTelemetry } = await import("./otel-setup.ts");
@@ -822,6 +825,92 @@ console.log("\n[11] Webhooks: served only for a plugin OB1_HOOKS names, POST alo
     }
     assert(statuses.length === ANONYMOUS_PER_MINUTE + 1 && statuses.slice(0, -1).every((st) => typeof st === "number" && st >= 400) && statuses.at(-1) === 202,
       `past the minute's ${ANONYMOUS_PER_MINUTE}, the unsigned delivery the plugin refused sends no span, the signed one it accepted does (${JSON.stringify([statuses.length, statuses.at(-1)])})`);
+  }
+  // The answer's `verified`, not its status, keeps a delivery off the anonymous budget (SMD-4083): readwise's 200 to an
+  // empty body (Readwise's Test Endpoint, which anyone can post) is held to it, a delivery carrying its secret is not;
+  // a probe's 2xx that says nothing of its sender is held, its verified 400 is not.
+  {
+    const { InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
+    const { InMemoryLogRecordExporter } = await import("@opentelemetry/sdk-logs");
+    const { setUpTelemetry } = await import("./otel-setup.ts");
+    const { ANONYMOUS_PER_MINUTE, flushTelemetry, startTelemetry, stopTelemetry, useBudgetClock } = await import("./telemetry.ts");
+    const READWISE = "readwise-hook-secret-4083";
+    const probe = definePlugin({ name: "probe-verified", title: "P", description: "D",
+      operations: { x: operation({ title: "t", description: "d", scope: "read", method: "GET", path: "/x", input: {}, output: {}, handler: async () => ok({}) }) },
+      hooks: {
+        silent: { description: "Answers 202, saying nothing of its sender.", handler: async () => ({ status: 202, body: { accepted: true } }) },
+        unverified: { description: "Answers 200, its sender not verified.", handler: async () => ({ status: 200, verified: false }) },
+        vouched: { description: "Answers 400, its sender verified.", handler: async () => ({ status: 400, body: { code: "BAD_FIELD", retryable: false }, verified: true }) },
+        odd: { description: "Answers a verified that is no boolean.", handler: async () => ({ status: 202, verified: "yes" as never }) },
+      } });
+    const registry = [...PLUGINS, probe];
+    const names = "readwise,probe-verified";
+    const verifiedFaults: string[] = [];
+    const verifiedApp = createRestApp({ core, init: () => {}, keys: () => ({}), resolve: async () => identity, track: (run) => run(), log: () => {}, faultLog: (l) => verifiedFaults.push(l),
+      plugins: () => loadPlugins(names, registry),
+      hooks: () => ({ hooks: enabledHooks(loadPlugins(names, registry), names), secrets: new Map([["readwise", READWISE], ["probe-verified", "s"]]) }) });
+    const post = async (path: string, text: string) => {
+      const res = await verifiedApp.fetch(new Request(`http://api${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: text }));
+      return { status: res.status, body: (res.status === 204 ? {} : await res.json()) as Record<string, unknown> };
+    };
+    // runHook hands the flag on as a boolean: left out or false is false, and a value of another type is the plugin's fault.
+    const hooks = enabledHooks(loadPlugins(names, registry), names);
+    const delivery = (text: string): HookRequest => ({ headers: {}, query: {}, body: new TextEncoder().encode(text), text });
+    const run = (path: string, text = "{}") => runHook(hooks.find((h) => h.path === path)!, { core, secret: path.startsWith("/hooks/readwise/") ? READWISE : "s" }, delivery(text));
+    const replies = [await run("/hooks/readwise/highlight", ""), await run("/hooks/readwise/highlight", JSON.stringify({ secret: READWISE, event_type: "readwise.highlight.updated" })),
+      await run("/hooks/readwise/highlight", JSON.stringify({ secret: "another", event_type: "readwise.highlight.updated" })),
+      await run("/hooks/probe-verified/silent"), await run("/hooks/probe-verified/unverified"), await run("/hooks/probe-verified/vouched")];
+    assert(JSON.stringify(replies.map((r) => [r.status, r.verified])) === "[[200,false],[200,true],[401,false],[202,false],[200,false],[400,true]]",
+      `runHook's reply carries the handler's verified, apart from its status: readwise's empty body 200 unverified, its secret-carrying ignored event 200 verified, a wrong secret 401 unverified; a probe's flagless 202 unverified, its verified 400 verified (${JSON.stringify(replies.map((r) => [r.status, r.verified]))})`);
+    let oddThrown = "";
+    try { await run("/hooks/probe-verified/odd"); } catch (e) { oddThrown = (e as Error).message; }
+    assert(oddThrown === "/hooks/probe-verified/odd answered verified string: a webhook's verified is true, false or left out", `a verified that is no boolean is the plugin's fault, thrown (${oddThrown})`);
+    const exporter = new InMemorySpanExporter();
+    const logs = new InMemoryLogRecordExporter();
+    const savedEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    const realClock = useBudgetClock(() => 60_000 * 1_000);
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://collector.invalid:4318";
+    const sent = (path: string) => exporter.getFinishedSpans().filter((sp) => sp.name === `POST ${path}`).map((sp) => sp.attributes["http.response.status_code"]);
+    const tests: number[] = [];
+    const ignored: number[] = [];
+    let wrongSecret = 0;
+    let probes: number[] = [];
+    let odd = 0;
+    let readwiseSpans: unknown[] = [];
+    let probeSpans: unknown[] = [];
+    let records = 0;
+    try {
+      await startTelemetry("probe", () => {}, async () => ({ setUpTelemetry: () => setUpTelemetry("open-brain-api-test", { exporter, logs }) }));
+      // More than a minute's budget of empty bodies, each answered 200 as Readwise's Test Endpoint needs.
+      for (let i = 0; i < ANONYMOUS_PER_MINUTE + 5; i++) {
+        const r = await post("/hooks/readwise/highlight", "");
+        if (r.status === 200 && r.body.test === true) tests.push(r.status);
+      }
+      // Past the budget: deliveries carrying the secret, an event type it ignores, answered 200 and verified.
+      for (let i = 0; i < 3; i++) {
+        const r = await post("/hooks/readwise/highlight", JSON.stringify({ secret: READWISE, event_type: "readwise.highlight.updated" }));
+        if (r.status === 200 && r.body.ignored === true) ignored.push(r.status);
+      }
+      wrongSecret = (await post("/hooks/readwise/highlight", JSON.stringify({ secret: "another", event_type: "readwise.highlight.updated" }))).status;
+      probes = [(await post("/hooks/probe-verified/silent", "{}")).status, (await post("/hooks/probe-verified/unverified", "{}")).status, (await post("/hooks/probe-verified/vouched", "{}")).status];
+      odd = (await post("/hooks/probe-verified/odd", "{}")).status;
+      await flushTelemetry();
+      readwiseSpans = sent("/hooks/readwise/highlight");
+      probeSpans = [...sent("/hooks/probe-verified/silent"), ...sent("/hooks/probe-verified/unverified"), ...sent("/hooks/probe-verified/vouched"), ...sent("/hooks/probe-verified/odd")];
+      records = logs.getFinishedLogRecords().length;
+    } finally {
+      await stopTelemetry();
+      useBudgetClock(realClock);
+      if (savedEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = savedEndpoint;
+    }
+    assert(tests.length === ANONYMOUS_PER_MINUTE + 5 && ignored.length === 3 && wrongSecret === 401 && JSON.stringify(probes) === "[202,200,400]" && odd === 500
+      && JSON.stringify(verifiedFaults) === JSON.stringify(["api hook /hooks/probe-verified/odd fault: /hooks/probe-verified/odd answered verified string: a webhook's verified is true, false or left out"]),
+      `the answers as before: ${ANONYMOUS_PER_MINUTE + 5} empty bodies 200 {test: true}, the secret's ignored events 200, a wrong secret 401; the probes 202, 200 and 400, and a verified that is no boolean FAILED, its fault line naming it (${JSON.stringify([tests.length, ignored.length, wrongSecret, probes, odd, verifiedFaults])})`);
+    assert(readwiseSpans.length === ANONYMOUS_PER_MINUTE + 3 && readwiseSpans.every((st) => st === 200),
+      `${ANONYMOUS_PER_MINUTE + 5} empty bodies to /hooks/readwise/highlight in a minute: held to the anonymous budget, ${ANONYMOUS_PER_MINUTE} sent; the 3 deliveries carrying the secret after it are not held, and the wrong secret's 401 is (${JSON.stringify([readwiseSpans.length, [...new Set(readwiseSpans)]])})`);
+    assert(JSON.stringify(probeSpans) === "[400]" && records === ANONYMOUS_PER_MINUTE + 4,
+      `past the budget, the flag decides, not the status: a 2xx that says nothing of its sender, or says unverified, sends no span; a verified 400 does; a log record for each sent span alone (${JSON.stringify([probeSpans, records])})`);
   }
   // A chunked body with no length, past the limit: cut as it arrives, never read whole.
   let pulled = 0;
@@ -1553,6 +1642,58 @@ console.log("\n[17] ctx.model: a handler's model call through the brain's provid
   })();
   assert(JSON.stringify(seen) === JSON.stringify([[{ actor: "reader", plugin: "example" }, { user: "hi", json: true }]]) && (ctxModel as { ok?: boolean })?.ok === true,
     `ctx.model.chat is the core's call for the handler's plugin, made as the caller's key (${JSON.stringify(seen)})`);
+}
+
+console.log("\n[18] A workflow as an operation's implementation (SMD-5503): its declaration, in the manifest and in the file it is read from");
+{
+  const flowOp = (fields: Record<string, unknown> = {}) => ({ title: "t", description: "d", scope: "write", method: "POST", path: "/x", input: { text: z.string() }, output: { id: z.string() }, workflow: "do-it", ...fields }) as never;
+  const flowPlugin = (workflows: unknown, operations: Record<string, never> = { x: flowOp() }) => definePlugin({ name: "flow-kit", title: "T", description: "D", operations, workflows: workflows as never });
+  assert(manifestProblems([flowPlugin({ "do-it": {} })]).length === 0, `an operation may name a declared workflow in place of a handler (${manifestProblems([flowPlugin({ "do-it": {} })]).join("; ")})`);
+  const cases: [string, PluginManifest, RegExp][] = [
+    ["a workflow the manifest does not declare", flowPlugin(undefined), /names workflow "do-it", which its manifest's workflows does not declare/],
+    ["a name every object has", flowPlugin({ "do-it": {} }, { x: flowOp(), y: flowOp({ path: "/y", workflow: "constructor" }) }), /names workflow "constructor", which its manifest's workflows does not declare/],
+    ["a handler beside the workflow", flowPlugin({ "do-it": {} }, { x: flowOp({ handler: async () => ok({ id: "a" }) }) }), /both a handler and a workflow/],
+    ["one workflow for two operations", flowPlugin({ "do-it": {} }, { x: flowOp(), y: flowOp({ path: "/y" }) }), /"y": names workflow "do-it", which operation "x" names already/],
+    ["a declared workflow no operation names", flowPlugin({ "do-it": {}, spare: {} }), /workflow "spare": no operation names it/],
+    ["idempotentHint beside a workflow", flowPlugin({ "do-it": {} }, { x: flowOp({ annotations: { idempotentHint: true } }) }), /states idempotentHint, which a workflow operation takes from its workflow's idempotent/],
+    ["a name no file could have", flowPlugin({ Do_It: {} }), /workflow "Do_It": a workflow's name is its file's/],
+  ];
+  for (const [label, manifest, want] of cases) assert(want.test(manifestProblems([manifest]).join("; ")), `${label} is refused (${manifestProblems([manifest]).join("; ") || "no problem found"})`);
+  const bad: [string, unknown, RegExp][] = [
+    ["a list", [], /is not an object of declarations/], ["null", null, /is not an object of declarations/], ["a declaration that is text", { a: "x" }, /a declaration is \{/],
+    ["a field it does not have", { a: { credentials: [] } }, /declares "credentials"/], ["a deadline of none", { a: { deadlineSeconds: 0 } }, /its deadlineSeconds/],
+    ["a part of a second", { a: { deadlineSeconds: 1.5 } }, /its deadlineSeconds/], ["a deadline past a day", { a: { deadlineSeconds: RUN_DEADLINE_MAX_S + 1 } }, /its deadlineSeconds/],
+    ["a deadline as text", { a: { deadlineSeconds: "30" } }, /its deadlineSeconds/], ["idempotent as text", { a: { idempotent: "true" } }, /its idempotent is not true or false/],
+  ];
+  for (const [label, value, want] of bad) assert(want.test(declarationProblems(value).join("; ")), `as a workflows block, ${label} is refused (${declarationProblems(value).join("; ") || "no problem found"})`);
+  assert(declarationProblems({ a: { deadlineSeconds: RUN_DEADLINE_MAX_S, idempotent: false }, "b-2": { deadlineSeconds: 1 } }).length === 0 && declarationProblems(undefined).length === 0, "a deadline of one second and of a day are sound, and so is no block");
+
+  // Loaded: the defaults filled in, the trigger's path from the names, the hint from the declaration.
+  const load = (d: unknown) => loadPlugins("flow-kit", [flowPlugin({ "do-it": d })])[0].operations[0];
+  assert(JSON.stringify(load({}).workflow) === JSON.stringify({ name: "do-it", path: "flow-kit/do-it", deadlineSeconds: DEFAULT_DEADLINE_S, idempotent: false }) && load({}).handler === undefined && load({}).annotations.idempotentHint === undefined, `loaded, a workflow has its trigger's path and the defaults (${JSON.stringify(load({}).workflow)})`);
+  assert(load({ deadlineSeconds: 5, idempotent: true }).workflow?.deadlineSeconds === 5 && load({ idempotent: true }).annotations.idempotentHint === true, "its own deadline is kept, and idempotent becomes the client's idempotentHint");
+  // Called: nothing starts one yet, so nothing runs, and the caller is told so.
+  const called = await runOperation(load({}), { core: {} as Core, principal: { name: "w", scope: "write" } as Principal }, { text: "a" });
+  assert(!called.ok && called.refusal.code === "UNAVAILABLE" && called.refusal.status === 503 && called.refusal.retryable === true, `a call of it is UNAVAILABLE, retryable (${JSON.stringify(called)})`);
+
+  // The file, as check 31 and provisioning read it.
+  const file = declaredWorkflows('{ "do-it": { "deadlineSeconds": 5, "idempotent": true }, "bad": { "deadlineSeconds": 0 } }');
+  assert(Bun.deepEquals(file.workflows, { "do-it": { deadlineSeconds: 5, idempotent: true } }, true) && file.names?.join() === "do-it,bad" && file.problems.length === 1 && /"bad"/.test(file.problems[0]), `an unsound declaration is said, and takes nothing from a sound one beside it (${JSON.stringify(file)})`);
+  for (const [label, text, want] of [["text that is not JSON", "{ a: {} }", /^is not JSON/], ["a list", "[]", /is not an object of declarations/], ["nothing", "", /^is not JSON/]] as const) {
+    const read = declaredWorkflows(text);
+    assert(want.test(read.problems.join()) && read.names === null && unmatchedWorkflows("crm", read, ["a.json"]).length === 0, `a file of ${label} is refused, and calls no workflow undeclared (${JSON.stringify(read)})`);
+  }
+  assert(Bun.deepEquals(declaredWorkflows(null), { workflows: {}, names: [], problems: [] }, true), "no file declares nothing");
+  // Each manifest in the tree holds its file's declarations, no more and no other: what the servers serve is what was checked.
+  for (const m of PLUGINS) {
+    const at = join(import.meta.dir, "..", "plugins", m.name, DECLARATIONS_FILE);
+    const read = declaredWorkflows(existsSync(at) ? readFileSync(at, "utf8") : null);
+    assert(read.problems.length === 0 && Bun.deepEquals(read.workflows, m.workflows ?? {}, true), `plugins/${m.name}: its manifest's workflows are its ${DECLARATIONS_FILE}'s (${JSON.stringify(read)})`);
+  }
+  const unmatched = (text: string | null, files: string[]) => unmatchedWorkflows("crm", declaredWorkflows(text), files).map((u) => `${u.file}: ${u.what}`);
+  assert(unmatched('{ "a": {} }', ["a.json"]).length === 0 && unmatched(null, []).length === 0, "a file for each declaration is a match");
+  assert(/^b\.json: is not declared: plugins\/crm\/workflows\.json has no "b"/.test(unmatched('{ "a": {} }', ["a.json", "b.json"]).join()) && /^null: declares workflow "a", which has no file/.test(unmatched('{ "a": {} }', []).join()), "a file not declared, and a declaration with no file, are each said");
+  assert(unmatched('{ "a": { "deadlineSeconds": 0 } }', ["a.json"]).length === 0, "a file whose declaration is unsound is not called undeclared");
 }
 
 report();

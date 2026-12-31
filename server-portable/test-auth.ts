@@ -199,7 +199,10 @@ console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-
     const others = Object.entries(notes).filter(([s, re]) => s !== scope && re.test(r.out)).map(([s]) => s);
     assert(r.code === 0 && line !== null && notes[scope].test(r.out) && others.length === 0,
       `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, no other scope's (exit ${r.code}${others.length ? `; also ${others.join(", ")}` : ""})`);
-    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet: a release before this one fails its preflight/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} gives its line for once runs are built and says not to list it yet, since an older release would not start with it; never "Add this line"`);
+    if (scope === "coordinate") assert(/Do not list it yet: no stack needs it, and a release before the run and\n  coordinate scopes fails its preflight/.test(r.out) && /once the coordinator dispatches runs/.test(r.out) && /The REST core reads it at that report alone \(SMD-5501\)/.test(r.out) && !/Nothing reads it yet/.test(r.out) && !/Add this line/.test(r.out),
+      `keygen --scope ${scope} gives its line for once the coordinator dispatches runs, says where the REST core reads it, and says not to list it yet, since no stack needs it and a release before the scopes would not start with it; never "Add this line"`);
+    // A run key is listed for a plugin whose workflows provisioning loads, and for no other (SMD-5501, SMD-5502).
+    else if (scope === "run") assert(/List it only for a plugin whose n8n workflows provisioning loads/.test(r.out) && /OB1_RUN_KEYS as <plugin>=<key>/.test(r.out) && /take the line out before\s+rolling back/.test(r.out) && !/Add this line|Do not list it yet|once runs are built|Nothing reads it yet/.test(r.out), `keygen --scope run says when its line is listed, where its key goes, and to take the line out before a rollback past the scope; never "Add this line", nor that nothing reads it`);
     else assert(/Add this line to MCP_ACCESS_KEYS/.test(r.out), `keygen --scope ${scope} says to add its line`);
   }
   const usage = keygen();

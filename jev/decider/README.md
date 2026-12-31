@@ -11,8 +11,11 @@ drop into the same adapter if access is sorted.
 
 ## Run
 
-Needs a Python venv with `decider-ai[serve,metal]` (Python 3.11–3.13; `mlx` has
-no 3.14 wheel). See the SMD-2052 notes for the exact setup.
+Needs a Python venv with `decider-ai[serve,metal]`. This adapter was measured
+on Python 3.11 to 3.13 (the SMD-2052 notes have that setup) and has not been
+run on a later one. `mlx` has wheels for 3.14 now: the H2O tier runs decider-ai
+1.5.0 and `mlx` 0.32.2 on Python 3.14.11, every package pinned
+(`jev/h2o/README.md`, "The environment").
 
 ```bash
 JEV_PORT=8021 <venv>/bin/python jev/decider/serve.py    # serves ob1-jev/1 on 127.0.0.1:8021

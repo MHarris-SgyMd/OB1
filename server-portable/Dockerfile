@@ -1,7 +1,7 @@
 # Container target (EKS, ECS, Fly.io, Railway, Render).
 # Built from the REPO ROOT, not server-portable/ — see deploy/compose.yaml. The
 # server needs db/config.mjs, which a narrower context cannot reach.
-FROM oven/bun:1.4.3-alpine AS deps
+FROM oven/bun:1.5.0-alpine AS deps
 WORKDIR /app/server-portable
 COPY server-portable/package.json server-portable/bun.lock ./
 RUN bun install --frozen-lockfile --production
@@ -10,12 +10,12 @@ RUN bun install --frozen-lockfile --production
 # own lockfile, as in a checkout: mcp-server/ pins the MCP SDK v2 packages,
 # rest-client/ openapi-fetch. A stage each, so a change to one lockfile
 # installs that one alone, and BuildKit runs the three at once.
-FROM oven/bun:1.4.3-alpine AS mcp-deps
+FROM oven/bun:1.5.0-alpine AS mcp-deps
 WORKDIR /app/mcp-server
 COPY mcp-server/package.json mcp-server/bun.lock ./
 RUN bun install --frozen-lockfile --production
 
-FROM oven/bun:1.4.3-alpine AS rest-client-deps
+FROM oven/bun:1.5.0-alpine AS rest-client-deps
 WORKDIR /app/rest-client
 COPY rest-client/package.json rest-client/bun.lock ./
 RUN bun install --frozen-lockfile --production
@@ -34,7 +34,7 @@ RUN bun install --frozen-lockfile --production
 # one build serves both, so a release's two images carry the same GUI. It needs
 # a builder that defines BUILDPLATFORM — BuildKit, which compose v2 and buildx
 # use, or buildah (podman); the classic builder (DOCKER_BUILDKIT=0) does not.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.3-alpine AS dashboard-build
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-alpine AS dashboard-build
 WORKDIR /app/rest-client
 COPY rest-client/package.json rest-client/bun.lock ./
 RUN bun install --frozen-lockfile --production
@@ -52,6 +52,8 @@ COPY server-portable/stated-status.ts server-portable/priority-kinds.ts server-p
 # The settled parts page prints a judge's key as the listing does, and cleans a text with the listing's own cleaner
 # (SMD-4446 PR 3d-1): pass-key.ts and one-line.ts import nothing.
 COPY server-portable/pass-key.ts server-portable/one-line.ts /app/server-portable/
+# What a thought's valid window says, for the lists and the thought page (SMD-5728): window-words.ts imports a type alone.
+COPY server-portable/window-words.ts /app/server-portable/
 COPY server-portable/core/filter.ts /app/server-portable/core/
 COPY dashboard/svelte.config.js dashboard/vite.config.ts ./
 COPY dashboard/src ./src
@@ -65,7 +67,7 @@ RUN bun run build
 # ../../server-portable/plugin-sdk.ts, through which it reaches zod in
 # server-portable's node_modules (SMD-2310; before, the server sat at /app and
 # db/ at /db, which a plugin's import could not mirror).
-FROM oven/bun:1.4.3-alpine
+FROM oven/bun:1.5.0-alpine
 # Bun with auto-install off, in every Bun process a container of this image
 # runs (SMD-4872): Bun reads BUN_OPTIONS as arguments ahead of its own, so the
 # entrypoint's two, a compose command, an `--entrypoint bun`, an exec and

@@ -7,12 +7,16 @@
  * the bare refusal reason, the blanket-gate sentence (verb and knob as
  * parameters, one remedy tail), and the identity re-gate wording — with the
  * drop-the-gate mutant, that a remote endpoint under the default deny is
- * refused while a local one proceeds. And the outage slice (SMD-2599): which
+ * refused while a local one proceeds. The worker key's refusals before a store
+ * is opened, a read-scope key's among them, the registry never asked for one
+ * (SMD-2667). And the outage slice (SMD-2599): which
  * database errors a follower waits out, and the wait's schedule; a statement
  * run through it, and a worker key's lookup that meets the database down — a
  * closed loopback port, the one URL dialled, refused at once (SMD-2752). And
  * db/sleep.ts's re-embed numbers and back-off on an outage that made a thought
- * a suspect (SMD-4254), pure: the module's import runs nothing.
+ * a suspect (SMD-4254), pure: the module's import runs nothing. And the advice
+ * under a policy that does not parse (SMD-5749): the blanket gate's, the
+ * profile's, board-sync's and metadata-norm's, none suggesting an allow term.
  */
 
 import { providerEndpoint, ProviderError } from "../server-portable/embed.ts";
@@ -21,7 +25,10 @@ import { partWriteError } from "../server-portable/consolidate-decide.ts";
 import { resolveEgressPolicy, ROW_UNITS } from "../server-portable/egress.ts";
 import { hashKey } from "../server-portable/auth.ts";
 import { REEMBED_THOUGHT_BACKOFF_MAX_MS, REEMBED_THOUGHT_BACKOFF_MS, REEMBED_THOUGHT_PERIOD_MS, REEMBED_THOUGHT_PROBE_MS, REEMBED_THOUGHT_WAIT_MS, ThoughtWaitBackoff } from "./sleep.ts";
-import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, waitAtStart, waitForDatabase, waitOut, waitOutProvider, workerIdentity, type Probe } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, unparsedRemedy, waitAtStart, waitForDatabase, waitOut, waitOutProvider, workerIdentity, type Probe } from "./worker-bootstrap.ts";
+import { ALLOW_ADVICE, allowAdvice } from "./bio-profile.ts";
+import { wholesaleAdvice } from "./sync-linear.ts";
+import { nothingLeavesLine, refusalAdvice } from "./metadata-norm.ts";
 import { createAssert, type BooleanAssert } from "./test-support.ts";
 
 const { assert, report } = createAssert();
@@ -79,6 +86,90 @@ const deny = resolveEgressPolicy({});
   // A pass that may run gets no refusal (drop-the-gate: a local endpoint proceeds).
   ok(blanketGate({ endpoint: local, policy: deny, units: ROW_UNITS, verb: "re-embedded", localKnobKey: "OB1_LLM_LOCAL" }) === null,
     "a local endpoint returns null — the pass proceeds");
+}
+
+// ---------------------------------------------------------------------------
+// A policy that does not parse (SMD-5749): the gate refuses every call to an
+// endpoint not declared local whatever terms did parse (SMD-4190), so no allow
+// term is a way out and none is suggested. unparsedRemedy is the one text; the
+// blanket gate, the digest, the profile, board-sync, the findings and
+// metadata-norm each say it, and under a policy that parses their own words,
+// unchanged.
+// ---------------------------------------------------------------------------
+const UNPARSED: readonly { what: string; env: Record<string, string>; knob: string }[] = [
+  { what: "a bad mode", env: { OB1_EGRESS_POLICY: "alow" }, knob: "OB1_EGRESS_POLICY" },
+  { what: "a bad allow term", env: { OB1_EGRESS_ALLOW: "type:capture, actor" }, knob: "OB1_EGRESS_ALLOW" },
+  { what: "a bad deny term", env: { OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "phi" }, knob: "OB1_EGRESS_DENY" },
+];
+const ALLOW_SUGGESTIONS = [/name what may leave in OB1_EGRESS_ALLOW/, /allow this writer/, /OB1_EGRESS_ALLOW=/, /allow actor:/i, /actor: term wants/, /type:digest/, /type:board-finding/];
+const suggestsTerm = (s: string): boolean => ALLOW_SUGGESTIONS.some((re) => re.test(s));
+{
+  ok(unparsedRemedy(deny) === null && unparsedRemedy(resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:w" })) === null && unparsedRemedy(resolveEgressPolicy({ OB1_EGRESS_POLICY: "off" })) === null,
+    "unparsedRemedy: null under a policy that parses, so the worker's own advice stands");
+  const two = resolveEgressPolicy({ OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "bogus,also-bogus" });
+  const both = unparsedRemedy(two);
+  ok(both === "correct OB1_EGRESS_POLICY and OB1_EGRESS_ALLOW, which did not parse (no term lets anything out until the egress policy does)",
+    `unparsedRemedy names each knob that did not parse, once, and suggests no term (${both})`);
+  ok(unparsedRemedy(two, { local: "declare the endpoint local (OB1_LLM_LOCAL=1) if it is", opens: true })?.startsWith("Correct OB1_EGRESS_POLICY") === true
+    && unparsedRemedy(two, { local: "declare the endpoint local (OB1_LLM_LOCAL=1) if it is" })?.endsWith(", or declare the endpoint local (OB1_LLM_LOCAL=1) if it is") === true,
+    "unparsedRemedy: `opens` begins a sentence, and the caller's local clause stays a way out");
+  ok(unparsedRemedy({ problems: ["something else"] }) === "correct the egress settings the reason names, which did not parse (no term lets anything out until the egress policy does)",
+    "unparsedRemedy: a problem naming no knob is the egress settings the reason names");
+
+  for (const { what, env, knob } of UNPARSED) {
+    const policy = resolveEgressPolicy(env);
+    ok(policy.problems.length === 1, `${what}: the policy has the one problem (${JSON.stringify(policy.problems)})`);
+    const s = blanketGate({ endpoint: remote, policy, units: ROW_UNITS, verb: "extracted", localKnobKey: "OB1_CHAT_LOCAL" }) ?? "";
+    ok(s.startsWith("Nothing would be extracted: the egress policy did not parse") && s.includes(policy.problems[0]),
+      `${what}: blanketGate's sentence names the problem (${s})`);
+    ok(!s.includes("name what may leave in OB1_EGRESS_ALLOW") && !suggestsTerm(s),
+      `${what}: blanketGate's sentence has no "name what may leave in OB1_EGRESS_ALLOW", nor any other term to add`);
+    ok(s.includes(`Correct ${knob}, which did not parse`) && s.includes("declare the endpoint local (OB1_CHAT_LOCAL=1) if it is"),
+      `${what}: it says to correct ${knob}, and keeps declaring the endpoint local, which works under any policy`);
+    ok(blanketGate({ endpoint: local, policy, units: ROW_UNITS, verb: "extracted", localKnobKey: "OB1_LLM_LOCAL" }) === null,
+      `${what}: a local endpoint still proceeds`);
+  }
+}
+
+// The profile (db/bio-profile.ts): ALLOW_ADVICE, printed after each refusal.
+{
+  ok(allowAdvice(deny) === ALLOW_ADVICE && allowAdvice(resolveEgressPolicy({ OB1_EGRESS_ALLOW: "type:capture" })) === ALLOW_ADVICE,
+    "bio-profile: under a policy that parses, the advice is ALLOW_ADVICE, word for word");
+  for (const { what, env, knob } of UNPARSED) {
+    const s = allowAdvice(resolveEgressPolicy(env));
+    ok(s.startsWith(`correct ${knob}, which did not parse`) && s.endsWith("or declare the chat endpoint local (OB1_LLM_LOCAL=1) if it is.") && !suggestsTerm(s),
+      `bio-profile, ${what}: the advice says to correct ${knob}, keeps the local knob, and suggests no allow term (${s})`);
+  }
+}
+
+// board-sync (db/sync-linear.ts): the up-front refusal of an endpoint refused wholesale.
+{
+  ok(wholesaleAdvice(deny) === "Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:board-sync), or pass --allow-refused to land every ticket without the refused call's result on purpose.",
+    "board-sync: under a policy that parses, the advice is as it was, word for word");
+  for (const { what, env, knob } of UNPARSED) {
+    const s = wholesaleAdvice(resolveEgressPolicy(env));
+    ok(s.startsWith(`Correct ${knob}, which did not parse`) && s.includes("declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is") && s.includes("--allow-refused") && !suggestsTerm(s),
+      `board-sync, ${what}: the advice says to correct ${knob}, keeps the local knobs and --allow-refused, and suggests no allow term (${s})`);
+  }
+}
+
+// metadata-norm (db/metadata-norm.ts): the advice when every candidate was refused, and the refusal before any read.
+{
+  const chat = providerEndpoint("https://api.openai.com", "k", false);
+  const at = (egress: ReturnType<typeof resolveEgressPolicy>) => ({ egress, chat });
+  ok(refusalAdvice(at(deny), undefined) === "the egress policy (deny) lets no candidate out: nothing was sent. Allow actor:<the worker key's name> (set OB1_WORKER_KEY) in OB1_EGRESS_ALLOW, or, only if the chat endpoint runs on this box, declare it local (OB1_LLM_LOCAL=1).",
+    "metadata-norm: under the default deny, the advice is as it was, word for word");
+  ok(nothingLeavesLine("the reason", resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:w" }), undefined) === "  the reason. An actor: term wants OB1_WORKER_KEY set. Nothing was read or sent.",
+    "metadata-norm: under a policy that parses, the refusal before any read is as it was, word for word");
+  for (const { what, env, knob } of UNPARSED) {
+    const policy = resolveEgressPolicy(env);
+    const s = refusalAdvice(at(policy), undefined);
+    ok(s.startsWith("the egress policy did not parse") && s.includes(`Correct ${knob}, which did not parse`) && s.includes("declare the chat endpoint local (OB1_LLM_LOCAL=1) only if it runs on this box") && !suggestsTerm(s),
+      `metadata-norm, ${what}: refusalAdvice says to correct ${knob}, keeps the local knob, and suggests no allow term (${s})`);
+    const line = nothingLeavesLine(egressRefusal(chat, policy, ROW_UNITS) ?? "", policy, undefined);
+    ok(line.includes(policy.problems[0]) && line.includes(`Correct ${knob}, which did not parse`) && !suggestsTerm(line),
+      `metadata-norm, ${what}: the refusal before any read names the problem and suggests no actor: term (${line})`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +254,54 @@ const UNUSED_URL = "postgres://unused@127.0.0.1:1/none";
   // One digest listed twice, a forwarder first (preflight fails the config): the worker takes the caller's record, as the server does — not refused.
   const twice = await workerIdentity(UNUSED_URL, { OB1_WORKER_KEY: "raw", MCP_ACCESS_KEYS: `mcp-forwarder:forward:${hashKey("raw")},laptop:write:${hashKey("raw")}` }, { noKeyWarning: "unused", warn: () => {} });
   ok(twice.ok, `a digest listed as a forwarder and as a write key is the write key here, as the server picks it (${twice.ok ? "accepted" : twice.message.trim().slice(0, 60)})`);
+}
+
+// ---------------------------------------------------------------------------
+// workerIdentity and a read-scope key (SMD-2667): the server registers no write
+// tool for one, and a worker writes under its key's agent, so it is refused
+// before the registry is asked; a capture or write key is resolved as before.
+// The registry's lookup is a stand-in that records what it is asked.
+// ---------------------------------------------------------------------------
+{
+  const asked: { label: string; scope: string }[] = [];
+  const resolve = async (a: { keyHash: string; label: string; scope: string }) => {
+    asked.push({ label: a.label, scope: a.scope });
+    return { ok: true as const, agentId: `agent-of-${a.label}`, label: a.label, created: false, rotated: false, labelConflict: false };
+  };
+  const withKeys = (keys: string) => ({ OB1_WORKER_KEY: "raw", MCP_ACCESS_KEYS: keys });
+
+  const lines: string[] = [];
+  const reader = await workerIdentity(UNUSED_URL, withKeys(`reader:read:${hashKey("raw")}`), { noKeyWarning: "unused", write: (l) => lines.push(l), warn: (l) => lines.push(l), resolve });
+  ok(!reader.ok && /OB1_WORKER_KEY is "reader", a read-scope key/.test(reader.message) && /capture or write key/.test(reader.message) && /bun keygen\.ts --name <worker> --scope capture \(or write\)/.test(reader.message),
+    `a read-scope worker key is refused, the message naming the key, its scope and that a capture or write key works (${reader.ok ? "accepted" : reader.message.trim().slice(0, 80)})`);
+  ok(asked.length === 0 && lines.length === 0, `…before the registry is asked: no lookup, no agent line, no warning (${asked.length} asked: ${asked.map((a) => `${a.label}/${a.scope}`).join(",")})`);
+  // The store's own path is not opened either: a lookup of the closed port would throw under `outage`.
+  let thrownAtLookup: unknown = null;
+  const readerStore = await workerIdentity(UNUSED_URL, withKeys(`reader:read:${hashKey("raw")}`), { noKeyWarning: "unused", warn: () => {}, outage: () => true }).catch((e) => { thrownAtLookup = e; return null; });
+  ok(readerStore !== null && !readerStore.ok && thrownAtLookup === null, `…and without a stand-in no store is opened: the refusal is returned, no lookup thrown (${(thrownAtLookup as Error | null)?.message ?? "none thrown"})`);
+
+  for (const scope of ["capture", "write"]) {
+    asked.length = 0;
+    const said: string[] = [];
+    const worker = await workerIdentity(UNUSED_URL, withKeys(`the-${scope}:${scope}:${hashKey("raw")}`), { noKeyWarning: "unused", write: (l) => said.push(l), warn: (l) => said.push(l), resolve });
+    ok(worker.ok && worker.identity.agentId === `agent-of-the-${scope}` && worker.identity.keyName === `the-${scope}`
+      && asked.length === 1 && asked[0].label === `the-${scope}` && asked[0].scope === scope
+      && said.length === 1 && said[0] === `  agent:  the-${scope} (${scope}, agent-of-the-${scope})`,
+      `a ${scope}-scope worker key is resolved as before: the registry asked once with its name and scope, the agent line said (${worker.ok ? said.join(" | ") : worker.message.trim().slice(0, 80)})`);
+  }
+
+  // One digest listed twice (preflight fails the config): the first record of a scope that works is taken, whichever comes first.
+  for (const keys of [`reader:read:${hashKey("raw")},laptop:write:${hashKey("raw")}`, `laptop:write:${hashKey("raw")},reader:read:${hashKey("raw")}`, `reader:read:${hashKey("raw")},laptop:capture:${hashKey("raw")},desk:write:${hashKey("raw")}`]) {
+    asked.length = 0;
+    const both = await workerIdentity(UNUSED_URL, withKeys(keys), { noKeyWarning: "unused", write: () => {}, resolve });
+    ok(both.ok && both.identity.keyName === "laptop" && asked.length === 1 && asked[0].label === "laptop",
+      `a digest listed as a read key and as a capture or write key is the latter (${keys.split(",").map((k) => k.split(":").slice(0, 2).join(":")).join(", ")}: ${asked.map((a) => `${a.label}/${a.scope}`).join(",") || (both.ok ? "none asked" : both.message.trim().slice(0, 60))})`);
+  }
+  // Listed as a service's key and a read key, nothing works: the read key is the one named, and the registry is not asked.
+  asked.length = 0;
+  const serviceAndReader = await workerIdentity(UNUSED_URL, withKeys(`mcp-forwarder:forward:${hashKey("raw")},reader:read:${hashKey("raw")}`), { noKeyWarning: "unused", write: () => {}, resolve });
+  ok(!serviceAndReader.ok && /"reader", a read-scope key/.test(serviceAndReader.message) && asked.length === 0,
+    `a digest listed as a forwarder and as a read key is refused, naming the read key, the registry not asked (${serviceAndReader.ok ? "accepted" : serviceAndReader.message.trim().slice(0, 80)})`);
 }
 
 // ---------------------------------------------------------------------------
