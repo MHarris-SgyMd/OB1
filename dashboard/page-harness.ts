@@ -16,8 +16,13 @@ import svelteConfig from './svelte.config.js';
 const LIB = join(import.meta.dir, 'src/lib');
 const CORE = 'gui-test:the-core';
 type Asked = { op: string; input: unknown };
-export const core: { asked: Asked[]; answer: unknown; wrote: Asked[]; writes: { status: number; ok: boolean; body: unknown }; may: Set<string> } =
-	{ asked: [], answer: null, wrote: [], writes: { status: 200, ok: true, body: {} }, may: new Set() };
+/**
+ * What the stand-ins answer. `reply`, where a row sets it, answers `readOrRefused` by what was asked (SMD-3303: a walk
+ * of the proposals' pages, each by its cursor, or a refusal by its status and body); otherwise it answers `answer`.
+ */
+export const core: { asked: Asked[]; answer: unknown; reply: ((op: string, input: unknown) => { status: number; body: unknown }) | null; wrote: Asked[]; writes: { status: number; ok: boolean; body: unknown }; may: Set<string> } =
+	{ asked: [], answer: null, reply: null, wrote: [], writes: { status: 200, ok: true, body: {} }, may: new Set() };
+const codeOf = (body: unknown) => (typeof body === 'object' && body !== null && typeof (body as { code?: unknown }).code === 'string' ? (body as { code: string }).code : undefined);
 /** SvelteKit's `$lib` as the library's own path; the core's reader and writer as this module's stand-in (test-parts-page.ts's rule). */
 const inLib = (code: string): string =>
 	code.replace(/(from\s*|import\s*\(\s*)(['"])\$lib\/([^'"]+)\2/g, (_m, lead: string, _q: string, rest: string) =>
@@ -37,9 +42,18 @@ Bun.plugin({
 		build.module(CORE, () => ({
 			exports: {
 				read: async (_e: unknown, _s: unknown, op: string, input: unknown) => { core.asked.push({ op, input }); return core.answer; },
+				// rest.ts's: a 400 with one of `codes` handed back; any other refusal thrown, as the page's error is.
+				readOrRefused: async (_e: unknown, _s: unknown, op: string, input: unknown, codes: readonly string[]) => {
+					core.asked.push({ op, input });
+					const r = core.reply ? core.reply(op, input) : { status: 200, body: core.answer };
+					if (r.status < 400) return { ok: true, body: r.body };
+					const code = codeOf(r.body);
+					if (r.status === 400 && code !== undefined && codes.includes(code)) return { ok: false, code, facts: r.body };
+					throw Object.assign(new Error(`the page's error: ${r.status} ${code ?? ''}`.trimEnd()), { status: r.status });
+				},
 				write: async (_e: unknown, _s: unknown, op: string, input: unknown) => { core.wrote.push({ op, input }); return { ...core.writes, headers: new Headers(), sent: true }; },
 				may: (_s: unknown, op: string) => core.may.has(op),
-				codeOf: (body: unknown) => (typeof body === 'object' && body !== null && typeof (body as { code?: unknown }).code === 'string' ? (body as { code: string }).code : undefined),
+				codeOf,
 			},
 			loader: 'object',
 		}));
