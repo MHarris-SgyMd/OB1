@@ -3951,8 +3951,10 @@ console.log("\n[16l] A supersession proposal names who wrote each side, and is f
       && proposalsHint("connection refused") === "",
     `a denial on the queue names the server group and not the migrations; a missing relation names the migrations; another message naming the queue, or none, gets no hint (${denied})`);
   // SMD-3249: a page's cursor and remaining (how many follow it). More following: the text ends with how many more and
-  // the cursor to pass, and the value carries both (the guard keeps a proposals cursor by its own shape). None
-  // following: no cursor, no line. A string in the cursor's place that is no cursor reads null in the value. Review
+  // the cursor to pass, and the value carries both (the listing's picker vouches for a proposals cursor by its own
+  // shape, SMD-4829). None following: no cursor, no line. A string in the cursor's place that is no cursor reads null
+  // in the value, and so does another listing's cursor, list_thoughts' (SMD-4829: the guard's chain of every
+  // listing's parser passed it, where only this listing's own parser now reads the cursor in its value). Review
   // pass 1: no "of R" (it read as a total that shrank page by page); a page after a cursor says "past the cursor"; an
   // empty one there is the listing's end, not an empty queue; and a page whose rows all went before the writers' read
   // still carries its cursor.
@@ -3970,8 +3972,8 @@ console.log("\n[16l] A supersession proposal names who wrote each side, and is f
       && last.content[0].text.startsWith("1 pending supersession proposal(s) past the cursor, most confident first.") && !last.content[0].text.includes("more follow") && !/, of \d/.test(paged.content[0].text + last.content[0].text)
       && (last as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === null
       && (forgedCur as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === null
-      && typeof (thoughtsCur as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === "string",
-    `a page with more after it: the count that follow and the cursor, both in the value; a page after a cursor says so and the last carries none; a sentence in the cursor's place null (${paged.content[0].text.split("\n")[0]})`);
+      && (thoughtsCur as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === null,
+    `a page with more after it: the count that follow and the cursor, both in the value; a page after a cursor says so and the last carries none; a sentence in the cursor's place null, and list_thoughts' cursor null (${paged.content[0].text.split("\n")[0]})`);
   const ended = pPage({ proposals: [], pastCursor: true, judgeKey: "consolidate:m@p1" }).content[0].text, emptied = pPage({ proposals: [], cursor: CUR, remaining: 4, pastCursor: true }).content[0].text;
   assert(ended === "No more pending supersession proposals judged by consolidate:m@p1 past this cursor — the listing ends here." && emptied.startsWith("No pending supersession proposals on this page: the ones it listed went before they were read.") && emptied.endsWith(`\n\n4 more follow — pass after: ${CUR} (with the same filters) for the next page.`),
     `an empty page after a cursor is the listing's end, not advice about the key or the pass; one whose rows all went still names the cursor past them (${ended} | ${emptied.split("\n")[0]})`);
