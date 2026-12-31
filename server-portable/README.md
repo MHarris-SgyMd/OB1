@@ -1541,7 +1541,9 @@ dry-run preview mutates nothing, so it stamps none:
 Each is mirrored by a keyed **`POST`** — `POST /worker-retry-failed`,
 `POST /worker-release-leases` and `POST /worker-run` — with the args in the JSON body,
 gated by a **write** key (stricter than the read routes; a read/capture/no key gets the
-bodiless `ok`).
+bodiless `ok`). A body that is there and is no JSON object, or that could not be read, is
+refused 400 `REFUSED_MIRROR_BODY` and nothing runs; no body, or white space alone, is no
+arguments (SMD-4461).
 
 ## Forgetting a thought (SMD-1723)
 

@@ -171,7 +171,13 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
 - **The keyed mirrors.** `/worker-status`, `/worker-retry-failed`,
   `/worker-release-leases`, `/worker-run`, `/jobs/<id>` and `/jobs/<id>/stream` are the
   REST core's operations, with the same gates, inputs and words as server-portable's
-  (`mcp-edge.ts`'s `MIRROR_INPUT` and `MIRROR_WORDS`). Their key check, like
+  (`mcp-edge.ts`'s `MIRROR_INPUT` and `MIRROR_WORDS`). A POST mirror's body that is
+  there and is no JSON object (JSON cut short, an array, a string), or whose read
+  failed, is refused 400 `REFUSED_MIRROR_BODY`, its line `refused`, the REST core not
+  asked; no body, or white space alone, is none, as it always was, so
+  `/worker-release-leases` with none still reaps every pool. One whose client goes, or
+  that the stop cuts, while its body is read asks nothing, its line `abandoned` or
+  `cut` (SMD-4461). Their key check, like
   `/health`'s, is held to `HEALTH_DEADLINE_MS` (`server-portable/deadlines.ts`): a
   registry that does not answer by then is shown `ok`, the lookup aborted. On
   `/health` one deadline covers the key's standing and the record, asked together, as
