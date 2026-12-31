@@ -4195,6 +4195,9 @@ console.log("\n[16n] Outside text a reply quotes drops what a model reads and a 
     ["a Persian word with U+200C", `${ch(0x645, 0x6cc)}${ZWNJ}${ch(0x62e, 0x648, 0x627, 0x647, 0x645)}`],
     ["a Hindi word with U+200D after a virama", `${ch(0x915, 0x94d)}${ZWJ}${ch(0x937, 0x92e, 0x93e)}`],
     ["a Hindi word with U+200C after a virama", `${ch(0x915, 0x94d)}${ZWNJ}${ch(0x937)}`],
+    // The review: a joiner before a virama, its letter after it.
+    ["a Bengali ya-phala after ra, U+200D before the virama", `${ch(0x9b0)}${ZWJ}${ch(0x9cd, 0x9af, 0x9be, 0x9ac)}`],
+    ["a Sinhala touching letter, U+200D before the al-lakuna", `${ch(0xd9a)}${ZWJ}${ch(0xdca, 0xdc0)}`],
     ["combining marks", `e${ch(0x301)}te${ch(0x301)} and Z${ch(0x489, 0x489)} and n${ch(0x303)}`],
   ];
   for (const [what, s] of ORDINARY) {

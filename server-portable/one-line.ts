@@ -46,13 +46,15 @@ const letterOf = (s: string): string => String.raw`(?=\p{L})\p{Script=${s}}`;
 /**
  * Where a joiner joins, asked from just after it: an emoji follows, and an emoji (its skin tone or emoji-style
  * selector after it) stands before it; or a letter of a joining script follows, and a letter of that script (any
- * marks on it, as a Hindi joiner follows the virama on its letter) stands before it. The look back reads the joiner
+ * marks on it, as a Hindi joiner follows the virama on its letter) stands before it. Marks may stand between the
+ * joiner and the letter after it too, as a Bengali ya-phala after ra and a Sinhala touching letter put a virama
+ * there (SMD-5257's review: the look ahead read a letter alone and dropped both). The look back reads the joiner
  * itself, so a run of joiners joins nothing. Each alternative asks of what follows first, and a match only starts at
  * a joiner, so the look back over a run of marks is read once a joiner: linear.
  */
 const JOINS = [
   String.raw`(?=\p{Extended_Pictographic})(?<=\p{Extended_Pictographic}[\p{Emoji_Modifier}\ufe0f]*${JOINER})`,
-  ...JOINING_SCRIPTS.map((s) => String.raw`(?=${letterOf(s)})(?<=${letterOf(s)}\p{M}*${JOINER})`),
+  ...JOINING_SCRIPTS.map((s) => String.raw`(?=\p{M}*${letterOf(s)})(?<=${letterOf(s)}\p{M}*${JOINER})`),
 ].join("|");
 
 /**
