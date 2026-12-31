@@ -60,16 +60,18 @@
 
 	<!-- A GET form: its fields are the address, and a new filter starts at the first page (no cursor rides it, SMD-3303). -->
 	<form method="GET" action="{base}/proposals" onformdata={tidyForm} class="bg-bg-card border border-white/10 rounded-xl p-5 grid gap-3 sm:grid-cols-4 text-sm items-end" data-testid="filters" data-sveltekit-keepfocus data-sveltekit-noscroll>
+		<!-- Each menu's value on the select, not `selected` on an option: a choice the visitor made is kept by the browser
+		     over a changed attribute, so after Back the menu named another choice than the rows (SMD-4612). -->
 		<label class="flex flex-col gap-1">Status
-			<select name="status" onchange={apply} class="field">
-				{#each ['pending', 'accepted', 'rejected', 'stale', 'all'] as s (s)}<option value={s} selected={data.q.status === s}>{s}</option>{/each}
+			<select name="status" onchange={apply} class="field" value={data.q.status}>
+				{#each ['pending', 'accepted', 'rejected', 'stale', 'all'] as s (s)}<option value={s}>{s}</option>{/each}
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">Lineage pairs
-			<select name="lineage" onchange={apply} class="field">
-				<option value="any" selected={data.q.lineage === 'any'}>with the rest</option>
-				<option value="only" selected={data.q.lineage === 'only'}>only</option>
-				<option value="none" selected={data.q.lineage === 'none'}>left out</option>
+			<select name="lineage" onchange={apply} class="field" value={data.q.lineage}>
+				<option value="any">with the rest</option>
+				<option value="only">only</option>
+				<option value="none">left out</option>
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">How many<input name="limit" type="number" min="1" max="200" step="1" value={data.q.limit} class="field" /></label>
