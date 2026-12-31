@@ -997,9 +997,12 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   let partsAnswer: Record<string, unknown> = { pending: 3, stale: 1, oldest_s: 2 * 86400 + 5.4 };
   const slow = new Set<string>();
   let censusValues: unknown[] = [];
+  // Each catalog statement's text and the values bound to it, as sent (SMD-4674: the tables it asks after are a bound value).
+  const catalogSent: { text: string; values: unknown[] }[] = [];
   const tag = (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join("?");
     if (text.includes("WITH s_all AS")) censusValues = values;
+    if (text.includes("server_version")) catalogSent.push({ text, values });
     for (const h of hang) if (text.includes(h)) return new Promise<unknown[]>(() => {});
     for (const h of slow) if (text.includes(h)) return Bun.sleep(150).then(() => answer(text));
     return Promise.resolve().then(() => answer(text));
@@ -1117,11 +1120,13 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // The settled parts' queue (SMD-4446 PR 3a-3): read where 151's table resolves, with the stats or without, for
   // preflight's settled parts row; null and unnamed without the table; invisible, and not queried, where the table is
   // out of this role's reach; an answer that is not counts, unread with the rest standing.
-  const partsFrom = statements.length;
+  const partsFrom = statements.length, partsCatalogFrom = catalogSent.length;
   catalogParts = true;
   const withParts = await readDatabaseFacts(fake), leanParts = await readDatabaseFacts(fake, { stats: false });
   const partsSent = statements.slice(partsFrom).filter((t) => /FROM settled_parts s\b/.test(t));
   const partsCatalog = statements.slice(partsFrom).find((t) => /server_version/.test(t)) ?? "";
+  // The two reads' catalog statements: the list each was sent, split as the statement's string_to_array splits it.
+  const partsAsked = catalogSent.slice(partsCatalogFrom).map((c) => c.values.length === 1 && typeof c.values[0] === "string" ? c.values[0].split(",") : []);
   partsAnswer = { pending: 1, stale: "two", oldest_s: 1 };
   const oddParts = await readDatabaseFacts(fake);
   partsAnswer = { pending: 3, stale: 1, oldest_s: 2 * 86400 + 5.4 };
@@ -1147,7 +1152,8 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const partsRead = unheld({
     "null and unnamed without the table": facts.settledParts === null && !("settledParts" in facts.unread),
     "read with the stats and without": JSON.stringify(withParts.settledParts) === JSON.stringify({ pending: 3, stale: 1, oldestPendingS: 172805 }) && JSON.stringify(leanParts.settledParts) === JSON.stringify(withParts.settledParts),
-    "the catalog asked whether it resolves and where it is": /'settled_parts', to_regclass\('settled_parts'\) IS NOT NULL/.test(partsCatalog) && /c\.relname IN \([^)]*'settled_parts'/.test(partsCatalog),
+    // SMD-4674: the statement names no table; it is asked after as a name in the one list the catalog statement is sent.
+    "the catalog asked whether it resolves and where it is": partsAsked.length === 2 && partsAsked.every((names) => names.includes("settled_parts")) && /string_to_array\(\?::text, ','\)/.test(partsCatalog),
     "one statement a read, of the undecided alone": partsSent.length === 2 && partsSent.every((t) => t.includes(`WHERE ${partUndecidedSql("s")}`)),
     "the pending counted by its status": partsSent.every((t) => /count\(\*\) FILTER \(WHERE s\.status = 'pending'\)::int AS pending/.test(t)),
     "the stale counted by its status": partsSent.every((t) => /count\(\*\) FILTER \(WHERE s\.status = 'stale'\)::int AS stale/.test(t)),
@@ -1836,21 +1842,33 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const SINCE_220 = ["Settled parts:", "Subject repository:"];
   assert(V220_KEYS.every((k) => k in (partsInfo.database as Record<string, unknown>)) && from220.join("\n") === less(...SINCE_220),
     `the record the last release sends, cut to that release's ${V220_KEYS.length} keys, gives the table without the rows of the facts added since and every other row as it was (${from220.length} of ${partsTable.length} lines; ${from220[0].slice(0, 80)})`);
-  // The tables the read asks after are one list: the statement's keys and its IN list are KNOWN_TABLES, each name once.
-  // Read with its comments taken out, by db/sql-rules.mjs's stripper (review pass 2: a name commented out of the
-  // statement still counted; review pass 4: a pattern typed here took out line comments alone, so a name inside a
-  // block comment counted again).
-  // Review pass 5: both through one reader. The literal's cells stood beside the statement's own read, so a
-  // statement read by another pattern passed with the literal still read by that stripper.
+  // The tables the read asks after are one list (SMD-4674): the catalog statement is sent KNOWN_TABLES as its one bound
+  // value, which it splits on commas, and both its answers read that. It replaces a row that held two lists typed into
+  // the statement to the constant by reading the statement's text: a name commented out, moved into a second object or
+  // given a wider predicate passed it, and a line wrapped after a comma failed it with two counts and no table's name.
+  // A name added to the constant is asked after with no edit to the statement: the same text, sent a list holding it.
+  const sentBefore = catalogSent.slice();
+  const knownList = KNOWN_TABLES as unknown as string[];
+  knownList.push("added_table");
+  try { await readDatabaseFacts(fake, { stats: false }); } finally { knownList.pop(); }
+  const addedSent = catalogSent.slice(sentBefore.length);
+  // What the statement still types of a known table's name, its comments taken out by db/sql-rules.mjs's stripper: the
+  // ledger's rules (its sha256 column, where the path reaches it) and 120's schema read schema_migrations and
+  // thought_facets by name. A table named anywhere else is a list typed into it again.
   const { stripSqlComments } = await import("../db/sql-rules.mjs");
-  const uncommented = (sqlText: string) => stripSqlComments(sqlText) as string;
-  const catalogSql = uncommented(partsCatalog);
-  const blockedOut = uncommented("SELECT jsonb_build_object('a', to_regclass('a') IS NOT NULL /*, 'b', to_regclass('b') IS NOT NULL */) -- 'c', to_regclass('c') IS NOT NULL");
-  const catalogKeys = [...catalogSql.matchAll(/'(\w+)', (?:to_regclass\('\1'\) IS NOT NULL|EXISTS \(SELECT 1 FROM pg_attribute a\s+WHERE a\.attrelid = to_regclass\('\1'\))/g)].map((m) => m[1]);
-  const catalogIn = (/c\.relname IN \(([^)]*)\)/.exec(catalogSql)?.[1] ?? "").split(",").map((n) => n.trim().replace(/^'|'$/g, ""));
-  assert([...catalogKeys].sort().join() === [...KNOWN_TABLES].sort().join() && [...catalogIn].sort().join() === [...KNOWN_TABLES].sort().join() && new Set(KNOWN_TABLES).size === KNOWN_TABLES.length
-      && blockedOut.includes("'a'") && !blockedOut.includes("'b'") && !blockedOut.includes("'c'"),
-    `the catalog statement asks whether each known table resolves, and where each is, of one list: its keys and its IN list are KNOWN_TABLES, ${KNOWN_TABLES.length} names each once (${catalogKeys.length}, ${catalogIn.length})`);
+  const RULE_TABLES = ["schema_migrations", "thought_facets"];
+  const typedTables = [...new Set(sentBefore.flatMap((c) => [...(stripSqlComments(c.text) as string).matchAll(/'([a-z_][a-z0-9_]*)'/g)].map((m) => m[1])))]
+    .filter((n) => (KNOWN_TABLES as readonly string[]).includes(n) && !RULE_TABLES.includes(n));
+  const badNames = KNOWN_TABLES.filter((n, i) => !/^[a-z_][a-z0-9_]*$/.test(n) || KNOWN_TABLES.indexOf(n) !== i);
+  const oneList = unheld({
+    "every catalog statement sent KNOWN_TABLES as its one value": sentBefore.length > 0 && sentBefore.every((c) => c.values.length === 1 && c.values[0] === KNOWN_TABLES.join(",")),
+    "each name a bare lower-case table name, once": badNames.length === 0,
+    "no table's name typed into the statement but its rules'": typedTables.length === 0,
+    "a name added to KNOWN_TABLES asked after, the statement's text unchanged": addedSent.length === 1 && addedSent[0].text === sentBefore[0]?.text
+      && addedSent[0].values.length === 1 && addedSent[0].values[0] === `${KNOWN_TABLES.join(",")},added_table`,
+  });
+  assert(oneList.length === 0,
+    `the catalog statement asks whether each known table resolves, and where each is, of one list: KNOWN_TABLES, sent as its one bound value, ${KNOWN_TABLES.length} bare names each once, none typed into its text but its rules', and a name added to the list asked after with the text unchanged (${oneList.length ? `NOT HELD: ${oneList.join("; ")}; typed ${JSON.stringify(typedTables)}; bad ${JSON.stringify(badNames)}; sent ${JSON.stringify(sentBefore.map((c) => c.values))}` : `${sentBefore.length} statements sent the list`})`);
   // The census's row: one whose wanted edges are not its thoughts less its threads lost members to its join — a
   // thoughts table earlier on the role's search_path — and is an error, not every thread unlinked (review pass 3).
   {
