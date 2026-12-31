@@ -46,16 +46,20 @@ import { maskTokens, oneLine } from "./text.ts";
 /**
  * What a rework round is given (run.ts `RunInput.round`): the published run whose PR it works, by its record's id, with
  * the PR, the branch, the claim and the head the runner last pushed as the rework rule read them from that record; when
- * the round read its feedback; the feedback the label vouches for; and where that feedback's window starts (`since`,
- * rework.ts `reworkReasons`'s: the last landed round's read time, or the PR's opening; SMD-5327 PR 2c-3b), which
- * run() doesn't read but round-push.ts `roundPush` compares the same window by, handed the same object (PR 2d). Its
- * window ends at agent-rework's add, so 2d records the add's time as `readAt`, and the next round's window starts there
- * ("Decided by the maintainer, 2026-12-30", item 4). `roundStart` holds each to the record, and `since` to parse, no
- * later than `readAt`, and keeps the digest of `since` and `items` in the round's own record, to which the push holds
- * what it is handed (`roundTakenDigest`; review pass 1). The claim goes into the worker's brief alone: the round's own
- * record keeps none (record.ts `RoundOf`).
+ * the round read its feedback from the PR (`readAt`, a read time, which run() writes into the round's entry and step 0
+ * starts a killed round's wait from); the feedback the label vouches for; and its window: where it starts (`since`,
+ * rework.ts `reworkReasons`'s: the last landed round's `windowEnd`, else its read time, or the PR's opening; SMD-5327 PR
+ * 2c-3b) and where it ends (`windowEnd`, agent-rework's add as the round was taken, precheck.ts `RoundLabels.reworkAt`
+ * as an ISO time; SMD-5327 PR 2d, "Decided by the maintainer, 2026-12-30 (PR 2d)", call 2, which replaced recording
+ * the add as `readAt`). run() writes `windowEnd` into the round's entry beside `readAt`, so the next round's window
+ * starts at this round's add (SMD-5551); round-push.ts `roundPush`, handed the same object, compares the same window by
+ * them (live-round.ts builds both from one take). `roundStart` holds each to the record, the window's bounds to times
+ * that make a window (`since` before `windowEnd`, `windowEnd` no later than `readAt`), and keeps the digest of `since`,
+ * `windowEnd` and `items` in the round's own record, to which the push holds what it is handed (`roundTakenDigest`;
+ * review pass 1). The claim goes into the worker's brief alone: the round's own record keeps none (record.ts
+ * `RoundOf`).
  */
-export type RoundInput = { published: string; pr: number; branch: string; claimId: string; startHead: string; readAt: string; since: string; items: FeedbackItem[] };
+export type RoundInput = { published: string; pr: number; branch: string; claimId: string; startHead: string; readAt: string; since: string; windowEnd: string; items: FeedbackItem[] };
 
 /** `main` as GitHub has it (github.ts `appClient` `fetchMain`): its commit, and whether it is kept as `refs/runner/github-main`. */
 export type MainRead = { ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string };
@@ -63,8 +67,8 @@ export type MainRead = { ok: true; sha: string; kept?: boolean; detail?: string 
 /**
  * What a round reads of GitHub and how it runs round.ts's git (run.ts `RunDeps.round`): the App's read of the branch,
  * its fetch of a commit and of `main` (github.ts `appClient`), and round.ts's spawner with git's HOME. Nothing here
- * tests their assembly, which PR 2d's `live-run --rework` makes and must test through its own code, with one row running
- * a round end to end over it (SMD-5327 PR 2c-1 review pass 5): the App client's `bareRepo` the very path of
+ * tests their assembly: PR 2d's `live-run --rework` makes it (live-round.ts `roundWiring`, which `live-round-check.ts`
+ * runs a round end to end over; SMD-5327 PR 2c-1 review pass 5): the App client's `bareRepo` the very path of
  * `RunInput.bareRepo` (else every round is an environment end that keeps its label and counts toward no cap, retried
  * each tick, silently), `home` an empty git HOME, `github.fetchMain` the client's own (optional on its type), and the
  * bare repository's lock held across `ensureBareRepo`, `run()` and the push.
@@ -88,10 +92,11 @@ const trunc = (s: string, n = 200): string => oneLine(maskTokens(s ?? ""), n);
  * The round's number and the published run's directory, read before anything of the round is written. The published
  * run's record must be a directory under the runs, no round's own, of this ticket, still open, naming the PR, the
  * branch and the claim the caller gave, its rounds readable with none still open, and its head the runner last pushed
- * (record.ts `lastPushedHead`) the caller's `startHead`, and the feedback's window starting at a time no later than the
- * round's read (`since`, `readAt`; `windowStartOf`), the read's own time a time (review pass 2). The number is past
- * every entry's, counted or not (`lastN`). The round it returns keeps the digest of the feedback and the window's start
- * it was handed (`roundTakenDigest`).
+ * (record.ts `lastPushedHead`) the caller's `startHead`, and the feedback's window one that can hold feedback: its
+ * start (`since`) and end (`windowEnd`) times (`windowStartOf`), the start before the end, the end no later than the
+ * round's read (`readAt`, a time too: review pass 2; SMD-5327 PR 2d). The number is past every entry's, counted or not
+ * (`lastN`). The round it returns keeps the digest of the feedback and the window's bounds it was handed
+ * (`roundTakenDigest`).
  * Throws, naming what differs, where any of it fails: the rework rule read the same record to take the ticket, so a
  * difference is a caller's or the record's, and nothing is written for it.
  */
@@ -116,20 +121,25 @@ export function roundStart(state: string, ticket: string, ri: RoundInput): { n: 
   const last = lastPushedHead(pub);
   if (last !== ri.startHead) refuse(`the head the runner last pushed is ${last === null ? "unknown" : last.slice(0, 12)}, not ${shownText(ri.startHead, 12)}`);
   if (!OBJECT_ID.test(ri.startHead)) refuse("the head it starts from is no full commit id");
-  // The window's start, read as the rework rule read it: a time, no later than the round's read (SMD-5327 PR 2c-3b),
-  // whose own time must be one, or no start can be held to it (review pass 2).
+  // The window, read as the rework rule read it (SMD-5327 PR 2c-3b): its start a time, whose read's own time must be
+  // one, or no start can be held to it (review pass 2); and from PR 2d its end, agent-rework's add, a time after the
+  // start (a window of no length holds nothing) and no later than the read, which comes after the add it read up to.
   const since = windowStartOf(ri.since);
+  const windowEnd = windowStartOf(ri.windowEnd);
   const readAt = typeof ri.readAt === "string" ? Date.parse(ri.readAt) : Number.NaN;
   if (since === null) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, which isn't a time`);
   else if (!Number.isFinite(readAt)) refuse(`the round's read is at ${shownText(ri.readAt, 40)}, which isn't a time`);
-  else if (!(since <= readAt)) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
+  else if (windowEnd === null) refuse(`its feedback's window ends at ${shownText(ri.windowEnd, 40)}, which isn't a time`);
+  else if (!(since < windowEnd)) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, not before its end at ${shownText(ri.windowEnd, 40)}, so it can hold no feedback`);
+  else if (!(windowEnd <= readAt)) refuse(`its feedback's window ends at ${shownText(ri.windowEnd, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
   const n = readRounds(pub).lastN + 1;
-  return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null, taken: roundTakenDigest(ri.since, ri.items) } };
+  return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null, taken: roundTakenDigest(ri) } };
 }
 
 /**
- * A feedback window's start as a round is handed it (`RoundInput.since`), in ms; null where it is no string naming a
- * time. `roundStart` and round-push.ts `roundPush` read it by this one rule (SMD-5327 PR 2c-3b review pass 1).
+ * A feedback window's start or end as a round is handed it (`RoundInput.since`, `RoundInput.windowEnd`), in ms; null
+ * where it is no string naming a time. `roundStart` and round-push.ts `roundPush` read both by this one rule (SMD-5327
+ * PR 2c-3b review pass 1; PR 2d).
  */
 export function windowStartOf(since: unknown): number | null {
   if (typeof since !== "string") return null;
@@ -148,13 +158,14 @@ const canonicalJson = (v: unknown): string => {
 };
 
 /**
- * The digest of the feedback a round was handed and its window's start (`RoundInput.items`, `RoundInput.since`): a
- * sha256 over their canonical JSON. `roundStart` keeps it in the round's own record (record.ts `RoundOf.taken`), and
- * round-push.ts `roundPush` holds the `round` it is handed to it before comparing the window read again, so a caller
- * handing the push other feedback, or another start, than run() was given ends the round there (SMD-5327 PR 2c-3b
- * review pass 1).
+ * The digest of the feedback a round was handed and its window's bounds (`RoundInput.items`, `RoundInput.since`,
+ * `RoundInput.windowEnd`): a sha256 over their canonical JSON. `roundStart` keeps it in the round's own record
+ * (record.ts `RoundOf.taken`), and round-push.ts `roundPush` holds the `round` it is handed to it before comparing the
+ * window read again, so a caller handing the push other feedback, or another start or end, than run() was given ends
+ * the round there (SMD-5327 PR 2c-3b review pass 1). The end is in it from PR 2d: the push compares the window up to
+ * agent-rework's add it is handed, and holds that add to the end the round started with.
  */
-export const roundTakenDigest = (since: string, items: FeedbackItem[]): string => createHash("sha256").update(canonicalJson({ since, items }), "utf8").digest("hex");
+export const roundTakenDigest = (r: Pick<RoundInput, "since" | "windowEnd" | "items">): string => createHash("sha256").update(canonicalJson({ since: r.since, windowEnd: r.windowEnd, items: r.items }), "utf8").digest("hex");
 
 /** Add the round's entry to its published run's record, its number still past every entry's. Throws as updateRecord does, or when another entry took the number meanwhile. */
 export function addRoundEntry(publishedDir: string, entry: ReworkRound): void {

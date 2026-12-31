@@ -8905,7 +8905,8 @@ failed row waits for `--retry-failed`. A claimed thought still in the backlog
 goes to `server-portable/metadata.ts`'s `extractMetadata`, the capture's call,
 through the egress gate (kind `retag`, the worker key's name as the actor),
 and its answer is written through the 11-argument `update_thought` with
-a patch that makes the row's tags the answer's, key by key, the row's stamp
+a patch that makes the row's tags the answer's, key by key (`tagsOverExisting`,
+the rule board-sync's edit of a ticket shares, SMD-4503), the row's stamp
 as `p_if_unchanged_since`, and
 `p_lineage = {"metadata": metadataRecipe(…)}` — under 148 that records the
 tags row at the text, the mark cleared, even when the tags came out the same
@@ -10685,8 +10686,13 @@ again with the vector (a fallback tag set, or a provider outage's marker alone �
 SMD-2888 — would otherwise stand on current text forever), every facet goes over them (a `status` or an
 `issue` the model read out of the description must not win), and a stale
 `metadata_extraction_failed` the fresh tags do not carry is set to null — the
-nearest a shallow merge comes to removing it (`tagsOverExisting`, the rule in
-`server-portable/metadata.ts` every writer that edits a tagged row shares). A row
+nearest a shallow merge comes to removing it. A full answer is the new text's
+whole tag set: a tag key it leaves out that the row holds is cleared, a list to
+`[]` and `type`/`type_raw` to null, so a person the new text no longer names, or
+an earlier alias's `type_raw`, does not stand beside the new tags (SMD-4503); a
+fallback or a refusal nulls every tag key it does not set (`tagsOverExisting`,
+the rule in `server-portable/metadata.ts` that this edit and the re-tag worker
+share). A row
 whose tags fell back at capture, with its text unchanged, is not this tool's to
 repair: that is SMD-2298's re-tag worker, `db/retag.ts`, for every thought and
 not ticket rows alone; a row that landed without a vector is the servers' vector mender's

@@ -76,7 +76,7 @@ import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExis
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
 import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./pass-keys.mjs";
 import { reachabilityReport, readHnswGraph, reachableFromEntry, type HnswElement, type HnswGraph } from "./hnsw-graph.ts";
-import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, type Doc } from "./ingest-records.ts";
+import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, upsertRecords, type Doc } from "./ingest-records.ts";
 import { identityHash, readForgottenIdentities } from "./ingest-structure.ts";
 import { labelNames, linearAdapter, renderIssue, SAMPLE_ISSUE, type LinearIssue } from "./ingest-linear.ts";
 import { ACTOR_NAME as SYNC_ACTOR, closedClaimsStep, formatClosedClaims, groupTicketRows, priorityStep, readTicketRows, rowColumns, sectionSupport, syncIssue, triggerGate, triggerPasses, type BrainRow, type Writer } from "./sync-linear.ts";
@@ -24382,13 +24382,16 @@ if (want("19")) {
   await (async () => {
     // 139 (SMD-1723): a record whose text was forgotten is 'forgotten' — counted and named, nothing written — not an
     // error that ends the run (review pass 4: every later run ended at it too).
+    // The run's way (SMD-4349): whether the ledger exists asked once, the answer passed to the record's upsert.
+    const viaRun = async (d: Doc): Promise<string> => { for await (const { result } of upsertRecords(sql, [d])) return result.outcome; return "none"; };
     const forgottenDoc = mk("fork", "1139", "a record forgotten later, SMD-1723");
     const firstGo = (await upsertRecord(sql, forgottenDoc)).outcome;
     await sql`SELECT forget_thought(${forgottenDoc.id}::uuid)`;
     const secondGo = (await upsertRecord(sql, forgottenDoc)).outcome;
-    assert(firstGo === "inserted" && secondGo === "forgotten", `a record whose text was forgotten comes back 'forgotten', not a crash (${firstGo}, ${secondGo})`);
+    const runGo = await viaRun(forgottenDoc);
+    assert(firstGo === "inserted" && secondGo === "forgotten" && runGo === "forgotten", `a record whose text was forgotten comes back 'forgotten', not a crash — from an upsert that asks for the ledger itself and through a run that asked once (${firstGo}, ${secondGo}, ${runGo})`);
     // …and edited since at its source, a text the refusal never saw: still forgotten, by its id (review pass 7), nothing written.
-    const editedGo = (await upsertRecord(sql, { ...forgottenDoc, content: "a record forgotten later, SMD-1723, edited at its source" })).outcome;
+    const editedGo = await viaRun({ ...forgottenDoc, content: "a record forgotten later, SMD-1723, edited at its source" });
     const editedRows = Number((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${forgottenDoc.id}::uuid`)[0].c);
     assert(editedGo === "forgotten" && editedRows === 0, `a forgotten record edited at its source stays forgotten, by its id (${editedGo}, ${editedRows} row(s))`);
     // A ticket the board sync wrote, under an id of its own, forgotten: the sync reads it from the ledger by its
@@ -24402,7 +24405,7 @@ if (want("19")) {
     const afterForget = (await readForgottenIdentities(sql, "linear")).has(identityHash("FG-1139"));
     const viaIngest: Doc = { ...mk("linear", "FG-1139", "a ticket forgotten later, SMD-1723, edited in Linear"),
       structure: { identity: { system: "linear", key: "FG-1139" }, canonical: { text: "c2", mediaType: "application/json" }, links: [], mentions: [] } as unknown as Doc["structure"] };
-    const ingestGo = (await upsertRecord(sql, viaIngest)).outcome;
+    const ingestGo = await viaRun(viaIngest);
     const ingestRows = Number((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${viaIngest.id}::uuid`)[0].c);
     assert(!beforeForget && afterForget && ingestGo === "forgotten" && ingestRows === 0,
       `the board sync reads a forgotten ticket from the ledger, and an ingest of it under another id, edited, stays out by its identity (${beforeForget}, ${afterForget}, ${ingestGo}, ${ingestRows})`);
@@ -25587,7 +25590,7 @@ if (want("21b")) {
 }
 
 if (want("22")) {
-  console.log("\n[22] one renderer, one merge rule: a corpus dump through ingest-records.ts and the board sync through sync-linear.ts converge on one row in both orders, and an older dump does not move a ticket back (SMD-1958)");
+  console.log("\n[22] one renderer, one merge rule: a corpus dump through ingest-records.ts and the board sync through sync-linear.ts converge on one row in both orders, and an older dump does not move a ticket back (SMD-1958); an edited ticket's tags lose what the new answer leaves out (SMD-4503)");
   const { store, calls, dbNow, sync } = syncHarness(7);
   const ticketRows = async (identifier: string) => (await sql`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'issue' = ${identifier}`)[0].c as number;
   const holderOf = async (identifier: string) => (await sql`SELECT thought_id::text AS t, canonical FROM thought_sources WHERE system = 'linear' AND identity = ${identifier}`)[0] as { t: string; canonical: string } | undefined;
@@ -25679,6 +25682,26 @@ if (want("22")) {
   assert((await ticketRows("SMD-90020")) === 1 && (await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${recordId("linear", "SMD-90020")}::uuid`)[0].c === 0, "…no second row, none on the dump's id");
   const sB2 = await sync(issueB);
   assert(sB2.outcome === "unchanged" && calls.length === 0, `and the sync again reads it unchanged (${sB2.outcome}; calls ${calls.join(",") || "none"})`);
+
+  // A full answer is the new text's whole tag set (SMD-4503). Its own function body: test-live's module body is at
+  // TypeScript's control-flow limit (TS2563). The ticket's row tagged with a person and an earlier alias's type_raw, as an
+  // older text's answer left them; the ticket edited, the stub's answer (a type and a topic) names neither. The row
+  // ends with people [] and type_raw null beside the new tags, and the tags row at the new text. The tooth: a
+  // tagsOverExisting that keeps a key the answer leaves out (its clear dropped) leaves "Old" standing, and this fails.
+  await (async () => {
+    await sql`SELECT update_thought(p_id := ${syncRow!}::uuid, p_metadata_patch := ${{ people: ["Old"], type_raw: "todo" }}::jsonb, p_actor := ${{ name: SYNC_ACTOR, via: "test-live" }}::jsonb)`;
+    const before = (await sql`SELECT metadata FROM thoughts WHERE id = ${syncRow!}::uuid`)[0].metadata as Record<string, unknown>;
+    const editedB: LinearIssue = { ...issueB, description: "Plain, and edited since.", updatedAt: "2026-09-22T04:00:00.000Z" };
+    const sE = await sync(editedB);
+    const rowE = (await sql`SELECT content, COALESCE(content_fingerprint, content_fingerprint_of(content)) AS fp, metadata FROM thoughts WHERE id = ${syncRow!}::uuid`)[0] as { content: string; fp: string; metadata: Record<string, unknown> };
+    const tagsRowE = (await sql`SELECT input_fingerprints AS fps, stale_since IS NOT NULL AS marked FROM derivations
+                                 WHERE artifact_kind = 'metadata' AND produced_by = 'metadata' AND artifact_id = ${syncRow!}::uuid`)[0] as { fps: string[]; marked: boolean } | undefined;
+    assert(JSON.stringify(before.people) === '["Old"]' && before.type_raw === "todo" && sE.outcome === "updated" && calls.join(",") === "embed,tags" && rowE.content === renderIssue(editedB)
+        && JSON.stringify(rowE.metadata.people) === "[]" && "type_raw" in rowE.metadata && rowE.metadata.type_raw === null
+        && rowE.metadata.type === "task" && JSON.stringify(rowE.metadata.topics) === '["zqtopic"]'
+        && tagsRowE !== undefined && !tagsRowE.marked && tagsRowE.fps.join() === rowE.fp,
+      `an issue tagged with people ["Old"], edited so the stub's answer names no people, ends with people [] and type_raw null beside the new tags, the tags row at the new text — not the old text's person standing under it (SMD-4503) (${sE.outcome}; ${calls.join(",")}; people ${JSON.stringify(before.people)} -> ${JSON.stringify(rowE.metadata.people)}, type_raw ${JSON.stringify(before.type_raw)} -> ${JSON.stringify(rowE.metadata.type_raw)}; tags row ${JSON.stringify(tagsRowE)} at ${rowE.fp})`);
+  })();
 
   await store.close();
   for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
@@ -28904,8 +28927,8 @@ if (want("30")) {
   // none (cold read, second review pass: the presence test recorded nothing
   // for every ticket edit).
   const metaCfg = { metadataModel: "stub-meta", metadataTemperature: 0 };
-  assert(metadataRecipe(metaCfg, tagsOverExisting({ people: [], topics: ["a"], type: "observation" }))?.model === "stub-meta"
-      && metadataRecipe(metaCfg, tagsOverExisting({ topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" })) === undefined
+  assert(metadataRecipe(metaCfg, tagsOverExisting({ people: [], topics: ["a"], type: "observation" }, { people: ["old"], type_raw: "todo" }))?.model === "stub-meta"
+      && metadataRecipe(metaCfg, tagsOverExisting({ topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" }, {})) === undefined
       && metadataRecipe(metaCfg, metadataRefused()) === undefined
       && metadataRecipe(metaCfg, { source: "mcp" }) === undefined,
     "the tags' recipe reads the marker's value: a cleared marker (null) beside the extractor's tags is a recipe, a failure reason or a refusal is none, and tags with none of the extractor's keys are none");

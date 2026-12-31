@@ -1160,8 +1160,9 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record. A
   // round's record keeps none: the published run's holds it (record.ts `RoundOf`).
   if (input.claimId !== null && begun === null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
-  // The round's entry in the published run's record, once its own record says what it is (record.ts `ReworkRound`).
-  if (begun !== null && ri !== undefined) addRoundEntry(begun.publishedDir, { n: begun.n, run: runName, readAt: ri.readAt, sessionStarted: false, pushedHead: null });
+  // The round's entry in the published run's record, once its own record says what it is (record.ts `ReworkRound`):
+  // its read time, and where its window ended (agent-rework's add), where the next round's window starts (SMD-5327 PR 2d).
+  if (begun !== null && ri !== undefined) addRoundEntry(begun.publishedDir, { n: begun.n, run: runName, readAt: ri.readAt, windowEnd: ri.windowEnd, sessionStarted: false, pushedHead: null });
   // The worker's report, once its session finished, for a round's result (`RoundResult.workerReport`).
   let roundReport: string | null = null;
 
