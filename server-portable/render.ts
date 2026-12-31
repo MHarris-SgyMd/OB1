@@ -3909,6 +3909,12 @@ export const recordMentionsHint = (msg: string): string =>
 
 /** What a decided row that names nobody says, in every listing and reply. The proposals' listing adds a second cause to it. */
 const NO_ACTOR = "not recorded — no actor named the decision";
+/**
+ * Why a proposal's listed decision names a key with no agent (reviewerText), and the CLI's decision of a part
+ * (db/consolidate.ts --accept-part, whose row says no more): the one sentence of it, the replies' (SMD-4825: the CLI
+ * held its own, "run with no key, or a key that did not resolve").
+ */
+export const NO_AGENT_CAUSE = "run with no key — the CLI's or a worker's — or a key that did not resolve";
 /** The listing's word for a brain short of 114: its decided rows record no reviewer (SMD-2608). */
 export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain is short of migration 114 (cd db && bun migrate.ts --url <url>).";
 
@@ -3916,8 +3922,9 @@ export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain i
  * A recorded name as a line prints it: on one line and cut at 80 characters, or "" for a name that shows nothing,
  * which names nobody: white space, controls, zero-width characters or direction marks alone. The question is
  * one-line.ts's visibleIn, asked of the name as the row holds it, so every reader of who decided answers alike:
- * the listing's row (part-listing.ts's normalisePart), the proposals' value (store-sql.ts), the sentence below and
- * db/consolidate.ts --list's own (SMD-4446 PR 3a-1, review pass 6: after pass 5 these were three rules, the
+ * the listing's row (part-listing.ts's normalisePart), the proposals' value (proposal-review.ts's listedReviewer,
+ * which store-sql.ts and db/consolidate.ts --list read), the sentence below, which --list prints since SMD-4825 in
+ * place of a sentence of its own (SMD-4446 PR 3a-1, review pass 6: after pass 5 these were three rules, the
  * sentence below asking whether the cleaned name was empty and the proposals' value whether the raw one was), and
  * the validity read's review line (reviewRecordLine; review pass 7: a fifth reader, which asked the raw name).
  * The name is asked whole and not what is kept of it: a name whose first 80 characters show nothing and a later
@@ -3968,8 +3975,9 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
   // A name with no agent: why, where the listing can say. No worker decides a part, and until SMD-4446 PR 3b-3 no
   // CLI did (review pass 5: a part's line named both), so a part's says no more than the row does. The CLI's own
-  // decision says its cause on its own line (db/consolidate.ts).
-  const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
+  // decision of a part says this cause on its own line (db/consolidate.ts), and of a proposal prints this sentence
+  // in the listing's form (SMD-4825).
+  const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : ` (${NO_AGENT_CAUSE})`;
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
 
