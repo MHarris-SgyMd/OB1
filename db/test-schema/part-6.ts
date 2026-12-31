@@ -8794,13 +8794,38 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
         && refAsReader === "42501",
       `a role that cannot read thought_upstreams nor thought_audit gets neither, each said read false, not refused; the backup's filter runs as its caller, refused without the ledger (${typeof ar === "string" ? ar : J_({ read: ar.upstreams_read, acq: ar.acquisition_read, a: ar.thoughts[a], b: ar.thoughts[b] })}, ${J_(refAsReader)})`);
 
-    // The bound: more than 1000 standing thoughts asked raises 22023; 1000 answers.
+    // Each read alone (review pass 2): a role with thought_upstreams but not thought_sources, which every entry's mark
+    // reads, gets no entries, not a refusal, and its acquisitions; one with every entry table but not thought_audit gets
+    // the entries and no acquisition.
+    const asRole = async (grants: string): Promise<Prov | string> => {
+      await db.exec(`DROP ROLE IF EXISTS ob1_173_partial; CREATE ROLE ob1_173_partial NOLOGIN; GRANT SELECT ON ${grants} TO ob1_173_partial`);
+      let r: Prov | string = "";
+      await db.transaction(async (tx) => {
+        await tx.query(`SET LOCAL ROLE ob1_173_partial`);
+        try { r = (await tx.query<{ r: Prov }>(`SELECT thought_provenance($1::uuid[]) AS r`, [[a, b]])).rows[0].r; } catch (e) { r = `threw: ${(e as Error).message}`; }
+      }).catch((e) => { r = `threw: ${(e as Error).message}`; });
+      await db.exec(`DROP OWNED BY ob1_173_partial; DROP ROLE ob1_173_partial`);
+      return r;
+    };
+    const noSources = await asRole("thoughts, thought_upstreams, thought_forgotten, thought_audit");
+    const noAudit = await asRole("thoughts, thought_upstreams, thought_forgotten, thought_sources");
+    const ns = noSources as Prov | string, na = noAudit as Prov | string;
+    assert(typeof ns !== "string" && ns.upstreams_read === false && ns.acquisition_read === true && ns.thoughts[a]?.acquisition?.word === "observed" && ns.thoughts[b]?.upstreams === null
+        && typeof na !== "string" && na.upstreams_read === true && na.acquisition_read === false && na.thoughts[a]?.acquisition === null && (na.thoughts[b]?.upstreams?.length ?? 0) === 20,
+      `a role short of thought_sources reads the acquisitions and no entries, not refused; one short of thought_audit the entries and no acquisition (${J_({ ns: typeof ns === "string" ? ns : [ns.upstreams_read, ns.acquisition_read], na: typeof na === "string" ? na : [na.upstreams_read, na.acquisition_read] })})`);
+
+    // The bound (review pass 2: past 1000 it raised, failing thought_support on a long derived_from): the first 1000
+    // standing thoughts in the order asked, each once, more_thoughts counting the rest.
     const bulk = (await q<{ id: string }>(`INSERT INTO thoughts (content, metadata) SELECT '[173] bulk ' || g, '{}'::jsonb FROM generate_series(1, 1001) g RETURNING id::text AS id`)).map((r) => r.id);
-    let over = "";
-    try { await prov(bulk); } catch (e) { over = `${(e as { code?: string }).code ?? "?"} ${(e as Error).message}`; }
-    const atCap = Object.keys((await prov(bulk.slice(0, 1000))).thoughts).length;
-    assert(bulk.length === 1001 && /^22023 thought_provenance reads at most 1000 thoughts; 1001 were asked/.test(over) && atCap === 1000,
-      `more than 1000 standing thoughts asked raises 22023, and 1000 answer (${over.slice(0, 90)}; ${atCap})`);
+    let over: Prov | string = "";
+    try { over = await prov([...bulk, bulk[0]]); } catch (e) { over = `${(e as { code?: string }).code ?? "?"} ${(e as Error).message}`; }
+    const reordered = await prov([bulk[1000], ...bulk.slice(0, 1000)]);
+    const atCap = await prov(bulk.slice(0, 1000));
+    const ov = over as Prov | string;
+    assert(bulk.length === 1001 && typeof ov !== "string" && Object.keys(ov.thoughts).length === 1000 && (ov as unknown as { more_thoughts: number }).more_thoughts === 1 && !(bulk[1000] in ov.thoughts)
+        && bulk[1000] in reordered.thoughts && !(bulk[999] in reordered.thoughts)
+        && Object.keys(atCap.thoughts).length === 1000 && (atCap as unknown as { more_thoughts: number }).more_thoughts === 0,
+      `more than 1000 standing thoughts asked reads the first 1000 in the order asked, each once, more_thoughts counting the rest; 1000 read whole (${typeof ov === "string" ? ov.slice(0, 90) : J_({ keys: Object.keys(ov.thoughts).length, more: (ov as unknown as { more_thoughts: number }).more_thoughts })})`);
 
     // An import ref naming a forgotten source: a standing source no; after its holder's forget yes; another identity, a
     // ref split elsewhere, a ref with no colon and NULL no; and no again once a source row holds it.
@@ -8808,6 +8833,11 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     await q(`SELECT record_thought_source($1::uuid, 'markdown', '[173]/s.md', 'canon S', 'text/markdown')`, [s]);
     const ref = "markdown:[173]/s.md";
     const standing = await forgottenRef(ref);
+    // Other sources standing beside it, of the same system and of another system with the same identity: neither holds
+    // the forgotten one again (review pass 2: either half of the held-again test dropped passed).
+    const o1 = await made("another note of the same system"), o2 = await made("a note of another system, the same identity");
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', '[173]/other.md', 'canon O1', 'text/markdown')`, [o1]);
+    await q(`SELECT record_thought_source($1::uuid, 'obsidian', '[173]/s.md', 'canon O2', 'text/markdown')`, [o2]);
     await q(`SELECT forget_thought($1::uuid, $2::jsonb)`, [s, J_({ name: "[173] op", scope: "write" })]);
     const afterForget = await forgottenRef(ref);
     // Another system of the same length with the same identity (review pass 1: no row held the system's half).
@@ -8832,6 +8862,7 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     await db.exec(`DELETE FROM thoughts WHERE content LIKE '[173]%'`).catch(() => undefined);
     await db.exec(`DELETE FROM thought_sources WHERE identity LIKE '[173]%'`).catch(() => undefined);
     await db.exec(`DROP ROLE IF EXISTS ob1_173_reader`).catch(() => undefined);
+    await db.exec(`DROP OWNED BY ob1_173_partial; DROP ROLE IF EXISTS ob1_173_partial`).catch(() => undefined);
   }
 }
 

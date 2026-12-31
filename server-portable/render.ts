@@ -2942,7 +2942,7 @@ const SHARED_SHOWN = 20;
  */
 function provenanceLines(p: ProvenanceRead | undefined, ids: readonly string[], what: "sources" | "thoughts"): string[] {
   if (p === undefined || ids.length === 0) return [];
-  if (p === null) return [`How these ${what} were obtained is not read: this brain has no migration 191.`];
+  if (p === null) return [`How these ${what} were obtained is not read: this brain has no migration 191 (or not all of it: preflight's derivation read row says which).`];
   const seen = new Set<string>();
   const lines: string[] = [];
   /** Each upstream (kind and ref) the listed thoughts name, with the thoughts naming it, in the order first named. */
@@ -2974,13 +2974,14 @@ function provenanceLines(p: ProvenanceRead | undefined, ids: readonly string[], 
   if (!lines.length) return [];
   const shared = [...named.values()].filter((n) => n.by.length > 1);
   const sharedLines = shared.length
-    ? [`Shared upstreams — named by more than one of these ${what}, so not independent of each other:`,
+    ? [`Shared upstreams — named by more than one of these ${what} (among each one's first 20 entries), so not independent of each other:`,
        ...shared.slice(0, SHARED_SHOWN).map((n) => `- ${n.kind} ${quoted(n.ref, 200)}: named by ${n.by.length} (${n.by.join(", ")})`),
        ...(shared.length > SHARED_SHOWN ? [`- and ${shared.length - SHARED_SHOWN} more, in the value's entries`] : [])]
     : [];
   const unread = [!p.upstreamsRead ? "upstream entries not read: the server's role lacks the grant on thought_upstreams" : null,
     !p.acquisitionRead ? "acquisitions not read: the server's role cannot read thought_audit" : null].filter((x) => x !== null);
-  return [`How the ${what} were obtained, and where their content came from${unread.length ? ` (${unread.join("; ")})` : ""}:`, ...lines, ...sharedLines,
+  const more = p.moreThoughts ? [`- and ${p.moreThoughts} more of these ${what}, past the first 1000, not read here (thought_upstreams reads one by its id)`] : [];
+  return [`How the ${what} were obtained, and where their content came from${unread.length ? ` (${unread.join("; ")})` : ""}:`, ...lines, ...more, ...sharedLines,
     ...(p.upstreamsRead ? ["Each thought's entries are in the value's provenance, and thought_upstreams (its id as `id`) reads them whole."] : [])];
 }
 

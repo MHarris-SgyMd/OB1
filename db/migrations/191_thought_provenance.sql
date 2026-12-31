@@ -17,8 +17,9 @@
 --      * acquisition: the one on the thought's newest audit event that
 --        declared one (188), with when it was declared and
 --        text_changed_since, true when a later event changed the text (its
---        fingerprint, 003's idea of the same text: a whitespace-only edit is
---        none), so the word may describe an earlier text (2026-12-30); null
+--        fingerprint, 003's idea of the same text: an edit of white space or
+--        letter case alone is none), so the word may describe an earlier text
+--        (2026-12-30); null
 --        where no event declared one;
 --      * upstreams: its open upstream entries and those closed unavailable,
 --        in the order written, marked (190's ob1_upstream_json), the first
@@ -26,10 +27,15 @@
 --      The server calls it in the same statement as support_of (its
 --      entries' sources) and thought_impact (its page's thought rows), so
 --      each answer and its provenance read one snapshot, and neither body is
---      carried. A role that cannot read thought_upstreams gets upstreams null
---      for each thought and upstreams_read false, and one that cannot read
---      thought_audit acquisition null and acquisition_read false, not a
---      refusal: the reads it sits beside answered without it before 191.
+--      carried. A role that cannot read thought_upstreams, or thought_sources
+--      and thought_forgotten that every entry's mark reads, gets upstreams
+--      null for each thought and upstreams_read false, and one that cannot
+--      read thought_audit acquisition null and acquisition_read false, not a
+--      refusal: the reads it sits beside answered without it before 191. At
+--      most the first 1000 standing thoughts asked are read, more_thoughts
+--      counting the rest: a thought known by derived_from alone names any
+--      number (review pass 2: past 1000 the read raised, failing
+--      thought_support where it answered before 191).
 --   2. ob1_thought_acquisition(p_ids): the acquisition part, read from
 --      thought_audit. The server's role reads the audit log through the
 --      capture group.
@@ -167,7 +173,7 @@ COMMENT ON INDEX thought_forgotten_source_hash_idx IS
   'The forget ledger by its source''s identity hash (139''s evidence->source->identity_sha256), so ob1_upstream_forgotten_ref, which db/backup.ts calls for every import entry it exports, probes it rather than scanning the ledger (SMD-3895 PR 3, review pass 1). Migration 191.';
 
 COMMENT ON FUNCTION ob1_thought_acquisition(uuid[]) IS
-  'Each standing thought''s acquisition among p_ids (SMD-3895 PR 3): the one on its newest audit event (by seq) that declared one, redacted events left out, with that event''s created_at (declared_at) and text_changed_since (an update event after it whose diff names content at another fingerprint, content_fingerprint_of''s, so a whitespace-only edit is none: the word may describe an earlier text; the maintainer, 2026-12-30). No row for a thought that declared none or is not standing. SECURITY INVOKER: the caller reads thought_audit (the capture group''s grant); thought_provenance asks first. STABLE. Migration 191.';
+  'Each standing thought''s acquisition among p_ids (SMD-3895 PR 3): the one on its newest audit event (by seq) that declared one, redacted events left out, with that event''s created_at (declared_at) and text_changed_since (an update event after it whose diff names content at another fingerprint, content_fingerprint_of''s, so an edit of white space or letter case alone is none: the word may describe an earlier text; the maintainer, 2026-12-30). No row for a thought that declared none or is not standing. SECURITY INVOKER: the caller reads thought_audit (the capture group''s grant); thought_provenance asks first. STABLE. Migration 191.';
 
 COMMENT ON FUNCTION ob1_upstream_forgotten_ref(text) IS
   'Whether an import ref (<system>:<identity>, split at its first colon) names a source a forget recorded (139''s thought_forgotten.evidence->source: its system, and identity_sha256 the hash of the rest of the ref) that no thought_sources row holds again (SMD-3895 PR 3). db/backup.ts leaves such import entries out of its export (the maintainer, 2026-12-30; SMD-5766 removes them from the brain). False for NULL or a ref naming no forgotten source; an identity in other case is another. SECURITY INVOKER (the maintainer, 2026-12-31: as its owner, any role could test a guessed identity against the ledger): the caller reads thought_forgotten and thought_sources. STABLE. Migration 191.';
@@ -182,19 +188,26 @@ STABLE
 AS $$
 DECLARE
   v_ids  uuid[];
-  v_read boolean := has_table_privilege('thought_upstreams', 'SELECT');
+  -- Every table an entry's read names (ob1_upstream_json's marks read thought_sources and thought_forgotten), each
+  -- checked at the statement's start whatever branch runs (review pass 2).
+  v_read boolean := has_table_privilege('thought_upstreams', 'SELECT') AND has_table_privilege('thought_sources', 'SELECT') AND has_table_privilege('thought_forgotten', 'SELECT');
   v_acq_read boolean := has_table_privilege('thought_audit', 'SELECT');
   v_ups  jsonb := '{}'::jsonb;
   v_acq  jsonb := '{}'::jsonb;
+  v_all  int;
 BEGIN
-  SELECT COALESCE(array_agg(DISTINCT t.id), '{}'::uuid[]) INTO v_ids
-    FROM thoughts t WHERE t.id = ANY (COALESCE(p_ids, '{}'::uuid[]));
-  -- ob1:provenance-bounded — a support record names at most 200 sources
-  -- (173) and an impact page at most 500 rows (177): more than 1000 ids is
-  -- no caller of this brain's.
-  IF cardinality(v_ids) > 1000 THEN
-    RAISE EXCEPTION 'thought_provenance reads at most 1000 thoughts; % were asked', cardinality(v_ids) USING ERRCODE = '22023';
-  END IF;
+  -- ob1:provenance-bounded — the first 1000 standing thoughts in the order
+  -- asked (a support record's entries', an impact page's), each once; the
+  -- rest counted, not read. A support record names at most 200 sources (173)
+  -- and an impact page 500 rows (177), but a derived_from any number.
+  SELECT COALESCE(array_agg(x.id ORDER BY x.ord), '{}'::uuid[]) INTO v_ids
+    FROM (SELECT t.id, min(u.ord) AS ord
+            FROM unnest(COALESCE(p_ids, '{}'::uuid[])) WITH ORDINALITY u(id, ord)
+            JOIN thoughts t ON t.id = u.id
+           GROUP BY t.id
+           ORDER BY min(u.ord)
+           LIMIT 1000) x;
+  SELECT count(DISTINCT t.id)::int INTO v_all FROM thoughts t WHERE t.id = ANY (COALESCE(p_ids, '{}'::uuid[]));
   -- ob1:provenance-upstreams-unread — a role without SELECT on
   -- thought_upstreams reads no entries, and one without SELECT on
   -- thought_audit no acquisition: the statement naming the table is not run
@@ -216,6 +229,7 @@ BEGIN
   RETURN jsonb_build_object(
     'upstreams_read', v_read,
     'acquisition_read', v_acq_read,
+    'more_thoughts', v_all - cardinality(v_ids),
     'thoughts', COALESCE((
       SELECT jsonb_object_agg(i.id::text, jsonb_build_object(
                'acquisition', v_acq->(i.id::text),
@@ -226,4 +240,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION thought_provenance(uuid[]) IS
-  'How each standing thought among p_ids was obtained and where its content came from (SMD-3895 PR 3): {upstreams_read (the caller can read thought_upstreams), acquisition_read (the caller can read thought_audit), thoughts: {<id>: {acquisition ({word, declared_at, text_changed_since}, ob1_thought_acquisition''s; null where no event declared one, or acquisition_read is false), upstreams (its open entries and those closed unavailable, in the order written, the first 20, each ob1_upstream_json with its mark; null when upstreams_read is false), more_upstreams (how many past the 20; null likewise)}}}. An id that is no standing thought has no key. More than 1000 standing thoughts asked raises 22023. The server reads it in the statement that reads support_of (its entries'' sources) or thought_impact (its page''s thought rows), one snapshot for both. SECURITY INVOKER; STABLE. Migration 191.';
+  'How each standing thought among p_ids was obtained and where its content came from (SMD-3895 PR 3): {upstreams_read (the caller can read thought_upstreams, and thought_sources and thought_forgotten, which the marks read), acquisition_read (the caller can read thought_audit), more_thoughts (standing thoughts past the first 1000 asked, in the order asked, not read), thoughts: {<id>: {acquisition ({word, declared_at, text_changed_since}, ob1_thought_acquisition''s; null where no event declared one, or acquisition_read is false), upstreams (its open entries and those closed unavailable, in the order written, the first 20, each ob1_upstream_json with its mark; null when upstreams_read is false), more_upstreams (how many past the 20; null likewise)}}}. An id that is no standing thought has no key; neither has one past the first 1000. The server reads it in the statement that reads support_of (its entries'' sources) or thought_impact (its page''s thought rows), one snapshot for both. SECURITY INVOKER; STABLE. Migration 191.';

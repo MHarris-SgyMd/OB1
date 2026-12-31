@@ -25,17 +25,19 @@ export type ThoughtProvenance = {
   moreUpstreams: number | null;
 };
 /**
- * thought_provenance's answer: each standing thought asked about, by id (one that is no standing thought has no key),
+ * thought_provenance's answer: each standing thought asked about, by id (one that is no standing thought has no key;
+ * past the first 1000 in the order asked none, `moreThoughts` counting them: review pass 2),
  * and whether the server's role read upstream entries (thought_upstreams) and acquisitions (thought_audit): a role that
  * cannot read one gets it null for every thought, not a refusal. Null on a read where the brain has no migration 191.
  */
-export type ProvenanceRead = { upstreamsRead: boolean; acquisitionRead: boolean; thoughts: Record<string, ThoughtProvenance> } | null;
+export type ProvenanceRead = { upstreamsRead: boolean; acquisitionRead: boolean; moreThoughts: number; thoughts: Record<string, ThoughtProvenance> } | null;
 
 const fail = (what: string, why: string): never => { throw new Error(`${what} answered ${why}`); };
 
 /** 191's answer read; a shape or a word it does not name throws, naming the call. */
 export function normaliseProvenance(r: unknown, what: string): Exclude<ProvenanceRead, null> {
-  if (!isRecord(r) || typeof r.upstreams_read !== "boolean" || typeof r.acquisition_read !== "boolean" || !isRecord(r.thoughts)) return fail(what, "no provenance this server reads");
+  if (!isRecord(r) || typeof r.upstreams_read !== "boolean" || typeof r.acquisition_read !== "boolean" || !isRecord(r.thoughts)
+      || !Number.isSafeInteger(r.more_thoughts) || (r.more_thoughts as number) < 0) return fail(what, "no provenance this server reads");
   const read = r.upstreams_read, acqRead = r.acquisition_read;
   const thoughts: Record<string, ThoughtProvenance> = {};
   for (const [id, v] of Object.entries(r.thoughts)) {
@@ -53,7 +55,7 @@ export function normaliseProvenance(r: unknown, what: string): Exclude<Provenanc
     if ((upstreams === null) !== !read || (more === null) !== !read) return fail(what, "entries at odds with its upstreams_read");
     thoughts[id.toLowerCase()] = { acquisition, upstreams, moreUpstreams: more };
   }
-  return { upstreamsRead: read, acquisitionRead: acqRead, thoughts };
+  return { upstreamsRead: read, acquisitionRead: acqRead, moreThoughts: r.more_thoughts as number, thoughts };
 }
 
 /**

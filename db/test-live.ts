@@ -40451,7 +40451,7 @@ if (want("50")) {
         await sql`SELECT record_thought_source(${f}::uuid, 'markdown', '[50]/f.md', 'canon F', 'text/markdown')`;
         await sql.begin(async (tx) => {
           await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "[50] key" })}, true)`;
-          await tx`SELECT record_thought_upstreams(${g}::uuid, (${JSON.stringify([{ kind: "import", ref: "markdown:[50]/f.md" }, { kind: "url", ref: "https://example.com/[50]" }])}::text)::jsonb)`;
+          await tx`SELECT record_thought_upstreams(${g}::uuid, (${JSON.stringify([{ kind: "import", ref: "markdown:[50]/f.md" }, { kind: "url", ref: "https://example.com/[50]" }, { kind: "url", ref: "https://example.com/[50]/b" }])}::text)::jsonb)`;
         });
         await sql`SELECT forget_thought(${f}::uuid, (${JSON.stringify({ name: "[50] op", scope: "write" })}::text)::jsonb)`;
         const upDir = join(scratch, "upstreams");
@@ -40460,9 +40460,10 @@ if (want("50")) {
         const upFile = existsSync(join(upDir, "thought_upstreams-2026-01-10.json")) ? readFileSync(join(upDir, "thought_upstreams-2026-01-10.json"), "utf8") : "no file";
         const upRows = (() => { try { return JSON.parse(upFile) as { kind: string; ref: string }[]; } catch { return []; } })();
         const [{ inTable }] = (await sql`SELECT count(*)::int AS "inTable" FROM thought_upstreams WHERE thought_id = ${g}::uuid`) as { inTable: number }[];
-        assert(upRun === 0 && inTable === 2 && upRows.length === 1 && upRows[0].kind === "url" && !upFile.includes("[50]/f.md")
-               && upLines.includes("  thought_upstreams: 1 row(s), 1 left out (import entries naming a forgotten source)"),
-          `…thought_upstreams: an import entry naming a forgotten source is left out of the file, counted and said, the url beside it kept (exit ${upRun}: ${upRows.length} row(s) of ${inTable}; ${upLines.find((l) => /thought_upstreams/.test(l)) ?? "no line"})`);
+        // Two kept and one left out, so a count that swapped the two would not pass (review pass 2).
+        assert(upRun === 0 && inTable === 3 && upRows.length === 2 && upRows.every((r) => r.kind === "url") && !upFile.includes("[50]/f.md")
+               && upLines.includes("  thought_upstreams: 2 row(s), 1 left out (import entries naming a forgotten source)"),
+          `…thought_upstreams: an import entry naming a forgotten source is left out of the file, counted and said, the two urls beside it kept (exit ${upRun}: ${upRows.length} row(s) of ${inTable}; ${upLines.find((l) => /thought_upstreams/.test(l)) ?? "no line"})`);
         await sql`ALTER FUNCTION ob1_upstream_forgotten_ref(text) RENAME TO ob1_upstream_forgotten_ref_away50`;
         const noFilterLines: string[] = [];
         let noFilter = -1;
@@ -40488,13 +40489,14 @@ if (want("50")) {
         skip("…SELECT on the tables is enough", why);
       } else {
         await dropProbe();
-        await sql.unsafe(`CREATE ROLE ${PROBE_ROLE} LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO ${PROBE_ROLE}; GRANT SELECT ON thoughts TO ${PROBE_ROLE}`);
+        // thought_upstreams and its filter's tables granted first, so the lock is what refuses (SMD-3895 PR 3).
+        await sql.unsafe(`CREATE ROLE ${PROBE_ROLE} LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO ${PROBE_ROLE}; GRANT SELECT ON thoughts, thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}`);
         const deniedDir = join(scratch, "denied");
         mkdirSync(deniedDir);
         const earlier = join(deniedDir, `thoughts-${date}.json`);
         writeFileSync(earlier, "[\"an earlier backup\"]\n");
         const denied = await backup(deniedDir, { DATABASE_URL: probeUrl });
-        assert(denied.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams: 42501 permission denied for table ob1_entities\. No file was renamed into place, and this run's own files are removed\./.test(denied.stderr)
+        assert(denied.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources: 42501 permission denied for table ob1_entities\. No file was renamed into place, and this run's own files are removed\./.test(denied.stderr)
                && existsSync(earlier) && readFileSync(earlier, "utf8") === "[\"an earlier backup\"]\n" && readdirSync(deniedDir).join(" ") === `thoughts-${date}.json`,
           `…a role with SELECT on thoughts alone: exit 1 at the lock, naming 42501 on ob1_entities, no file made, the date's earlier thoughts file as it was (exit ${denied.code}: ${denied.stderr.split("\n")[0]}; ${readdirSync(deniedDir).join(" ")})`);
         // Into a directory not there yet: the lock fails first, so none is made.
@@ -40502,8 +40504,15 @@ if (want("50")) {
         const deniedFresh = await backup(freshDir, { DATABASE_URL: probeUrl });
         assert(deniedFresh.code === 1 && !existsSync(freshDir),
           `…the same refusal into a directory not there yet: none made (exit ${deniedFresh.code}: ${existsSync(freshDir) ? "made" : "not made"})`);
-        // thought_upstreams' filter runs as its caller (SMD-3895 PR 3, review pass 1): the ledger and the source rows too.
-        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}`);
+        // The core granted and thought_forgotten taken away: thought_upstreams' filter reads it as the caller, so the run
+        // fails before it locks or writes, naming the whole grant (SMD-3895 PR 3, the maintainer, 2026-12-31).
+        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities TO ${PROBE_ROLE}; REVOKE SELECT ON thought_forgotten FROM ${PROBE_ROLE}`);
+        const shortDir = join(scratch, "denied-upstreams");
+        const short = await backup(shortDir, { DATABASE_URL: probeUrl });
+        assert(short.code === 1 && short.stderr.includes(`backup FAILED — thought_upstreams: the role ${PROBE_ROLE} cannot read thought_forgotten, which exporting it needs — GRANT SELECT ON thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}; a backup without the table is not whole.`)
+               && !existsSync(shortDir),
+          `…a role short of thought_upstreams' filter: exit 1 before any lock or file, naming the whole grant (exit ${short.code}: ${short.stderr.split("\n")[0]})`);
+        await sql.unsafe(`GRANT SELECT ON thought_forgotten TO ${PROBE_ROLE}`);
         const granted = await backup(deniedDir, { DATABASE_URL: probeUrl });
         const grantedFiles = await Promise.all(PRESENT.map((t) => held(deniedDir, t.name, date)));
         assert(granted.code === 0 && grantedFiles.every(exact),
@@ -40568,7 +40577,7 @@ if (want("50")) {
       };
       try {
         const bound = await lockedRun("thoughts", 15_000, () => backup(join(scratch, "bound"), { DATABASE_URL: URL_ }, "--statement-timeout", "1"));
-        assert(bound.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams: 57014 canceling statement due to statement timeout/.test(bound.stderr) && bound.ms < 5_000,
+        assert(bound.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources: 57014 canceling statement due to statement timeout/.test(bound.stderr) && bound.ms < 5_000,
           `…--statement-timeout 1 with thoughts held by another session: exit 1, the lock statement's 57014 in ${bound.ms} ms, not the hold's 15 s (exit ${bound.code}: ${bound.stderr.split("\n")[0]})`);
 
         // A SIGTERM while the run waits on its lock: exit 143, and its statement ended on the server — the connection

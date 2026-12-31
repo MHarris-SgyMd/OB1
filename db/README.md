@@ -2900,12 +2900,14 @@ say how they were obtained, by being read, never copied into the summary.
 `thought_provenance(ids)` gives, for each standing thought among the ids, its
 acquisition — the one its newest audit event declared (188), when, and
 `text_changed_since`, true when a later event changed its text (at another
-fingerprint: a whitespace-only edit is none), so the word may describe an
-earlier text — and its open upstream entries and those closed `unavailable`,
+fingerprint: an edit of white space or letter case alone is none), so the word
+may describe an earlier text — and its open upstream entries and those closed `unavailable`,
 marked, the first 20 and a count of the rest. A role that cannot read
-`thought_upstreams` gets no entries (`upstreams_read` false), and one that
-cannot read `thought_audit` no acquisitions (`acquisition_read` false), not a
-refusal. The server reads it in the statement that reads `support_of` (the
+`thought_upstreams` (or `thought_sources` and `thought_forgotten`, which the
+marks read) gets no entries (`upstreams_read` false), and one that cannot read
+`thought_audit` no acquisitions (`acquisition_read` false), not a refusal. At
+most the first 1000 standing thoughts asked are read, `more_thoughts` counting
+the rest (a `derived_from` names any number). The server reads it in the statement that reads `support_of` (the
 record's sources) or `thought_impact` (its page's thought rows), so
 `thought_support` and `thought_impact` answer with a `provenance` map of one
 snapshot; on a brain before 191 they answer with it null. The acquisition is
@@ -8717,7 +8719,8 @@ entry naming a source a forget recorded that no source row holds again (the
 filter is in the page query and the count, and the run says how many it left
 out; without 191 the table is passed over, named; the filter runs as the
 caller, so the role needs SELECT on `thought_forgotten` and `thought_sources`
-too; an entry in other letter case, of another kind, or naming a source deleted
+too, locked with the rest, and a role short of any of the three fails the run
+before it writes anything, naming the whole GRANT; an entry in other letter case, of another kind, or naming a source deleted
 before its forget is kept; an entry's `verified` in the file is the brain's
 reading then, no proof: there is no restore), read in one REPEATABLE READ, READ
 ONLY transaction whose first statement locks every table it reads (ACCESS

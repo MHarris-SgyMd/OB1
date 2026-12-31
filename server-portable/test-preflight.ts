@@ -4704,9 +4704,22 @@ else {
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
       // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
       // not written and the two tools failing, the support group the fix.
-      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\), and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(missingBoth.out)
+      // Writes alone missing: the reads keep their entries, so they are not named (SMD-3895 PR 3 review pass 2).
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
              `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
+      // SMD-3895 PR 3 review pass 2: with thought_upstreams' SELECT taken away too, the upstreams row names the two reads'
+      // lost entries; and a role that cannot SELECT thought_audit is the derivation read row's warning, the capture group
+      // the fix.
+      let noUpSelect: { out: string }, noAuditRun: { out: string };
+      await claims.unsafe("REVOKE SELECT ON thought_upstreams FROM ob1_pf_capture");
+      try { noUpSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_upstreams TO ob1_pf_capture"); }
+      await claims.unsafe("REVOKE SELECT ON thought_audit FROM ob1_pf_capture");
+      try { noAuditRun = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_audit TO ob1_pf_capture"); }
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams SELECT(, [^\n]*)?: thought_upstreams and withdraw_upstream fail naming the table, a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\), and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(noUpSelect.out)
+             && /!  derivation read\s+the server's role cannot SELECT thought_audit: thought_support and thought_impact give no acquisition \(acquisitionRead false\)/.test(noAuditRun.out)
+             && /Grant the capture group: cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups capture/.test(fix(noAuditRun.out, "derivation read")),
+             `…and without thought_upstreams' SELECT the upstreams row names the reads' lost entries; without thought_audit's the derivation read row warns, the capture group the fix (${[noUpSelect, noAuditRun].map((r) => r.out.split("\n").find((l) => /!  (upstreams|derivation read)\s/.test(l))?.trim().slice(0, 160)).join(" | ")})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
       // warning names thought_support failing as well, then the grant is put back.
       const runWithout = async (table: string) => {

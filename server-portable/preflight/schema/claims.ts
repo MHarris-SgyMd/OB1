@@ -744,7 +744,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("upstreams", "fail", `migration 190's ${missing.join(", ")} missing under 190's signature; capture_thought's and update_thought's upstreams, thought_upstreams and withdraw_upstream call them`,
           ledgerRemedy("190", "Apply db/migrations/190_thought_upstreams.sql."));
     } else if (up.ungranted?.length) {
-      add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: thought_upstreams and withdraw_upstream fail naming the table, a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing), and thought_support and thought_impact give no upstream entries (upstreamsRead false); nothing else fails`,
+      // The two reads lose their entries only where a SELECT they read is missing (review pass 2: said for INSERT alone).
+      const readsLose = up.ungranted.some((g) => /^thought_(upstreams|sources) SELECT$/.test(g));
+      add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: thought_upstreams and withdraw_upstream fail naming the table, ${readsLose ? "a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing), and thought_support and thought_impact give no upstream entries (upstreamsRead false)" : "and a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing)"}; nothing else fails`,
           "Grant the support group (SMD-3895): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
       add("upstreams", "ok", "record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them");
@@ -786,7 +788,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("derivation read", "skip", `not checked — thought_provenance does not exist (migration 191 not applied); until it is, ${without}`);
     } else if (!pv.audit_read) {
       add("derivation read", "warn", "the server's role cannot SELECT thought_audit: thought_support and thought_impact give no acquisition (acquisitionRead false), and every capture's audit append fails too (the write privileges row)",
-          "Grant the capture group (db/README.md, Grants for a capturing role).");
+          "Grant the capture group: cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture (db/README.md, Grants for a capturing role).");
     } else {
       add("derivation read", "ok", "thought_provenance, ob1_thought_acquisition and ob1_upstream_forgotten_ref present; the server's role reads thought_audit");
     }

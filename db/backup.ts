@@ -80,8 +80,10 @@
  * page query and in the count, and the run says how many rows it left out. A
  * brain with the table and without 191 has no filter, so the table is passed
  * over, named. The filter runs as the caller, so the run's role needs SELECT
- * on thought_forgotten and thought_sources too; without it the run fails
- * naming the table. Not left out: an entry whose ref differs from the
+ * on thought_forgotten and thought_sources too, which the lock takes with the
+ * rest; a role short of any of the three fails the run before it locks or
+ * writes anything, naming the whole GRANT (the maintainer, 2026-12-31: a
+ * backup without the table is not whole). Not left out: an entry whose ref differs from the
  * forgotten source's in letter case (another identity, as 053 keys it), an
  * entry of another kind naming it (a url, a thought entry naming a forgotten
  * thought's id: the maintainer, 2026-12-31), and a source whose thought was
@@ -146,6 +148,8 @@ export interface BackupTable {
   readonly needs?: string;
   /** Why rows are left out, as the run says it. */
   readonly leftOutWhy?: string;
+  /** The other tables the filter reads: locked with the table, and a role that cannot read one fails the run at once, naming the grant. */
+  readonly filterReads?: readonly string[];
 }
 
 /** The tables, in the order they are read and summarised. */
@@ -161,7 +165,7 @@ export const BACKUP_TABLES: readonly BackupTable[] = [
   {
     name: "thought_upstreams", key: ["id"], optional: true,
     where: "NOT (r.kind = 'import' AND ob1_upstream_forgotten_ref(r.ref))", needs: "ob1_upstream_forgotten_ref(text)",
-    leftOutWhy: "import entries naming a forgotten source",
+    leftOutWhy: "import entries naming a forgotten source", filterReads: ["thought_forgotten", "thought_sources"],
   },
 ];
 
@@ -334,7 +338,18 @@ export async function run(opts: BackupOptions): Promise<number> {
     }
     const found = new Map<string, string | null>();
     for (const t of BACKUP_TABLES) if (t.optional) found.set(t.name, await companionProblem(opts.sql, t));
-    const toLock = BACKUP_TABLES.filter((t) => !t.optional || found.get(t.name) === null).map((t) => t.name);
+    // A filtered table the brain has whose tables the role cannot all read fails the run here, before any lock or file,
+    // naming the whole grant (the maintainer, 2026-12-31: a backup without the table is not whole, and the lock's
+    // refusal names one table a run). The lock below takes its filter's tables too.
+    for (const t of BACKUP_TABLES) {
+      if (!t.filterReads || found.get(t.name) !== null) continue;
+      const all = [t.name, ...t.filterReads];
+      const [{ who, unread }] = (await opts.sql.unsafe(
+        `SELECT current_user::text AS who, ARRAY(SELECT x FROM unnest($1::text[]) x WHERE NOT has_table_privilege(x, 'SELECT')) AS unread`, [all])) as { who: string; unread: string[] }[];
+      if (unread.length) throw new Error(`${t.name}: the role ${who} cannot read ${unread.join(", ")}, which exporting it needs — GRANT SELECT ON ${all.join(", ")} TO ${who}; a backup without the table is not whole`);
+    }
+    const exported = BACKUP_TABLES.filter((t) => !t.optional || found.get(t.name) === null);
+    const toLock = [...exported.map((t) => t.name), ...exported.flatMap((t) => t.filterReads ?? [])];
     await opts.sql.begin("ISOLATION LEVEL REPEATABLE READ READ ONLY", async (txn) => {
       const tx = txn as unknown as SQL;
       // pg_dump's lock: ACCESS SHARE on every table to export, taken before the snapshot (a REPEATABLE READ
