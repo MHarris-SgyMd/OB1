@@ -15,8 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import {
   AGAINST_MAIN, CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, RUNNER_MERGE_CHECK, RUNNER_MERGE_TREE_CHECK, checkDiff, checkFragment, checkWork, fragmentFor, gate, isFragmentOf, newerMainIn,
-  SCAN_WHERE, ciCheckSet, hostNamesToFind, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  SCAN_WHERE, ciCheckSet, heldByBase, hostNamesToFind, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage, secretsNew,
 } from "./gate.ts";
+// @ts-expect-error — secrets.mjs is plain JavaScript with no type declarations; its shape is asserted where it is read.
+import { scanForSecrets } from "../../recipes/session-capture-hook/lib/secrets.mjs";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
 } from "./record.ts";
@@ -1355,6 +1357,61 @@ export async function selfCheck(): Promise<number> {
       const noGrep = deps({ git: (args) => (args.includes("grep") ? { code: 128, stdout: "", stderr: "fatal: x" } : git(args, fixture)) });
       await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"], deps: noGrep })))?.pass === false, "a name the base's search couldn't answer for is looked for");
       await ok(() => passedButRecord(gate(input({ branch: "agent/smd-9-msghost", hostNames: [] }))), "with no host names given, the check finds none (the live run gives them: live-run.ts hostNamesOf)");
+    });
+
+    await section("the gate's secret check lets by what the base already holds, and a password's type or name (SMD-5314)", async () => {
+      // The scanner the gate is wired to (live-run.ts), over real commits. The lines are made from parts, so that this
+      // file holds none the scan flags but what `main` held before it.
+      const real = deps({ scanSecrets: (t) => (scanForSecrets(t) as { reason: string }[]).map((f) => f.reason) });
+      const word = ["pass", "word"].join(""), pg = ["post", "gres"].join(""), fresh = ["Kp7m", "Wq2zR9x"].join("");
+      const ref = (name: string): string => ["$", "{", name, "}"].join("");
+      const WORD = word.toUpperCase(), PG = `PG${WORD}`;
+      const letters = String.fromCharCode(...Array.from({ length: 26 }, (_, i) => 65 + i), ...Array.from({ length: 26 }, (_, i) => 97 + i));
+      const alphabet = `${letters}0123456789+/`, other = [...alphabet].reverse().join("");
+      const w = join(fixture, "work-held");
+      git(["clone", "-q", bare, w], fixture);
+      git(["switch", "-q", "-c", "held-base"], w);
+      writeFileSync(join(w, "fixture.ts"), [`const url = "${pg}://${pg}:${pg}@localhost:5432/x";`, `const base = "http://user:${ref("PLANTED")}@127.0.0.1";`, `// ${PG}=${pg} psql`, `const abc = "${alphabet}";`, `const longer = "${pg}://app:${fresh}more@h";`, ""].join("\n"));
+      git(["add", "fixture.ts"], w);
+      git(["commit", "-q", "-m", "[core] fixtures (SMD-1)"], w);
+      git(["push", "-q", "origin", "held-base"], w);
+      const heldBase = git(["rev-parse", "HEAD"], w).stdout.trim();
+      let n = 0;
+      const secret = (line: string, over: Partial<GateInput> = {}, message = "[core] a line (SMD-9)") => {
+        const branch = `agent/smd-9-held-${++n}`;
+        git(["switch", "-q", "-c", branch, heldBase], w);
+        writeFileSync(join(w, "added.ts"), `${line}\n`);
+        git(["add", "added.ts"], w);
+        git(["commit", "-q", "-m", message], w);
+        git(["push", "-q", "origin", branch], w);
+        return gate(input({ base: heldBase, branch, deps: real, ...over })).checks.find((c) => c.name === "no secret in the commits, messages or report");
+      };
+      // Each line reads as a secret to the scan, or its row says nothing.
+      const flagged = (line: string): boolean => (scanForSecrets(line) as unknown[]).length > 0;
+      const wrong = (lines: string[], pass: boolean): string => lines.filter((l) => !flagged(l) || secret(l)?.pass !== pass).join(" | ");
+      const held = [`  const at = "${pg}://${pg}:${pg}@127.0.0.1/y";`, `  const provider = "http://user:${ref("PLANTED")}@127.0.0.1:1/v1";`, `${PG}=${pg} psql -h localhost`, `const again = "${alphabet}";`];
+      const heldWrong = wrong(held, true);
+      await ok(() => heldWrong === "", `an added line holding a string the base holds passes: its default database URL, its planted URL, its password assignment, its base64 alphabet${heldWrong && `: not ${heldWrong}`}`);
+      const news = [`const at = "${pg}://${pg}:${fresh}@localhost/x";`, `${PG}=${fresh} psql`, `const another = "${other}";`, `MY_${PG}=${pg}`, `const at = "${pg}://app:${fresh}@h";`];
+      const newsWrong = wrong(news, false);
+      await ok(() => newsWrong === "", `one the base doesn't hold fails: a new password in the same URL, in the same assignment, another token of the same kind, the base's value under another name, and the start of a longer string of the base's${newsWrong && `: not ${newsWrong}`}`);
+      await ok(() => secret(["-----BEGIN PRIVATE", "KEY-----\n"].join(" ") + alphabet + ["\n-----END PRIVATE", "KEY-----"].join(" "))?.pass === false, "a finding of more than one line is never held, though the base holds one of its lines");
+      const names = [`  ${word}: string;`, `  ${word}: string | null;`, `  ${word}: input.${word},`, `  { user, ${word}: opts.${word}, host: "localhost" }`, `      ${PG}: ${ref(`DB_${WORD}`)}`, `${PG}="$${PG}" psql`, `redis://app:${ref(`REDIS_${WORD}`)}@cache`];
+      const namesWrong = wrong(names, true);
+      await ok(() => namesWrong === "", `a new line that gives a password a type or another name passes${namesWrong && `: not ${namesWrong}`}`);
+      const values = [`  ${word}: ${fresh},`, `  ${word}: hunterhunter,`, `  ${word}: "string",`, `${word}=$${"ecretWord1"}`, `      ${PG}: ${ref(`${PG}:-${fresh}`)}`, `  ${word}: string = "${fresh}"`, `  ${word}: process.env.DB_${WORD} ?? "${fresh}"`, `  ${word}: live ? env.DB_${WORD} : "${fresh}"`, `  ${word}: env.DB_${WORD} ??\n    "${fresh}"`, `const ${word} = env.PRE_${WORD} + "${fresh}";`];
+      const valuesWrong = wrong(values, false);
+      await ok(() => valuesWrong === "", `one that gives it a value fails: a bare word, a type's name in quotes, a shell's $ on a password, and a default, a fallback, a ternary, the next line's or a joined text after a name or a type${valuesWrong && `: not ${valuesWrong}`}`);
+      await ok(() => secret(`${names[0]}\n${values[0]}`)?.pass === false && secret(`${held[2]}\n${news[1]}`)?.pass === false, "and a line let by hides no other of the same rule beside it");
+      const clean = "const fine = 1;";
+      await ok(() => secret(clean, { workerReport: `Ran ${held[2]}.\nThe type is ${names[0].trim()}` })?.pass === true && secret(clean, { workerReport: `Ran ${news[1]}.` })?.detail === "report: password assignment", "the report is read alike: the base's assignment and a type pass, a new password fails");
+      await ok(() => secret(clean, { workerReport: `${word[0].toUpperCase()}${word.slice(1)}: verified by the suite.` })?.pass === false, "and the word with a colon and prose after it still fails: a bare word may be the password");
+      await ok(() => secret(clean, {}, `[core] a line (SMD-9)\n\nRan with ${held[2]}.`)?.detail === "message: password assignment", "a commit's message has no such allowance");
+      const noGrep: GateDeps = { ...real, git: (args, opts) => (args.includes("grep") ? { code: 128, stdout: "", stderr: "fatal: x" } : git(args, fixture, opts)) };
+      await ok(() => secret(held[2], { deps: noGrep })?.pass === false && secret(names[0], { deps: noGrep })?.pass === true, "a string the base's search couldn't answer for stays a finding; a type needs no search");
+      await ok(() => secretsNew("no such rule here", () => ["a rule of its own"], () => true).join() === "a rule of its own", "a rule the hook's scan doesn't name in the text keeps its finding");
+      const look = heldByBase(input({ deps: deps({ git: () => ({ code: 0, stdout: "", stderr: "" }) }) }));
+      await ok(() => Array.from({ length: 205 }, (_, i) => `v${i}`).filter(look).length === 200 && look("v0") && !look("a\nb"), "at most 200 strings are looked for in the base, each once; past that, and with a line break, a string is not held");
     });
 
     await section("the gate's secret, size, work and CI-file checks", async () => {

@@ -17,7 +17,8 @@
  *     1 MB but a regular file the base holds over it, grown within its bound (size.ts fileCapProblem, SMD-4967), none
  *     of a refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or
  *     textconv driver), the size cap; no secret in any commit's added lines or names, its whole object, or any
- *     model text bound for the PR; and none of this host's own paths in any commit's added lines, names or object
+ *     model text bound for the PR, but a string the base already holds, or a password's type or name, in an added line
+ *     or the report (SMD-5314, secretsNew); and none of this host's own paths in any commit's added lines, names or object
  *     (SMD-5199: the PR body's are replaced instead, publish.ts);
  *   - the change record: on the net diff, the branch adds or edits its ticket's fragment, `changes/smd-<n>.md` or a
  *     piece's `changes/smd-<n>-<piece>.md` (SMD-5295; checkFragment);
@@ -34,6 +35,8 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+// @ts-expect-error — secrets.mjs is plain JavaScript with no type declarations; the shape read of it is SecretAt's.
+import { scanForSecrets } from "../../recipes/session-capture-hook/lib/secrets.mjs";
 import { FRAGMENT } from "../changes-index.ts";
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { GITHUB_MAIN_REF } from "./github.ts";
@@ -889,16 +892,93 @@ export function readCommitTexts(input: GateInput, commits: CommitInfo[]): { text
   return { texts, unread };
 }
 
-/** The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and the worker's report, each scanned with the session hook's scanner. */
+/** One finding of the hook's scan: its rule, and where the value it flags stands in the text. */
+type SecretAt = { reason: string; at: number; end: number };
+
+/** The scanner's rules that flag a value for the name before it, not for its own shape. */
+const ASSIGNED = new Set(["password assignment", "credential assignment"]);
+const NAMED = new Set([...ASSIGNED, "password flag", "credential flag", "url with a password", "bearer token", "access key in a URL"]);
+/** The name such a value stands under, at the end of the line's text before it: `scheme://user:`, `name:` or `name =` and a quote, `--flag `, `Bearer `, `?key=`. */
+const LEAD = /(?:[A-Za-z][\w.-]*:\/\/[^\s/:@]*:|[?&][\w-]+=|--[\w-]+(?:\s+|=)["'`]?|[\w$-]+["'`]?\s*[:=]\s*["'`]?|\b[Bb]earer\s+)$/;
+/** What follows a name or a type, to the end of its own part of the line, gives a value after all: a default, a fallback, a ternary's or a concatenation's quoted text, or an operator whose right side is on the next line. */
+const GIVES_A_VALUE = /(?:(?<![=!<>])=(?![=>])|\?|\|\||:|\+)\s*["'`]|(?:(?<![=!<>])=|\?|\|\||:|\+)\s*$/;
+const BASIC_TYPE = "(?:string|number|boolean|unknown|any|null|undefined|never|void|Buffer|Uint8Array)(?:\\[\\])?";
+const TYPE = new RegExp(`^${BASIC_TYPE}(?:\\|${BASIC_TYPE})*$`);
+/** A path of names whose last names a credential: `input.password`, `process.env.DB_PASSWORD`. */
+const PATH = /^(?:[A-Za-z_$][\w$]*[?!]?\.)+(?=[\w$]*(?:pass|pwd|secret|token|key|cred))[A-Za-z_$][\w$]*[?!]?$/i;
+/** A reference by name with no default of its own: `${NAME}`, `${opts.password}`, `${NAME:-}`, or a shell's `$NAME` in capitals (`$ecret1` is a password). */
+const REFERENCE = /^(?:\$\{[A-Za-z_$][\w$]*(?:\.[\w$]+)*(?::?-)?\}|\$[A-Z][A-Z0-9_]{2,})$/;
+/** How many strings one gate looks for in the base; past it, each stays a finding. */
+const BASE_LOOKUPS = 200;
+
+/** Whether the base commit's tracked text files hold `s` exactly, not as part of a longer word. False where git couldn't say. */
+export function heldByBase(input: GateInput): (s: string) => boolean {
+  const known = new Map<string, boolean>();
+  return (s) => {
+    const had = known.get(s);
+    if (had !== undefined) return had;
+    // A line break would make two patterns of one, either of which would match.
+    if (known.size >= BASE_LOOKUPS || s.length > 1000 || /[\r\n\0]/.test(s)) return false;
+    const held = input.deps.git(["-C", input.bareRepo, "grep", "-q", "-I", "-w", "-F", "-e", s, input.base, "--"]).code === 0;
+    known.set(s, held);
+    return held;
+  };
+}
+
+/**
+ * Whether a finding is no secret of the branch's (SMD-5314, decided 2026-12-31): the base already holds the flagged
+ * string, with the name it stands under, so it is public; or a password's or a credential's name is given a type or
+ * another name and no value (`password: string;`, `password: input.password,`, `PGPASSWORD=${PGPASSWORD}`, and
+ * `scheme://user:${NAME}@`). A bare word is no such name: `password=hunter` and a constant's name read alike. The scan
+ * flags the first thing after the name alone, so in either case a line that goes on to give a value
+ * (`password: string = "…"`, `env.DB_PASSWORD ?? "…"`) stays a finding: it is the only sign of the value beside it.
+ */
+export function publicOrName(text: string, f: SecretAt, held: (s: string) => boolean): boolean {
+  let value = text.slice(f.at, f.end);
+  // The scan leaves a closing brace out of a value that runs to a space.
+  const end = value.startsWith("${") && !value.endsWith("}") && text[f.end] === "}" ? f.end + 1 : f.end;
+  value = text.slice(f.at, end);
+  const before = text.slice(text.lastIndexOf("\n", Math.max(0, f.at - 1)) + 1, f.at);
+  const rest = /^[^,;)}\n]*/.exec(text.slice(end, end + 1000))?.[0] ?? "";
+  if (ASSIGNED.has(f.reason) && GIVES_A_VALUE.test(rest)) return false;
+  const quoted = /["'`]$/.test(before);
+  if ((ASSIGNED.has(f.reason) || f.reason === "url with a password") && REFERENCE.test(value)) return true;
+  if (ASSIGNED.has(f.reason) && !quoted && (TYPE.test(value) || PATH.test(value))) return true;
+  if (!NAMED.has(f.reason)) return held(value);
+  const lead = LEAD.exec(before)?.[0];
+  return lead !== undefined && held(lead + value);
+}
+
+/**
+ * The rules the gate's scanner names over a text, but those whose every finding there is public or a name
+ * (publicOrName). The scanner is asked first, as before; the findings are then read with their places, every one, by
+ * the hook's own scan. A rule that scan doesn't name in the text keeps its finding.
+ */
+export function secretsNew(text: string, scan: ScanSecrets, held: (s: string) => boolean): string[] {
+  const reasons = scan(text);
+  if (reasons.length === 0) return reasons;
+  const all = scanForSecrets(text, { every: true }) as SecretAt[];
+  return reasons.filter((r) => {
+    const of = all.filter((f) => f.reason === r);
+    return of.length === 0 || !of.every((f) => publicOrName(text, f, held));
+  });
+}
+
+/**
+ * The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and
+ * the worker's report, each scanned with the session hook's scanner. In the added lines and the report, what the base
+ * already holds and a password's type or name are let by (secretsNew, SMD-5314); a commit's object has no such allowance.
+ */
 export function checkSecrets(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
   const { deps } = input;
   const added = read.texts.map((t) => t.added.join("\n")).join("\n");
   const objects = read.texts.map((t) => t.object).join("\n");
+  const held = heldByBase(input);
   const findings = [
     ...read.unread,
-    ...deps.scanSecrets(added).map((r) => `added: ${r}`),
+    ...secretsNew(added, deps.scanSecrets, held).map((r) => `added: ${r}`),
     ...deps.scanSecrets(objects).map((r) => `message: ${r}`),
-    ...deps.scanSecrets(input.workerReport).map((r) => `report: ${r}`),
+    ...secretsNew(input.workerReport, deps.scanSecrets, held).map((r) => `report: ${r}`),
   ];
   return findings.length === 0 ? ok("no secret in the commits, messages or report") : bad("no secret in the commits, messages or report", findings.join("; "));
 }
