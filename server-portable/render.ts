@@ -838,8 +838,11 @@ export function metaList(v: unknown, max: number): string[] {
  * could forge `trust operator` too. Unlike snipText the text keeps its lines
  * and is not cut; each break is said as LF, and the controls and marks that
  * would hide the fence are dropped (cleanForDisplay's rule, wider, applied
- * after the split so a VT or FF still breaks). `indent` is what each line
- * takes before the fence (list_thoughts' three spaces). Exported for the
+ * after the split so a VT or FF still breaks), and so are the characters no
+ * reply quotes (one-line.ts's HIDDEN, part of UNSHOWN: zero-width, private-use
+ * and tag characters, a joiner outside emoji or a joining script's word;
+ * SMD-5257), each line read as oneLine reads its text. `indent` is what each
+ * line takes before the fence (list_thoughts' three spaces). Exported for the
  * unit test.
  */
 export function fenceText(text: string, indent = ""): string {
@@ -1399,10 +1402,14 @@ function providerUnavailable(r: Extract<Refusal, { code: "EMBEDDING_PROVIDER_UNA
  * reads as a `--- Result N ---` header or an `ID:` field of the reply's own. db/brain-compare.ts's parseResultIds
  * reads a reply's ids by those, and a tier replay re-sends stable's logged queries; before this a query holding a
  * header and an `ID:` line forged a hit no search returned. Escaped, not folded as oneLine folds:
- * search_thoughts_keyword matches its query exactly, whitespace and all, so its reply shows the query exactly.
+ * search_thoughts_keyword matches its query exactly, whitespace and all, so its reply shows the query exactly. The
+ * characters no reply quotes (one-line.ts's HIDDEN: zero-width, private-use and tag characters, a joiner outside
+ * emoji or a joining script's word; SMD-5257) are UNSHOWN's too, so a query's are escaped here, where a quoted text's
+ * are dropped.
  */
-// One character a match: JSON has escaped every CR and LF, so LINE_BREAK's CRLF never matches here.
-const hexEscape = (c: string): string => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+// One code point a match: JSON has escaped every CR and LF, so LINE_BREAK's CRLF never matches here. A tag or a
+// private-use character past the Basic Multilingual Plane is two UTF-16 units, each escaped, as JSON writes a pair.
+const hexEscape = (c: string): string => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join("");
 const LINE_BREAKS = new RegExp(LINE_BREAK.source, "g");
 const queryQuoted = (q: string): string => JSON.stringify(q).replace(UNSHOWN, hexEscape).replace(LINE_BREAKS, hexEscape);
 
