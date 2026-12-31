@@ -29,7 +29,7 @@ import { atOriginHost, authReachability, edgeSettings, edgeView, forPublicDocume
 import { codeWord, ExchangeMisconfigured, type Exchanger } from "./exchange.ts";
 import {
   asTheSdkReads, BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
-  METHOD_NOT_ALLOWED_HEADERS, MIRROR_INPUT, MIRROR_WORDS, nameRoute, notCleared, notificationRefusedResponse, parsedBody,
+  METHOD_NOT_ALLOWED_HEADERS, MIRROR_BODY_CODE, MIRROR_BODY_WORDS, MIRROR_INPUT, MIRROR_WORDS, mirrorArgs, nameRoute, notCleared, notificationRefusedResponse, parsedBody,
   partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, REVOKED_MESSAGE, revisionOf, shownNothing,
   unauthorizedResponse, unavailableResponse, worseOutcome, type CallRecord, type MirrorTool, type RefusalTarget, type RequestParts,
 } from "../server-portable/mcp-edge.ts";
@@ -942,8 +942,24 @@ export function createMcpApp(deps: McpDeps): Hono {
     const [, tool, route] = mirror;
     const caller = await keyedCaller(c, route, tool);
     if (caller instanceof Response) return caller;
-    const body = await c.req.json().catch(() => null);
-    const args: Record<string, unknown> = isRecord(body) ? body : {};
+    // Its body read whole before anything is asked (SMD-4461): one that could not be read was once read as none, and
+    // `/worker-release-leases` then released every pool's lapsed leases where the caller may have named one. Its client
+    // gone, or the stop's cut, while it was read: what was read may be only part of what was sent, so nothing is asked,
+    // and the line is the client's leaving (the middleware's `abandoned`) or the cut. A body that is there and is no
+    // JSON object, or whose read failed, is refused (mirrorArgs); none, or white space alone, is none, as it always was.
+    const text = await c.req.text().catch(() => null);
+    const cut = deps.stop?.cut === true;
+    if (c.req.raw.signal.aborted || cut) {
+      const trace = traceOf(c.req.raw);
+      if (trace && cut) trace.outcome = "cut";
+      return c.body(null, 408);
+    }
+    const args = mirrorArgs(text);
+    if (args === null) {
+      const trace = traceOf(c.req.raw);
+      if (trace) trace.code = MIRROR_BODY_CODE;
+      return c.json({ error: MIRROR_BODY_WORDS, code: MIRROR_BODY_CODE }, 400, corsHeaders);
+    }
     try {
       const answered = await deps.rest.call(tool, MIRROR_INPUT[tool](args) as never, credOf(caller));
       const word = turned(answered);
