@@ -15,7 +15,11 @@
  *     isn't agent-rework's add or is after the read.
  *   - `liveRound` asks the lock before `run()` and again before the push, and says what a person does by hand until
  *     SMD-5328 writes it (the label, the comments, and the claim's renewal, stamp or release), and where to read what
- *     that needs: the round's run directory, its sessions' streams, and the claim's token file (review pass 3).
+ *     that needs: the round's run directory and the claim's token file, the runner's brain key beside it (review passes
+ *     3 and 4). A round that pushed has its PR comment written by the runner, masked and scanned as the PR body is, to
+ *     an owner-only file in its run directory (`keepRoundComment`), for the person to post and then hide, so no round
+ *     takes it as the maintainer's feedback (review pass 4, the maintainer's call 7 of "Decided by the maintainer,
+ *     2026-12-30 (PR 2d)").
  *
  * A throw in `run()` or `roundPush` (a record unwritable, a full disk) is never caught here: nothing more is written,
  * `live-run.ts` exits 1, and step 0 settles the round at its next tick, as one that died at its step, counted toward
@@ -27,17 +31,20 @@
  */
 
 import { lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import type { BriefTicket } from "./brief.ts";
 import { brainReady, claimsDir, tokenFile } from "./claims.ts";
 import { appClient, prReads, realGitSpawn, type GitSpawn, type RoundGitHub } from "./github.ts";
 import type { ExecEnv } from "./live-run.ts";
 import type { RoundLabels, RoundPair } from "./precheck.ts";
-import { runDir, streamFile } from "./record.ts";
+import { buildRoundComment } from "./publish.ts";
+import { runDir, streamFile, writeNoFollow } from "./record.ts";
 import type { ReworkTake } from "./rework-reads.ts";
 import type { FeedbackItem, PublishedRun } from "./rework.ts";
 import { windowStartOf, type MainRead, type RoundDeps, type RoundInput } from "./round-run.ts";
 import { roundPush, type RoundPushDeps, type RoundPushEnd, type RoundPushInput } from "./round-push.ts";
-import { run, type RunInput, type RunResult } from "./run.ts";
+import { run, type RoundResult, type RunInput, type RunResult } from "./run.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull } from "./text.ts";
 
 /**
  * A round taken by hand: the ticket as the round's brief carries it (live-run.ts `ticketFor`), its published run, the
@@ -75,13 +82,14 @@ export function roundClient(env: RoundEnv): RoundClient | null {
 
 /**
  * What `roundWiring` takes besides the environment and the take: the run's input as a first run's is made (live-run.ts
- * `runInputFor`: the state, the ticket, the bot, the limits, the run's deps), the App's client (`roundClient`), and the
+ * `runInputFor`: the state, the ticket, the bot, the limits, the run's deps), the App's client (`roundClient`), the
+ * runner's brain key file (live-run.ts names it, dry-run.ts `KEY_FILES`, which this module can't import), and the
  * seams a self-check stands in: step 8 (round-push.ts `RoundPushDeps.step8`), the waits and the clock.
  */
-export type RoundSeams = { run: Omit<RunInput, "claimId" | "round">; client: RoundClient | null; step8?: RoundPushDeps["step8"]; sleep?: (ms: number) => Promise<void>; now?: () => Date };
+export type RoundSeams = { run: Omit<RunInput, "claimId" | "round">; client: RoundClient | null; brainKeyFile: string; step8?: RoundPushDeps["step8"]; sleep?: (ms: number) => Promise<void>; now?: () => Date };
 
 /** What `liveRound` runs: `run()`'s input, `roundPush`'s input but what `run()` answers (its record, its number, its pushable result) and its deps, and the facts its to-do names. */
-export type RoundWired = { runInput: RunInput; push: Omit<RoundPushInput, "dir" | "n" | "pushable">; pushDeps: RoundPushDeps; ticket: string; pr: number; claimId: string; pair: RoundPair };
+export type RoundWired = { runInput: RunInput; push: Omit<RoundPushInput, "dir" | "n" | "pushable">; pushDeps: RoundPushDeps; ticket: string; pr: number; claimId: string; pair: RoundPair; brainKeyFile: string };
 
 /** Whether `path` is a directory, not a link, holding nothing; false where it can't be read. */
 function emptyDir(path: string): boolean {
@@ -142,7 +150,7 @@ export function roundWiring(env: RoundEnv, take: RoundTake, seams: RoundSeams): 
     sleep: seams.sleep ?? ((ms) => Bun.sleep(ms)),
     now: seams.now ?? (() => new Date()),
   };
-  return { ok: true, wired: { runInput, push, pushDeps, ticket: take.ticket.identifier, pr: take.pr, claimId: take.run.claimId, pair: take.labels.pair } };
+  return { ok: true, wired: { runInput, push, pushDeps, ticket: take.ticket.identifier, pr: take.pr, claimId: take.run.claimId, pair: take.labels.pair, brainKeyFile: seams.brainKeyFile } };
 }
 
 /** How a round run by hand went: refused (the lock not held), or ran, `run()`'s result, the push's end where it was pushed, and what a person does by hand. */
@@ -155,28 +163,59 @@ const shortTodo = (w: RoundWired, n: number): string[] => [
   `stamp the claim ${w.claimId} waiting on the maintainer, with the note "rework round ${n} on draft PR #${w.pr}"`,
 ];
 
+/** The round's PR comment as the runner wrote it (`keepRoundComment`): its file and the sections the scanner withheld, or why it couldn't be written. */
+export type RoundComment = { ok: true; file: string; withheld: string[] } | { ok: false; why: string };
+
+/** Where a round keeps its PR comment, in its run directory, until SMD-5328 has the App post it. */
+export const roundCommentFile = (dir: string): string => join(dir, "round-comment.md");
+
+/**
+ * A pushed round's PR comment, written by the runner for a person to post (review pass 4, the maintainer's call 7 of
+ * "Decided by the maintainer, 2026-12-30 (PR 2d)", "Runner writes it; you hide it"): publish.ts `buildRoundComment`
+ * over what run() handed the push (the review's answers, the open findings) and the worker's report as `run()` kept it
+ * (`RoundResult.workerReport`: a taken resume's where one was taken, never a resume's words discarded), with the
+ * round's run's secret scanner and this host's paths and names as the PR body has them (live.ts `preparePublish`), its
+ * run directory shown as `<run>`. A section the scanner flags is withheld in the file, its text never written, and
+ * named. Kept owner-only (0600), never through a link (record.ts `writeNoFollow`, as the PR body is kept). Never
+ * throws: a comment that can't be built or written is said, and nothing of the sessions' is to be posted.
+ */
+export function keepRoundComment(w: RoundWired, dir: string, round: RoundResult & { pushable: NonNullable<RoundResult["pushable"]> }): RoundComment {
+  try {
+    const deps = w.runInput.deps;
+    const p = round.pushable;
+    const built = buildRoundComment({ ticket: w.ticket, pr: w.pr, n: round.n, head: p.head, items: p.items, stray: p.stray, openFindings: p.openFindings, workerReport: round.workerReport, hostPaths: [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths], hostUser: deps.hostUser, hostNames: deps.hostNames }, deps.scanSecrets);
+    const file = roundCommentFile(dir);
+    writeNoFollow(file, built.text);
+    return { ok: true, file, withheld: built.withheld };
+  } catch (e) {
+    return { ok: false, why: oneLine(maskTokens(String((e as Error)?.message ?? e)), 200) };
+  }
+}
+
 /**
  * What a person does by hand for a round's end until SMD-5328 writes it (docs, "What a round leaves"): from the push's
  * end (`end`), or `run()`'s outcome where the round ended before its push. A to-do that asks for a write ends with
- * where to read what it needs (`roundWhere`): `dir` is the round's own run directory (review pass 3).
+ * where to read what it needs (`roundWhere`): `dir` is the round's own run directory (review pass 3). A pushed round's
+ * comment is the file the runner wrote (`comment`, review pass 4).
  */
-export function roundTodo(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"], dir: string): string[] {
-  const todo = roundWrites(w, n, end, outcome);
+export function roundTodo(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"], dir: string, comment: RoundComment | null = null): string[] {
+  const todo = roundWrites(w, n, end, outcome, comment);
   return todo[0]?.startsWith("nothing") ? todo : [...todo, roundWhere(w, dir)];
 }
 
 /**
- * Where a person reads what a to-do needs (review pass 3): the round's run directory; the worker's and the review's
- * streams, which session.ts writes in it (record.ts `streamFile`), the worker's report the `result` of its stream's last
- * result event, and the review's answer to each feedback item, R1, R2 and so on, in its; and the claim's token file
- * (claims.ts `tokenFile`), whose token renews, stamps or releases the claim.
+ * Where a person reads what a to-do needs (review passes 3 and 4): the round's run directory, its sessions' whole
+ * streams named as model text never scanned for secrets, to read and not to paste (the comment to post is the file
+ * `keepRoundComment` wrote); and the claim's token file (claims.ts `tokenFile`), with the runner's brain key file
+ * beside it, since the brain takes the claim's renewal, stamp or release only with its token and under the key that
+ * made it (any other key is refused, CLAIM_NOT_YOURS, an operator's forced release aside).
  */
 export function roundWhere(w: RoundWired, dir: string): string {
-  return `read them in the round's run directory ${dir}: the worker's stream ${streamFile(dir, "worker")} (its report is the "result" of the last line whose "type" is "result") and the review's stream ${streamFile(dir, "review")} (its answer to each feedback item, R1, R2 and so on); the claim's token, which renews, stamps or releases it, is in ${tokenFile(claimsDir(w.push.runnerDir), w.claimId)}`;
+  return `the round's run directory is ${dir} (its sessions' whole streams, ${streamFile(dir, "worker")} and ${streamFile(dir, "review")}, are model text the runner never scanned for secrets: read them, never paste from them); the claim's token is in ${tokenFile(claimsDir(w.push.runnerDir), w.claimId)}, and the brain takes the claim's renewal, stamp or release only with that token under the runner's own brain key, ${w.brainKeyFile} (any other key is refused, CLAIM_NOT_YOURS, an operator's forced release aside)`;
 }
 
 /** The writes a round's end owes, or "nothing" and why (`roundTodo`). */
-function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"]): string[] {
+function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"], comment: RoundComment | null): string[] {
   if (end === null) {
     if (outcome === "env-failure") return [`nothing: agent-rework stays on ${w.ticket}, and a round may be run again once what failed is mended`];
     return shortTodo(w, n);
@@ -186,7 +225,7 @@ function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome
     case "pushed":
       return [
         w.pair === "handed-back" ? `on ${w.ticket}, in one write: take agent-rework and agent-handed-back off, and put agent-ready back on (the round pushed onto a CI failure's relabel)` : `take agent-rework off ${w.ticket}`,
-        `post the round's comment on PR #${w.pr} (the round, its commits, the gate, the suites, each feedback item with the review's answer, and the worker's report), and comment on ${w.ticket} with the PR's link and how the round ended`,
+        `${postComment(w, comment)}; and comment on ${w.ticket} with the PR's link and how the round ended`,
         `renew the claim ${w.claimId} for a week and stamp it waiting on the maintainer, with the note "rework round ${n} on draft PR #${w.pr}"`,
       ];
     case "short":
@@ -202,6 +241,20 @@ function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome
     default:
       return [`nothing: agent-rework stays on ${w.ticket}${end.pushed === "maybe" ? ", and step 0 settles whether the push landed from the PR at its next run (--execute)" : ""}; a round may be run again later`];
   }
+}
+
+/**
+ * The pushed round's PR comment, by hand (review pass 4, the maintainer's call 7): the runner's file posted as a
+ * conversation comment, never a review, then hidden on GitHub, since rework-reads.ts `mapFeedback` drops a PR comment
+ * GitHub marks minimized (`isMinimized`) before any round's feedback is read (rework.ts `feedbackFor`, and
+ * `takenFeedbackChanged` at the push), and one left showing under the maintainer's login is the next round's feedback.
+ * A comment the runner couldn't write: the runner's words above alone, nothing of the sessions'.
+ */
+function postComment(w: RoundWired, comment: RoundComment | null): string {
+  const hide = "then hide that comment on GitHub (its ··· menu, Hide, any reason), so no round takes it as your feedback: a hidden PR comment is never a round's feedback (rework-reads.ts mapFeedback drops one GitHub marks minimized), and one left showing under your login is the next round's";
+  if (comment === null || !comment.ok) return `the round's comment wasn't written (${comment === null ? "no file was made" : comment.why}): comment on PR #${w.pr} how the round ended in the runner's words above alone, nothing of the sessions', and ${hide}`;
+  const withheld = comment.withheld.length ? ` (the secret scanner withheld its section(s) ${comment.withheld.map((h) => `"${h}"`).join(", ")}: the file says so in their place, and holds none of their text)` : "";
+  return `post the text of ${comment.file} as a comment on PR #${w.pr}, a conversation comment and not a review${withheld}, ${hide}`;
 }
 
 /**
@@ -226,13 +279,22 @@ export async function liveRound(w: RoundWired, lock: { held: () => boolean }, ou
     out(`by hand until SMD-5328: ${todo.join("; ")}`);
     return { kind: "ran", ran, end: null, todo };
   }
-  if (!lock.held()) return { kind: "refused", message: `the bare repository's lock was released after run() left rework round ${round.n} pushable, so it isn't pushed: nothing more was written, and step 0 settles it at its next tick as a round that died at its gate, counted` };
+  if (!lock.held()) return { kind: "refused", message: `the bare repository's lock was released after run() left rework round ${round.n} pushable, so it isn't pushed: nothing more was written, and step 0 settles it at its next tick as a round that died at its gate, counted. ${labelOffFirst(w.ticket)}` };
   const end = await roundPush({ ...w.push, dir: ran.dir, n: round.n, pushable: round.pushable }, w.pushDeps);
-  const todo = roundTodo(w, round.n, end, end.outcome, ran.dir);
+  // The comment's file, for a round that pushed and whose claim is still the runner's (a claim lost owes nothing by hand).
+  const comment = end.kind === "pushed" && !end.claimLost ? keepRoundComment(w, ran.dir, { ...round, pushable: round.pushable }) : null;
+  const todo = roundTodo(w, round.n, end, end.outcome, ran.dir, comment);
   out(`live-run: rework round ${round.n} on ${w.ticket}: ${end.kind}, outcome ${end.outcome}, push ${end.pushed ?? "not tried"}, label ${end.labelKept ? "kept" : "to come off"}. ${end.note}`);
   out(`by hand until SMD-5328: ${todo.join("; ")}`);
   return { kind: "ran", ran, end, todo };
 }
+
+/**
+ * What a round that began and ended with nothing written owes by hand before another is run (review pass 4): with
+ * agent-rework still on, the next run takes a second round on the same feedback, since the round step 0 settles
+ * pushed nothing, and that round counts too, so the two can use up `limits.reworkRounds`.
+ */
+export const labelOffFirst = (ticket: string): string => `Take agent-rework off ${ticket} before running another round: left on, the next run takes a second round on the same feedback, counted too, which can use up limits.reworkRounds`;
 
 /** git spawned for the App's client, and the remote it pushes to: the self-check's local "GitHub" (`ExecEnv.appGit`). */
 export type AppGit = { spawn: GitSpawn; remote: string };

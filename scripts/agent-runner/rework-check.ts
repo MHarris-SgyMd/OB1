@@ -218,7 +218,7 @@ export async function selfCheck(): Promise<number> {
     ok(lastAddWrittenOf(olderRewritten, "L-rework") === Date.parse("2026-12-14T13:00:00Z"), "an older add (08:00) written at 13:00, the last add at 12:00: the folded span ends at 13:00");
     ok(has(reasons(olderRewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T12:30:00Z" })]) })), FOLDED), "so a comment at 12:30 there holds the ticket");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T09:00:00Z" })]) })), "no feedback from the maintainer since"), "feedback from before the PR opened is not this round's");
-    ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer since"), "nor from before the last landed round's window ended");
+    ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer since the last landed round's window ended (or the PR opened) and up to agent-rework's last add"), "nor from before the last landed round's window ended, the reason saying so in its words since PR 2d");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T12:30:00Z" })]) })), "no feedback from the maintainer since"), "feedback after the label's last add is not vouched for");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", at: null, reviewState: "PENDING" })]) })), "no feedback"), "a review not submitted is left out");
     const lines = pr([item({ kind: "review", body: "", reviewState: "COMMENTED" }), item({ kind: "line", body: "off by one here", path: "a.ts", line: 3 })]);

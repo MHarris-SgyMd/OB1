@@ -31,15 +31,20 @@
  *              0 under the lock, reads the round, and runs it: `run()` then `roundPush`, in one hold of the lock, the
  *              sessions' CLAUDE.md read from local main as a first run's, no gate asked; then it says what a person
  *              writes by hand until SMD-5328 does (the label, the comments, and the claim's renewal, stamp or
- *              release), and where to read what that needs: the round's run directory, its sessions' streams and the
- *              claim's token file. Its step 0 is a publishing tick's, the App's wiring loaded: it may retry another
- *              ticket's owed publish and open that ticket's draft PR, as the next tick would anyway, which a plain
- *              --execute without --publish doesn't do.
+ *              release), and where to read what that needs: the round's run directory, and the claim's token file
+ *              beside the runner's brain key, the one key the brain takes them under. A round that pushed has its PR
+ *              comment written by the runner, masked and scanned as a PR body is, to round-comment.md in its run
+ *              directory, to post and then hide on GitHub, so no round takes it as the maintainer's feedback; its
+ *              sessions' streams are never scanned, and never pasted. Its step 0 is a publishing tick's, the App's
+ *              wiring loaded: it may retry another ticket's owed publish and open that ticket's draft PR, as the next
+ *              tick would anyway, which a plain --execute without --publish doesn't do.
  *              Its exits: 0 once the round ran, whatever its end, or a plan was printed; 1 for a read that failed (the
  *              fetch of main into the bare repository among them), step 0 that couldn't start, or a throw, after
  *              which nothing more is written: step 0 settles a round that began at its next tick, one that threw
  *              before its record was made started none ("No round was started"), and where the run records can't
- *              be read to tell, it says a round may have started; 2 for a refusal.
+ *              be read to tell, it says a round may have started; 2 for a refusal. A round that began or may have,
+ *              and the lock found released before the push, each say to take agent-rework off before another round,
+ *              which would take the same feedback, counted again.
  *
  * And a look that is no run (SMD-5374 PR 2):
  *   --states   every run record on disk, as step 0 reads it (reconcile.ts `classify`) and as the run's machine does
@@ -84,7 +89,7 @@ import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
 import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, readWorkFacts, type PrecheckDeps } from "./precheck.ts";
 import { readReworkTake } from "./rework-reads.ts";
-import { liveRound, roundClient, roundTakeOf, roundWiring, type AppGit, type LiveRoundResult, type RoundTake } from "./live-round.ts";
+import { labelOffFirst, liveRound, roundClient, roundTakeOf, roundWiring, type AppGit, type LiveRoundResult, type RoundTake } from "./live-round.ts";
 import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, claudeMdImport, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
@@ -1171,7 +1176,8 @@ export type Io = {
    * A rework round's stand-ins, only the self-check's (live-round-check.ts; SMD-5327 PR 2d review pass 1), so a round
    * runs through `--execute --rework`'s own path offline: the App client's git and the remote it pushes to
    * (`ExecEnv.appGit`), the sessions' setup and deps (`ExecEnv.roundSessions`), and a look at the bare repository's lock
-   * once taken (`locked`), and the waits between a round's tries (`ExecEnv.roundSleep`). `processIo` gives none.
+   * once taken (`locked`), the waits between a round's tries (`ExecEnv.roundSleep`), and a look at git's HOME once
+   * made (`home`, review pass 4). `processIo` gives none.
    */
   round?: RoundStandIns;
   out: (s: string) => void;
@@ -1179,7 +1185,7 @@ export type Io = {
 };
 
 /** What `Io.round` stands in for a rework round run by hand (SMD-5327 PR 2d review pass 1): the self-check's alone. */
-export type RoundStandIns = { appGit: AppGit; sessions: NonNullable<ExecEnv["roundSessions"]>; sleep?: ExecEnv["roundSleep"]; locked?: (lock: { release: () => void; held: () => boolean }) => void };
+export type RoundStandIns = { appGit: AppGit; sessions: NonNullable<ExecEnv["roundSessions"]>; sleep?: ExecEnv["roundSleep"]; locked?: (lock: { release: () => void; held: () => boolean }) => void; home?: (dir: string) => void };
 
 /**
  * The executor from its arguments to an exit code. The checks are dry-run.ts's (Bun's start, the risky environment, the
@@ -1821,6 +1827,8 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
   // git runs with an empty HOME of its own, the App's too, as a publish's does (`mainIn`).
   const home = mkdtempSync(join(tmpdir(), "agent-runner-git-"));
   made.push(home);
+  // Said to the self-check as made, so a HOME no git ran with (the lock refused, the fetch failed) is seen removed too.
+  io.round?.home?.(home);
   const gitRun = spawner(home, io.spawnImpl);
   const podman = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
   const held = holdBare(io, bareRepo, cfg.mainCheckout, mode, mask);
@@ -1873,9 +1881,11 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
     } catch (e) {
       // Never an end written here (the maintainer's call 3 of 2026-12-30, PR 2d): step 0 settles the round.
       const began = roundBegan(before, runsNow(state));
+      // A round that began, or may have, is settled by step 0 as one that pushed nothing: its feedback is the next
+      // round's, so the label comes off first (review pass 4).
       const said = {
-        yes: "Nothing more was written: step 0 settles the round at its next tick, as one that died at its step (counted once its worker session began)",
-        unknown: "The run records can't be read to tell whether the round's record was made, so a round may have started: step 0 settles it at its next tick, as one that died at its step (counted once its worker session began), and finds none if none started",
+        yes: `Nothing more was written: step 0 settles the round at its next tick, as one that died at its step (counted once its worker session began). ${labelOffFirst(ticketId)}`,
+        unknown: `The run records can't be read to tell whether the round's record was made, so a round may have started: step 0 settles it at its next tick, as one that died at its step (counted once its worker session began), and finds none if none started. ${labelOffFirst(ticketId)}`,
         no: "No round was started: its record was never made, so nothing was written for it and nothing counts; a round may be run again once what threw is mended",
       }[began];
       io.err(`live-run: the rework round threw: ${mask(thrownWords(e, 600))}. ${said}`);
@@ -1911,7 +1921,7 @@ export async function runRework(env: ExecEnv, take: RoundTake, zero: ReconcileRe
   try {
     if (pre.said !== null) io.out(mask(pre.said));
     const first = runInputFor({ state, ticket: take.ticket, base, bareRepo, bot: pre.bot, cfg, deps: pre.deps, runner: pre.runner });
-    const wired = roundWiring(env, take, { run: first, client: roundClient(env), ...(env.roundSleep ? { sleep: env.roundSleep } : {}) });
+    const wired = roundWiring(env, take, { run: first, client: roundClient(env), brainKeyFile: join(io.runnerDir, KEY_FILES.brain), ...(env.roundSleep ? { sleep: env.roundSleep } : {}) });
     if (!wired.ok) return refuse(wired.problem);
     io.out(mask(`live-run: rework round on ${id}: PR #${take.pr} on ${take.run.branch}, from ${take.run.pushedHead}, ${take.items.length} piece(s) of feedback after ${take.since} up to agent-rework's add at ${take.windowEnd}. The worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}), then the push, under the claim ${take.run.claimId}.`));
     const result = await liveRound(wired.wired, lock, (l) => io.out(mask(l)));

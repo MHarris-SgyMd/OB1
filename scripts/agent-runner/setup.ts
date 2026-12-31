@@ -1,8 +1,9 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * setup.ts — place and check the runner's identities (SMD-4089): the agent-kind brain key, the Linear key, the
- * Anthropic API key, the GitHub App's private key, and an optional GitHub read token for the dry run's lookups, each in
- * its own 0600 file under the runner's directory. Creating the accounts and minting the keys is the maintainer's, on
+ * Anthropic API key, the GitHub App's private key, and a GitHub read token, which a rework round needs (`live-run.ts
+ * --rework` and a round's step 8 read its PR's feedback with it) and a first run and the dry run may go without (it
+ * only raises their GitHub rate limit), each in its own 0600 file under the runner's directory. Creating the accounts and minting the keys is the maintainer's, on
  * the brain host (docs/work-claims.md, "Keys"); this tool only writes a minted secret into the right file, by the key's
  * own shape, without ever printing it, and verifies it through the runner's own owner-only read (dry-run.ts) — so a
  * value it accepts is one the runner will read. Rotation is the same two steps: install the new value, then verify.
@@ -79,8 +80,18 @@ const ANTHROPIC = { file: "anthropic.key", shape: /^sk-ant-[A-Za-z0-9_-]{16,}$/ 
 /** Which identity: the three keys the runner reads at start, the Anthropic key apiKeyHelper reads, and the App's key the publish reads. */
 export type Which = keyof typeof KEY_FILES | "anthropic" | "github-app";
 export const WHICHES: Which[] = [...(Object.keys(KEY_FILES) as (keyof typeof KEY_FILES)[]), "anthropic", "github-app"];
-/** May be missing: `github.token`, a read token that raises the dry run's GitHub rate limit, nothing more (decision 13, amended 2026-11-24); and the App's key, which nothing reads before the first live publish (check-github-app checks it then). */
+/**
+ * May be missing for `verify`: `github.token`, a read token, which a first run and the dry run may go without, since it
+ * only raises their GitHub rate limit (decision 13, amended 2026-11-24), but which a rework round needs (`live-run.ts
+ * --rework` refuses without it, and a round's step 8 reads the PR's feedback with it; SMD-5327 PR 2d); and the App's
+ * key, which nothing reads before the first live publish (check-github-app checks it then). `MISSING_SAYS` says which.
+ */
 export const OPTIONAL: Which[] = ["github", "github-app"];
+/** What `verify` says of a missing key it doesn't fail (SMD-5327 PR 2d review pass 4: `github.token` is no longer "optional" alone). */
+export const MISSING_SAYS: Partial<Record<Which, string>> = {
+  github: "needed by a rework round (live-run.ts --rework and its step 8); a first run and the dry run may go without it, as it only raises their GitHub rate limit",
+  "github-app": "optional until the first live publish",
+};
 
 /** A key's file, its shape, and how to describe the shape in a message (never a value). */
 export function spec(which: Which): { file: string; shape: RegExp; label: string } {
@@ -700,6 +711,7 @@ export function selfCheck(): number {
       chmodSync(join(dir, "linear.key"), 0o600);
       ok(verifyOne(dir, "linear").ok, "back at 0600 it passes");
       ok(verifyOne(dir, "brain").detail === "missing", "an absent key reads as missing");
+      ok(OPTIONAL.every((w) => MISSING_SAYS[w] !== undefined) && (MISSING_SAYS.github ?? "").includes("needed by a rework round") && (MISSING_SAYS.github ?? "").includes("only raises their GitHub rate limit") && !/^optional\b/.test(MISSING_SAYS.github ?? ""), "a missing github.token is said as a rework round's need, and as no first run's or dry run's, never \"optional\" alone (SMD-5327 PR 2d review pass 4)");
     });
 
     section("the directory check wants 0700 and yours", () => {
@@ -2225,7 +2237,7 @@ if (import.meta.main) {
       const r = verifyOne(RUNNER_DIR, which);
       const mark = r.ok ? "✓" : r.detail === "missing" ? "·" : "✗";
       const optionalMissing = OPTIONAL.includes(which) && r.detail === "missing";
-      console.log(`${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? " (optional)" : ""}`);
+      console.log(`${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? ` (${MISSING_SAYS[which] ?? "optional"})` : ""}`);
       if (!r.ok && !optionalMissing) failed++;
     }
     // The config, and the limits a run and the day are held to (SMD-4963).
@@ -2259,7 +2271,7 @@ if (import.meta.main) {
     const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
     console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);
     if (job.ok === false) failed++;
-    console.log(failed ? `${failed} not ready` : "every identity a run needs present and valid (the optional ones as shown), and the probe stamp covers a run from this checkout");
+    console.log(failed ? `${failed} not ready` : "every identity a run needs present and valid (those it may go without as shown), and the probe stamp covers a run from this checkout");
     process.exit(failed ? 1 : 0);
   }
 
