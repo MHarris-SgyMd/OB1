@@ -25,12 +25,10 @@
 
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
-import svelteConfig from './svelte.config.js';
 import { approvalDone, approvalRefusal, approvalsInput, defaultReasons, readApprovals, shownText, TICKET_KEY } from './src/lib/approvals.ts';
 import { HIDDEN_TEXT } from '../scripts/agent-runner/select.ts';
-import { core, said, unescaped } from './page-harness.ts';
+import { compileAsBuilt, core, said, unescaped } from './page-harness.ts';
 
 const SESSION = 'session-one';
 const TAG = createHash('sha256').update(SESSION).digest('hex').slice(0, 16);
@@ -567,20 +565,14 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 // review pass 1). Held here, as the proposals page's pages are, since a suite of its own would need a CI step of its own.
 //
 // Two groups of rows. The markup: every `<select>` of the four pages carries its value from the page's data, no
-// `<option>` carries `selected`, and each page compiled for the browser as the build compiles it sets each menu by
-// `select_option` from the data and no option's attribute. The walk: on each of the three older pages, a filter picked,
+// `<option>` carries `selected`, and each page compiled for the browser as the build compiles it (page-harness.ts's
+// compileAsBuilt, the one compile its pages are loaded through) sets each menu by `select_option` from the data and no
+// option's attribute. The walk: on each of the three older pages, a filter picked,
 // applied and then gone back from, as three addresses in turn, each read by the page's own load over page-harness.ts's
 // core and rendered by the GUI's own Svelte, each menu's choice read against the address. No browser runs here: what
 // Back does in one is the compiled code's `select_option`, which the first group holds; the walk holds what each
 // address's page chooses.
 {
-	type BuildOptions = Record<string, unknown>;
-	/** The page compiled for the browser with the options the build gives it (svelte.config.js), as page-harness.ts compiles it for the server. */
-	const forTheBrowser = async (source: string, filename: string): Promise<string> => {
-		const ask = (svelteConfig as { vitePlugin?: { dynamicCompileOptions?: (data: { filename: string; code: string; compileOptions: BuildOptions }) => unknown } }).vitePlugin?.dynamicCompileOptions;
-		const options: BuildOptions = { generate: 'client', dev: false, ...((await ask?.({ filename, code: '', compileOptions: {} })) as BuildOptions | undefined ?? {}), filename };
-		return compile(source, options as never).js.code;
-	};
 	const MENUS: [string, string[]][] = [
 		['proposals', ['status', 'lineage']],
 		['search', ['mode', 'limit']],
@@ -594,7 +586,7 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 		const named = selects.map((a) => /\bname="([^"]+)"/.exec(a)?.[1] ?? 'unnamed');
 		const valued = selects.filter((a) => /\svalue=\{data\./.test(a)).length;
 		const marked = [...source.matchAll(/<option\b[^>]*>/g)].filter((m) => /\sselected\b/.test(m[0])).length;
-		const code = await forTheBrowser(source, filename);
+		const code = await compileAsBuilt(source, filename, 'client');
 		const followed = [...code.matchAll(/\(select(?:_\d+)?_value = \$\$props\.data\./g)].length;
 		const chosen = [...code.matchAll(/\$\.select_option\(select(?:_\d+)?, select(?:_\d+)?_value\)/g)].length;
 		const attributes = [...code.matchAll(/\$\.set_selected\(/g)].length;
