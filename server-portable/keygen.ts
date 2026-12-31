@@ -83,10 +83,10 @@ if (minted === "read") {
 } else if (minted === "coordinate") {
   console.log(`  Coordinate: this key calls no tool — every server refuses it as a caller. It is`);
   console.log(`  for the coordinator, on the run path the coordinator's record draws`);
-  console.log(`  (SMD-3215, SMD-3477): it will open the runs of declared tasks and report`);
-  console.log(`  a run's end. The REST core reads it at that report alone (SMD-5501), which`);
+  console.log(`  (SMD-3215, SMD-3477): it reports a run's end, and will open the runs of`);
+  console.log(`  declared tasks. The REST core reads it at that report alone (SMD-5501), which`);
   console.log(`  the coordinator's dispatch makes where OB1_DISPATCH_KEY is set (SMD-5504),`);
-  console.log(`  for an end that comes after a run's deadline: it reads this key, itself,`);
+  console.log(`  for an end its answer to the REST core did not carry: it reads this key, itself,`);
   console.log(`  from OB1_COORDINATE_KEY. Never a client's.`);
   console.log(`  No stack needs it until the REST core sends a dispatch (SMD-5503), and a`);
   console.log(`  release before the run and coordinate scopes fails its preflight on a`);

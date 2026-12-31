@@ -1584,7 +1584,8 @@ services:
     # SMD-3379 PR 3b-2), which listens on both networks: published nowhere,
     # and refused without OB1_SLOT_RELAY_KEY. The dispatch listens the same
     # way (coordinator:8097, SMD-5504), refused without OB1_DISPATCH_KEY, and
-    # reaches n8n on `egress` (n8n:5678) and the api's /v1/run-end on `data`.
+    # reaches n8n on `egress` (n8n:5678), and the api's /v1/run-end for an
+    # end its answer did not carry.
     networks: [data, egress]
     # Its own, not the server image's HEALTHCHECK, which asks :8000/health,
     # which this serves not (podman's OCI builds drop that instruction, so it

@@ -133,10 +133,13 @@ export function readWorkflows(dir: string, plugins: readonly string[]): { starta
     if (!PLUGIN_NAME_RE.test(plugin)) { lines.push(`dispatch: ${entry} is no plugin's name — no workflow is started for it`); continue; }
     const at = `plugins/${plugin}`;
     const left = (file: string, why: string) => lines.push(`dispatch: ${at}/workflows/${file} is not started: ${why}`);
+    // Named by its text only once it is known for a plugin of the image.
+    let known = false;
     try {
       const pdir = join(dir, plugin);
       // A plugin is a directory that holds an index.ts, as provisioning tells one (pluginsIn); neither is followed if it is a link.
       if (kind(pdir)?.isDirectory() !== true || kind(join(pdir, "index.ts"))?.isFile() !== true) { lines.push(`dispatch: ${entry} is no plugin of this image (a directory of plugins/ that holds an index.ts; a link is not followed) — no workflow is started for it`); continue; }
+      known = true;
 
       const dfile = join(pdir, DECLARATIONS_FILE);
       const dstat = kind(dfile);
@@ -148,7 +151,7 @@ export function readWorkflows(dir: string, plugins: readonly string[]): { starta
       if (wstat !== undefined && !wstat.isDirectory()) lines.push(`dispatch: ${at}/workflows is no directory (a link is not followed) — none of the plugin's workflows is started`);
       const entries = wstat?.isDirectory() ? readdirSync(wdir).sort() : [];
       const files = entries.filter((n) => WORKFLOW_FILE.test(n));
-      for (const n of entries) if (!WORKFLOW_FILE.test(n) && /\.json$/i.test(n)) left(n, "it is not named as a workflow file is");
+      for (const n of entries) if (!WORKFLOW_FILE.test(n) && /\.json/i.test(n)) left(n, "it is not named as a workflow file is");
       for (const u of unmatchedWorkflows(plugin, declared, files)) {
         if (u.file === null) lines.push(`dispatch: ${at}/${DECLARATIONS_FILE} ${u.what}`);
         else left(u.file, `it ${u.what}`);
@@ -178,7 +181,7 @@ export function readWorkflows(dir: string, plugins: readonly string[]): { starta
         });
       }
     } catch (e) {
-      lines.push(`dispatch: ${at} could not be read (${codeOf(e) ?? "an error with no code"}) — its workflows not read before that are not started`);
+      lines.push(`dispatch: ${known ? at : entry} could not be read (${codeOf(e) ?? "an error with no code"}) — its workflows not read before that are not started`);
     }
   }
   // The set rule, in provisioning's order (plugins by name, then files by name): it names the later of two files that
@@ -216,9 +219,9 @@ export function dispatchSettings(env: Record<string, string | undefined>): Dispa
   if (!triggerKey) return { problem: `coordinator: ${DISPATCH_KEY_ENV} is set, but ${TRIGGER_KEY_ENV} is not: no workflow's trigger could be started — ${none}` };
   const badTrigger = stackKeyProblem(TRIGGER_KEY_ENV, triggerKey);
   if (badTrigger) return { problem: `coordinator: ${badTrigger} — ${none}` };
-  if (!coordinateKey) return { problem: `coordinator: ${DISPATCH_KEY_ENV} is set, but ${COORDINATE_KEY_ENV} is not: no run's late end could be reported — ${none}. Mint one: bun server-portable/keygen.ts --name coordinator --scope coordinate, the line it prints into MCP_ACCESS_KEYS and the key itself here` };
+  if (!coordinateKey) return { problem: `coordinator: ${DISPATCH_KEY_ENV} is set, but ${COORDINATE_KEY_ENV} is not: no run's end could be reported to the REST core — ${none}. Mint one: bun server-portable/keygen.ts --name coordinator --scope coordinate, the line it prints into MCP_ACCESS_KEYS and the key itself here` };
   // The registry's line for a key (name:scope:hash), pasted where the key goes: every report would be refused 401, the first of them at some run's late end.
-  if (/^[^:\s]+:[a-z]+:[0-9a-f]{64}$/.test(coordinateKey)) return { problem: `coordinator: ${COORDINATE_KEY_ENV} holds a key's line for MCP_ACCESS_KEYS (name:scope:hash), not the key itself, which keygen prints above that line — ${none}` };
+  if (/:[a-z]+:[0-9a-f]{64}/i.test(coordinateKey)) return { problem: `coordinator: ${COORDINATE_KEY_ENV} holds a key's line for MCP_ACCESS_KEYS (name:scope:hash), not the key itself, which keygen prints above that line — ${none}` };
   // A brain key, whose length is the registry's to rule: here only that a header carries it whole.
   const badCoordinate = stackKeyProblem(COORDINATE_KEY_ENV, coordinateKey, 1);
   if (badCoordinate) return { problem: `coordinator: ${badCoordinate} — ${none}` };
@@ -381,18 +384,17 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
   let closing = false;
   /** The stop has begun: its promise, which a second call waits on. */
   let stopping: Promise<void> | null = null;
-  // What a stop wakes: one callback for each wait, there only while that wait lasts. One promise for the dispatcher's
-  // whole life would keep, in each race it was part of, the race's result: every answered run's whole answer, until
-  // the stop (measured in review pass 2: 3,000 answers of 100 kB held 293 MiB).
-  const wakers = new Set<() => void>();
+  /** Aborted at the stop: every wait on it wakes, and a report or the start's ask on its way ends with it. */
+  const halt = new AbortController();
+  // A wait on the stop is one listener on that signal, there only while the wait lasts. One promise for the
+  // dispatcher's whole life would keep, in each race it was part of, the race's result: every answered run's whole
+  // answer, until the stop (measured in review pass 2: 3,000 answers of 100 kB held 293 MiB).
   const untilStopped = (): { stopped: Promise<"stopped">; over: () => void } => {
     let wake!: () => void;
     const stopped = new Promise<"stopped">((settle) => { wake = () => settle("stopped"); });
-    if (stopping !== null) wake(); else wakers.add(wake);
-    return { stopped, over: () => void wakers.delete(wake) };
+    if (halt.signal.aborted) wake(); else halt.signal.addEventListener("abort", wake, { once: true });
+    return { stopped, over: () => halt.signal.removeEventListener("abort", wake) };
   };
-  /** Aborted at the stop: a report or a probe on its way ends with it. */
-  const halt = new AbortController();
   const reportTimeoutMs = opts.reportTimeoutMs ?? REPORT_TIMEOUT_MS;
 
   // One line a kind in SAY_EVERY_MS: a workflow failing thirty times a second says so once a minute, with the count.
@@ -454,79 +456,61 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
     }
   };
 
-  /** Tell the REST core that n8n ended a run after its deadline's answer: the digest alone, with the `coordinate` key. A 503 or no answer is tried again; any other answer is said and left, and no redirect is followed. */
-  const report = (p: Place) => {
-    const tell = async () => {
-      for (let i = 0; ; i++) {
-        // A stop between tries ends them: the REST core's sweep closes the run all the same.
-        if (i > 0 && stopping !== null) { say("report stopped", `the late end of ${named(p)} was not recorded: the coordinator stopped before its next try at ${RUN_END_PATH}`); return; }
-        let status: number | null = null;
-        try {
-          const res = await fetch(`${api}${RUN_END_PATH}`, {
-            method: "POST",
-            headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json" },
-            body: JSON.stringify({ run: p.run }),
-            redirect: "manual",
-            signal: AbortSignal.any([AbortSignal.timeout(reportTimeoutMs), halt.signal]),
-          });
-          status = res.status;
-          void res.body?.cancel().catch(() => {});
-        } catch { status = null; }
-        if (status === 200) return;
-        if (halt.signal.aborted) continue;
-        const again = (status === null || status === 503) && i < waits.length && stopping === null;
-        if (!again) {
-          say(`report ${status}`, `the late end of ${named(p)} was not recorded: the REST core ${status === null ? "did not answer" : `answered ${status}`} at ${RUN_END_PATH}${status === 401 ? ` (${COORDINATE_KEY_ENV} is not a \`coordinate\` key it lists, or is revoked)` : ""} — the run is closed by its sweep all the same`);
-          return;
-        }
-        const w = untilStopped();
-        await Promise.race([Bun.sleep(waits[i]!), w.stopped]);
-        w.over();
-      }
-    };
-    const going: Promise<void> = tell().finally(() => reports.delete(going));
-    reports.add(going);
+  /**
+   * One POST of a run's digest to the REST core's run-end route, with the `coordinate` key and no redirect followed:
+   * the status it ended on with the `code` of its body where it gave one, null where the REST core did not answer, or
+   * "stopped". A 503 or no answer is tried again after each of `waits`; any other answer is the end of it. A stop
+   * ends the try on its way and the wait for the next. The report and the start's ask are this one call.
+   */
+  const post = async (run: string, waits: readonly number[]): Promise<{ status: number; code: string | null } | null | "stopped"> => {
+    for (let i = 0; ; i++) {
+      let got: { status: number; code: string | null } | null = null;
+      try {
+        const res = await fetch(`${api}${RUN_END_PATH}`, {
+          method: "POST",
+          headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json" },
+          body: JSON.stringify({ run }),
+          redirect: "manual",
+          signal: AbortSignal.any([AbortSignal.timeout(reportTimeoutMs), halt.signal]),
+        });
+        // The code of a small JSON body, which tells the REST core's own answer from another's at that address.
+        let code: string | null = null;
+        if (Number(res.headers.get("content-length") ?? "4097") <= 4096) { try { const c = (JSON.parse(await res.text()) as { code?: unknown } | null)?.code; code = typeof c === "string" ? c : null; } catch { code = null; } }
+        else void res.body?.cancel().catch(() => {});
+        got = { status: res.status, code };
+      } catch { got = null; }
+      if (got !== null && got.status !== 503) return got;
+      if (halt.signal.aborted) return "stopped";
+      if (i >= waits.length) return got;
+      // Woken by the stop, the next try is cut before it is sent, and that is what says "stopped".
+      const w = untilStopped();
+      await Promise.race([Bun.sleep(waits[i]!), w.stopped]);
+      w.over();
+    }
   };
+  const track = (going: Promise<void>) => { const g: Promise<void> = going.finally(() => reports.delete(g)); reports.add(g); };
+
+  /** Tell the REST core that n8n ended a run and the answer did not carry it: the digest alone. What the REST core did not take is said and left: its sweep closes the run all the same. */
+  const report = (p: Place) => track(post(p.run, waits).then((got) => {
+    if (got !== null && got !== "stopped" && got.status === 200) return;
+    // Cut by the stop, a report may have been taken all the same: the answer is what was lost.
+    if (got === "stopped") say("report stopped", `the late end of ${named(p)} may not have been recorded: the coordinator stopped while its report was on its way to ${RUN_END_PATH}`);
+    else say(`report ${got?.status ?? null}`, `the late end of ${named(p)} was not recorded: the REST core ${got === null ? "did not answer" : `answered ${got.status}`} at ${RUN_END_PATH}${got?.status === 401 ? ` (${COORDINATE_KEY_ENV} is not a \`coordinate\` key it lists, or is revoked)` : ""} — the run is closed by its sweep all the same`);
+  }));
 
   /**
-   * Ask the REST core, once at the start, whether it lists the `coordinate` key (chosen by the maintainer on
-   * 2026-12-31): a report of a digest no run has. 404 says the key is taken and the run is not there, which is the
-   * right answer; 401 says the key is not one it lists, which would otherwise show only at some run's late end. No
-   * answer, or a 503, is asked again (the REST core may still be starting), then left and said. The dispatch runs
-   * on whatever it hears.
+   * Ask the REST core, once at the start, whether it takes the `coordinate` key (chosen by the maintainer on
+   * 2026-12-31): a report of a digest no run has. Its own 404, `RUN_NOT_FOUND`, says the key is taken and the run is
+   * not there, which is the right answer; a 401 that the key is not one it lists, or is revoked, which would otherwise
+   * show only at some run's late end. Any other answer, another's 404 among them, is no word on the key. The dispatch
+   * runs on whatever it hears.
    */
-  const probeKey = () => {
-    const probeWaits = opts.probeWaitsMs ?? PROBE_WAITS_MS;
-    const ask = async () => {
-      for (let i = 0; ; i++) {
-        if (stopping !== null) return;
-        let status: number | null = null;
-        try {
-          const res = await fetch(`${api}${RUN_END_PATH}`, {
-            method: "POST",
-            headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json" },
-            body: JSON.stringify({ run: createHash("sha256").update(crypto.getRandomValues(new Uint8Array(16))).digest("hex") }),
-            redirect: "manual",
-            signal: AbortSignal.any([AbortSignal.timeout(reportTimeoutMs), halt.signal]),
-          });
-          status = res.status;
-          void res.body?.cancel().catch(() => {});
-        } catch { status = null; }
-        if (halt.signal.aborted) return;
-        if (status === 404) { log(`dispatch: the REST core lists this coordinator's \`coordinate\` key (asked at ${RUN_END_PATH} for a run that is not there: 404)`); return; }
-        if (status === 401) { log(`dispatch: the REST core does not list this coordinator's \`coordinate\` key (401 at ${RUN_END_PATH}): no run's late end will be recorded until ${COORDINATE_KEY_ENV} is the key itself, its line (keygen.ts --scope coordinate) is in MCP_ACCESS_KEYS, and the REST core and the coordinator are recreated`); return; }
-        if (!((status === null || status === 503) && i < probeWaits.length)) {
-          log(`dispatch: could not ask the REST core whether it lists this coordinator's \`coordinate\` key: it ${status === null ? "did not answer" : `answered ${status}`} at ${RUN_END_PATH} — a key it does not list will show at a run's late end`);
-          return;
-        }
-        const w = untilStopped();
-        await Promise.race([Bun.sleep(probeWaits[i]!), w.stopped]);
-        w.over();
-      }
-    };
-    const going: Promise<void> = ask().finally(() => reports.delete(going));
-    reports.add(going);
-  };
+  const probeKey = () => track(post(createHash("sha256").update(crypto.getRandomValues(new Uint8Array(16))).digest("hex"), opts.probeWaitsMs ?? PROBE_WAITS_MS).then((got) => {
+    if (got === "stopped") return;
+    if (got?.status === 404 && got.code === "RUN_NOT_FOUND") log(`dispatch: the REST core lists this coordinator's \`coordinate\` key (asked at ${RUN_END_PATH} for a run that is not there: 404 RUN_NOT_FOUND)`);
+    else if (got?.status === 401) log(`dispatch: the REST core does not take this coordinator's \`coordinate\` key (401 at ${RUN_END_PATH}): no end will be recorded until ${COORDINATE_KEY_ENV} is a key it lists and has not revoked — the key itself here, its line (keygen.ts --scope coordinate) in MCP_ACCESS_KEYS, and the REST core and the coordinator recreated`);
+    else log(`dispatch: could not ask the REST core whether it takes this coordinator's \`coordinate\` key: ${got === null ? "it did not answer" : `the answer was ${got.status}${got.code ? ` ${got.code}` : ""}, which is not the REST core's for a run that is not there`} at ${RUN_END_PATH} — a key it does not take will show at a run's late end`);
+  }));
 
   /** What an end does to the run's place: let go now, or one hold grace on. `late`, the REST core was answered before it, so an end n8n gave is reported. */
   const settle = (p: Held, s: Startable, end: TriggerEnd, late: boolean) => {
@@ -538,10 +522,12 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
   /** One request, from its place to its answer. `gone` aborts when the REST core's request does. */
   const run = async (r: DispatchRequest, gone: AbortSignal): Promise<Response> => {
     const s = opts.workflows.get(startableKey(r.plugin, r.workflow));
-    if (!s) { say("NO_WORKFLOW", `no workflow an enabled plugin declares, with a file that keeps the rules, is ${JSON.stringify(`${r.plugin}/${r.workflow}`.slice(0, 200))}, as read at this coordinator's start — the run answers unavailable (NO_WORKFLOW); after a change to OB1_PLUGINS, a declaration or a workflow file, rebuild the image and recreate the coordinator`); return answered({ outcome: "unavailable", code: "NO_WORKFLOW" }); }
+    if (!s) { say("NO_WORKFLOW", `no workflow an enabled plugin declares, with a file that keeps the rules, is ${JSON.stringify(`${r.plugin}/${r.workflow}`.slice(0, 200).replace(/[^\x20-\x7e]/g, "?"))}, as read at this coordinator's start — the run answers unavailable (NO_WORKFLOW); after a change to OB1_PLUGINS recreate the coordinator, and after one to a declaration or a workflow file rebuild the image first`); return answered({ outcome: "unavailable", code: "NO_WORKFLOW" }); }
     const now = Date.now();
     const asked = { ...s, run: r.run };
-    if (r.deadlineMs - now > s.deadlineS * 1000 + DEADLINE_SLACK_MS) {
+    // A run that is its own root is held to its workflow's declared deadline. A child run is not: its deadline is its
+    // parent's remaining time ("Chained runs"), which can be longer (chosen by the maintainer on 2026-12-31).
+    if (r.root === undefined && r.deadlineMs - now > s.deadlineS * 1000 + DEADLINE_SLACK_MS) {
       say(`past declared ${s.plugin}/${s.workflow}`, `${named(asked)}: its deadline is past the workflow's declared ${s.deadlineS} s — refused (REFUSED_INPUT); where every run of a workflow is refused so, the database's clock is ahead of this host's`);
       return refusal("REFUSED_INPUT", `deadlineMs is past the workflow's declared deadline of ${s.deadlineS} seconds`);
     }
@@ -637,8 +623,6 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
       closing = true;
       stopping = (async () => {
         halt.abort();
-        for (const wake of [...wakers]) wake();
-        wakers.clear();
         // A place held past its end goes now. One still waited for goes as its request hears the stop, which drops
         // n8n's connection and answers COORDINATOR_STOPPED; a moment for those, and for a report on its way.
         for (const p of [...places.values()]) if (p.state === "held") release(p);

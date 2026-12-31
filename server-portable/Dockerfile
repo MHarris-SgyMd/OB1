@@ -126,9 +126,9 @@ COPY db/coordinator.ts db/supervise.ts db/slot-relay.ts db/dispatch.ts db/sleep.
      db/board-findings.ts db/linear-api.ts db/subject-sweep.ts db/retag.ts db/rebuild.ts db/reembed.ts db/reembed-status.ts db/env.ts \
      db/cli.ts db/connect.ts db/lease.ts db/claim-loop.ts db/claim-run.ts db/pass-stamp.ts db/worker-bootstrap.ts \
      db/ingest-contract.ts db/ingest-linear.ts db/ingest-structure.ts db/priority-writers.ts /app/db/
-# The workflow rules, which the coordinator's dispatch reads a plugin's
-# workflow files by (db/dispatch.ts, SMD-5504): a trigger's path and the
-# timeouts, by the readers provisioning's lint uses. The one module of deploy/
+# The workflow rules, which the coordinator's dispatch judges a plugin's
+# workflow files by (db/dispatch.ts, SMD-5504): the whole lint, as
+# provisioning runs it, and the readers of the timeouts. The one module of deploy/
 # here; it imports nothing, and db/test-coordinator.ts holds this line to the
 # coordinator's import graph as it holds the db/ list above.
 COPY deploy/orchestration/workflow-rules.ts /app/deploy/orchestration/

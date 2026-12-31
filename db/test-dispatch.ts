@@ -10,10 +10,11 @@
  *
  * The times a row waits on are a test's: an execution timeout of 0.3 s and a
  * node timeout of 200 ms in most planted files, so a hold grace is 200 ms.
- * A row waits on what happened (until) where the suite can see it happen; a
- * bound on a wait has a lower side that delay cannot break and an upper side
- * wide enough for a busy runner (LATE), and where a wrong length must be told
- * from the right one, the two are far apart (900 ms against 200).
+ * A row waits on what happened (until) where the suite can see it happen. A
+ * bound on a wait has a lower side that delay cannot break; its upper side is
+ * LATE (700 ms) past the length, but for three that say "at once" or "within
+ * the margin" and allow 200 to 300 ms. Where a wrong length must be told from
+ * the right one, the two are far apart (900 ms against 200).
  */
 
 import { heapStats } from "bun:jsc";
@@ -34,7 +35,7 @@ import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, RUN_DEADLINE_MAX_S, type Workflo
 import { RUN_DIGEST_RE, RUN_END_PATH, RUN_FAILURE_CODE_RE, RUN_SECRET_RE } from "../server-portable/run-shapes.ts";
 import { CHILDREN, COORDINATOR_OWN, childEnv, coordinate } from "./coordinator.ts";
 import {
-  answerOf, answerText, DEADLINE_SLACK_MS, dispatchSettings, endSeen, heldPast, nothingSent, offProxy, PROBE_WAITS_MS, readWorkflows, REMEDIES, REPORT_TIMEOUT_MS, REPORT_WAITS_MS, startDispatch, startableKey, TRIGGER_KEY_ENV,
+  answerOf, answerText, API_ORIGIN, DEADLINE_SLACK_MS, dispatchSettings, endSeen, heldPast, N8N_ORIGIN, nothingSent, offProxy, PROBE_WAITS_MS, readWorkflows, REMEDIES, REPORT_TIMEOUT_MS, REPORT_WAITS_MS, startDispatch, startableKey, TRIGGER_KEY_ENV,
   type Dispatcher, type TriggerEnd,
 } from "./dispatch.ts";
 import { createAssert, type BooleanAssert } from "./test-support.ts";
@@ -67,6 +68,8 @@ const LATE = 700;
 
 // ── The planted plugins' directories ────────────────────────────────────────
 const root = mkdtempSync(join(tmpdir(), "ob1-dispatch-"));
+// A run cut off by a signal takes its tree with it, as one that ends does.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { try { rmSync(root, { recursive: true, force: true }); } catch { /* left behind */ } process.exit(130); });
 const plugins = join(root, "plugins");
 const EXECUTION_S = 0.3, NODE_MS = 200, LONG_MS = 900;
 type Planting = { path?: string; executionS?: number | null; nodeMs?: number | null; edit?: (w: any) => void; declare?: WorkflowDeclaration | null | unknown; text?: string };
@@ -156,6 +159,8 @@ const apiSeen: Reported[] = [];
 const probes: Reported[] = [];
 /** What the stand-in REST core answers each report of a run, in order: 200 once a run's list is used up, or where it has none. */
 const apiPlan = new Map<string, number[]>();
+/** What it answers the next reports of a digest it does not have, in order: its own 404 once the list is used up. */
+const probeAnswers: number[] = [];
 const restCore = async (req: Request): Promise<Response> => {
     if (new URL(req.url).pathname !== RUN_END_PATH || req.method !== "POST") return new Response("no route", { status: 404 });
     const body = await req.text();
@@ -165,7 +170,13 @@ const restCore = async (req: Request): Promise<Response> => {
     const j = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
     // As the REST core does: the key first, then the run.
     if (seen.headers[KEY_HEADERS[0]] !== COORDINATE_KEY) { (run !== null && knownRuns.has(run) ? apiSeen : probes).push(seen); return j(401, { code: "UNAUTHORIZED", credential: "coordinate" }); }
-    if (run === null || !knownRuns.has(run)) { probes.push(seen); return j(404, { code: "RUN_NOT_FOUND" }); }
+    if (typeof run !== "string" || !RUN_DIGEST_RE.test(run)) { probes.push(seen); return j(400, { code: "REFUSED_INPUT" }); }
+    if (!knownRuns.has(run)) {
+      probes.push(seen);
+      const status = probeAnswers.shift() ?? 404;
+      if (status === 307) return new Response(null, { status, headers: { location: `http://127.0.0.1:${elsewhere.port}/took-the-coordinate-key` } });
+      return j(status, status === 404 ? { code: "RUN_NOT_FOUND" } : { code: "BUSY" });
+    }
     apiSeen.push(seen);
     const status = apiPlan.get(run)?.shift() ?? 200;
     if (status === 307) return new Response(null, { status, headers: { location: `http://127.0.0.1:${elsewhere.port}/took-the-coordinate-key` } });
@@ -178,11 +189,11 @@ const ELSEWHERE_HOST = "127.0.0.2";
 const reportsOf = (run: string) => apiSeen.filter((r) => r.run === run);
 
 /** A raw server on the loopback that does `on` with each connection's first bytes; `hits` counts connections. */
-async function rawServer(on: (socket: import("node:net").Socket) => void): Promise<{ port: number; hits: () => number; close: () => void }> {
-  let hits = 0;
-  const server = createServer((socket) => { hits++; socket.on("error", () => {}); socket.once("data", () => on(socket)); });
+async function rawServer(on: (socket: import("node:net").Socket) => void): Promise<{ port: number; hits: () => number; times: number[]; close: () => void }> {
+  const times: number[] = [];
+  const server = createServer((socket) => { times.push(performance.now()); socket.on("error", () => {}); socket.once("data", () => on(socket)); });
   await new Promise<void>((settle) => server.listen(0, "127.0.0.1", () => settle()));
-  return { port: (server.address() as { port: number }).port, hits: () => hits, close: () => server.close() };
+  return { port: (server.address() as { port: number }).port, hits: () => times.length, times, close: () => server.close() };
 }
 // Takes the request and drops the connection, as a killed n8n does.
 const dropper = await rawServer((socket) => socket.destroy());
@@ -287,6 +298,7 @@ try {
     const codes = Object.entries(DISPATCH_CODES).flatMap(([outcome, list]) => list.map((code) => ({ outcome, code })));
     ok(codes.length === 12 && codes.every((c) => RUN_FAILURE_CODE_RE.test(c.code)), "every code of an answer has a run failure code's shape, by the rule a run's row is held to, so the row can carry it");
     ok(codes.every((c) => same(readDispatchAnswer(JSON.parse(JSON.stringify(c))), c)), "each outcome's answer with a code of its own is read");
+    ok(readDispatchAnswer({ outcome: "failed", code: "C".repeat(64) }) !== null && readDispatchAnswer({ outcome: "failed", code: "C".repeat(65) }) === null, "a code of 64 characters is read, and one of 65 is not: a run's row holds no longer");
     ok(same(readDispatchAnswer({ outcome: "unavailable", code: "QUEUE_FULL" }), { outcome: "unavailable", code: "QUEUE_FULL" }), "a code this module does not list, under an outcome it does, is read: a newer coordinator may say more, and a run closes by the outcome");
     ok(readDispatchAnswer({ outcome: "answered", answer: null })?.outcome === "answered" && readDispatchAnswer({ outcome: "answered", answer: { refusal: {} } }) !== null, "an answered one is read, whatever the answer holds");
     const noAnswer: [string, unknown][] = [
@@ -302,6 +314,7 @@ try {
       "a code at another's status, a 413 with no body, a 500 and a code that is no refusal's are no word of the coordinator's: the sender closes as for no answer");
     ok(DISPATCH_HEADER === "x-ob1-dispatch" && DISPATCH_KEY_ENV === "OB1_DISPATCH_KEY" && COORDINATE_KEY_ENV === "OB1_COORDINATE_KEY" && TRIGGER_KEY_ENV === "OB1_TRIGGER_KEY" && TRIGGER_HEADER === "x-ob1-trigger" && HANDLE_FIELD === "handle",
       "the names are the ones chosen: OB1_DISPATCH_KEY in x-ob1-dispatch, OB1_COORDINATE_KEY, and the trigger key in x-ob1-trigger with the handle as `handle`");
+    ok(N8N_ORIGIN === "http://n8n:5678" && API_ORIGIN === "http://api:8000", "in the stack the coordinator dials n8n and the REST core by their service names: no row here dials either, so the two are held as written");
     ok(DISPATCH_URL === `http://coordinator:${DISPATCH_PORT}/v1/dispatch` && DISPATCH_PORT === 8097 && DISPATCH_BODY_MAX === 4096 && DISPATCH_ANSWER_MAX === 1_048_576 && DISPATCH_ANSWER_MARGIN_MS === 2000, "the listener's place and its bounds are the ones written");
 
     ok(stackKeyProblem("A_KEY", "k".repeat(MIN_STACK_KEY)) === null && stackKeyProblem("A_KEY", "k".repeat(MIN_STACK_KEY - 1)) === `A_KEY is ${MIN_STACK_KEY - 1} characters long, under ${MIN_STACK_KEY}` && stackKeyProblem("A_KEY", "k") === `A_KEY is 1 character long, under ${MIN_STACK_KEY}`, `a key of ${MIN_STACK_KEY} characters will do, and one shorter will not`);
@@ -323,6 +336,9 @@ try {
       ["no coordinate key, with how to mint one", { ...env, [COORDINATE_KEY_ENV]: " " }, /OB1_DISPATCH_KEY is set, but OB1_COORDINATE_KEY is not.* Mint one: bun server-portable\/keygen\.ts --name coordinator --scope coordinate, the line it prints into MCP_ACCESS_KEYS and the key itself here$/],
       ["a coordinate key no header carries", { ...env, [COORDINATE_KEY_ENV]: "key with spaces" }, /OB1_COORDINATE_KEY holds a character that is not printable ASCII/],
       ["the key's line for MCP_ACCESS_KEYS where the key goes", { ...env, [COORDINATE_KEY_ENV]: line }, /OB1_COORDINATE_KEY holds a key's line for MCP_ACCESS_KEYS \(name:scope:hash\), not the key itself/],
+      ["a line of another scope there", { ...env, [COORDINATE_KEY_ENV]: line.replace(":coordinate:", ":run:") }, /holds a key's line for MCP_ACCESS_KEYS/],
+      ["the line with its hash in capitals, and a comma after it", { ...env, [COORDINATE_KEY_ENV]: `${line.toUpperCase().replace(":COORDINATE:", ":coordinate:")},` }, /holds a key's line for MCP_ACCESS_KEYS/],
+      ["two lines pasted together", { ...env, [COORDINATE_KEY_ENV]: `laptop:write:${"ab".repeat(32)},${line}` }, /holds a key's line for MCP_ACCESS_KEYS/],
       ["the trigger key's value as the dispatch key", { ...env, [DISPATCH_KEY_ENV]: TRIGGER_KEY }, /OB1_DISPATCH_KEY and OB1_TRIGGER_KEY hold one value/],
       ["the coordinate key's value as the dispatch key", { ...env, [COORDINATE_KEY_ENV]: DISPATCH_KEY }, /OB1_DISPATCH_KEY and OB1_COORDINATE_KEY hold one value/],
       ["the trigger key's value as the coordinate key", { ...env, [COORDINATE_KEY_ENV]: TRIGGER_KEY }, /OB1_TRIGGER_KEY and OB1_COORDINATE_KEY hold one value/],
@@ -384,6 +400,9 @@ try {
     declare("broken", "a-link", {}, other);
     declare("broken", "a-directory", {}, other);
     writeFileSync(join(dir, "Capitals.json"), "{}");
+    writeFileSync(join(dir, "old.json.bak"), "{}");
+    // An undeclared file that is a link: said once, as undeclared, and not read through.
+    symlinkSync(join(dir, "fine.json"), join(dir, "undeclared-link.json"));
     writeFileSync(join(dir, "notes.txt"), "not a workflow");
     symlinkSync(join(dir, "fine.json"), join(dir, "a-link.json"));
     mkdirSync(join(dir, "a-directory.json"));
@@ -406,6 +425,7 @@ try {
       ["same-name-b.json", /it breaks the workflow rules: workflow: its name \(broken: one name for two\) is plugins\/broken\/workflows\/same-name-a\.json's too/],
       ["not-json.json", /it breaks the workflow rules: workflow: is not JSON /],
       ["a-link.json", /it is no regular file$/], ["a-directory.json", /it is no regular file$/], ["Capitals.json", /it is not named as a workflow file is$/],
+      ["old.json.bak", /it is not named as a workflow file is$/], ["undeclared-link.json", /it is not declared: /],
     ];
     for (const [file, why] of expected) ok(said(file, why), `left out, and said once: ${file}`, broken.lines.filter((l) => l.includes(file)));
     const ofDeclarations = (why: RegExp) => broken.lines.filter((l) => l.startsWith("dispatch: plugins/broken/workflows.json ") && why.test(l)).length === 1;
@@ -434,9 +454,17 @@ try {
     plugin(odd, "bare");
     plant("no-index", "ok", {}, odd);
     rmSync(join(odd, "no-index", "index.ts"));
+    plant("index-a-directory", "ok", {}, odd);
+    rmSync(join(odd, "index-a-directory", "index.ts"));
+    mkdirSync(join(odd, "index-a-directory", "index.ts"));
+    plant("index-a-link", "ok", {}, odd);
+    rmSync(join(odd, "index-a-link", "index.ts"));
+    symlinkSync(join(odd, "sound", "index.ts"), join(odd, "index-a-link", "index.ts"));
+    // An entry of a name's shape too long for any directory: the read of it fails, and it is still said by its place.
+    const tooLong = `k${"a".repeat(319)}`;
     // An entry with a name's shape that is no plugin: a key pasted into the list would look so.
     const pasted = `k${randomBytes(20).toString("hex")}`;
-    const named = ["garbled", "linked", "none-declared", "linked-workflows", "a-link", "a-file", "bare", "absent", "../plugins/example", "no-index", pasted, "sound"];
+    const named = ["garbled", "linked", "none-declared", "linked-workflows", "a-link", "a-file", "bare", "absent", "../plugins/example", "no-index", pasted, "index-a-directory", "index-a-link", tooLong, "sound"];
     const got = readWorkflows(odd, named);
     ok([...got.startable.keys()].join() === "sound/ok", "a plugin whose declarations or directories will not do costs its own workflows alone: the sound plugin named last is still read", [...got.startable.keys()]);
     const line = (re: RegExp) => got.lines.filter((l) => re.test(l)).length === 1;
@@ -445,15 +473,28 @@ try {
     ok(line(/^dispatch: plugins\/none-declared\/workflows\/ok\.json is not started: it is not declared/), "a plugin with files and no declarations has every file undeclared");
     ok(line(/^dispatch: plugins\/linked-workflows\/workflows is no directory \(a link is not followed\)/) && line(/^dispatch: plugins\/linked-workflows\/workflows\.json declares workflow "ok", which has no file/), "a `workflows` that is a link is not read through, and is said");
     const noPlugin = (entry: number) => line(new RegExp(`^dispatch: OB1_PLUGINS' entry ${entry} is no plugin of this image \\(a directory of plugins/ that holds an index\\.ts; a link is not followed\\) — no workflow is started for it$`));
-    ok(noPlugin(5) && noPlugin(6) && noPlugin(8) && noPlugin(10) && noPlugin(11), "an entry whose directory is a link, a file, not there or holds no index.ts is no plugin, as provisioning tells one: said by its place in the list");
+    ok(noPlugin(5) && noPlugin(6) && noPlugin(8) && noPlugin(10) && noPlugin(11) && noPlugin(12) && noPlugin(13), "an entry whose directory is a link, a file or not there, or whose index.ts is missing, a directory or a link, is no plugin, as provisioning tells one: said by its place in the list");
+    ok(line(/^dispatch: OB1_PLUGINS' entry 14 could not be read \(ENAMETOOLONG\) — /) && !got.lines.join("\n").includes(tooLong), "an entry whose read fails before it is known for a plugin is said by its place too");
     ok(line(/^dispatch: OB1_PLUGINS' entry 9 is no plugin's name — no workflow is started for it$/), "an entry that is no plugin's name is said by its place, and no directory is read through it");
     ok(!got.lines.join("\n").includes(pasted) && !got.lines.join("\n").includes("../plugins/example") && !got.lines.join("\n").includes("a-file"), "an entry that is no plugin is never said by its text: a key pasted into OB1_PLUGINS stays out of the log");
-    ok(!got.lines.some((l) => l.includes("plugins/bare")) && !got.lines.some((l) => l.includes("plugins/sound")) && got.lines.length === 11, "a plugin with no workflows, and a sound one, say nothing", got.lines);
+    ok(!got.lines.some((l) => l.includes("plugins/bare")) && !got.lines.some((l) => l.includes("plugins/sound")) && got.lines.length === 14, "a plugin with no workflows, and a sound one, say nothing", got.lines);
+
+    // The set rule's order is provisioning's: plugins by name, then files by name, whatever order OB1_PLUGINS names
+    // them in, and not the order of their joined paths (where `a-b/` sorts before `a/`).
+    const order = join(root, "order");
+    plant("a-b", "sound", { edit: (w) => { w.name = "a-b: one name in two plugins"; } }, order);
+    plant("a", "taker", { declare: null, edit: (w) => { w.name = "a-b: one name in two plugins"; } }, order);
+    plant("a", "other", {}, order);
+    const ordered = readWorkflows(order, ["a-b", "a"]);
+    ok([...ordered.startable.keys()].join() === "a/other" && ordered.lines.some((l) => /^dispatch: plugins\/a-b\/workflows\/sound\.json is not started: it breaks the workflow rules: workflow: its name \(a-b: one name in two plugins\) is plugins\/a\/workflows\/taker\.json's too/.test(l)),
+      "a sound file of plugin a-b that takes the name of an undeclared file of plugin a is the later of the two, as provisioning orders them, and is not started", { started: [...ordered.startable.keys()], lines: ordered.lines });
 
     if (process.getuid?.() !== 0) {
       const shut = join(root, "shut");
       plant("locked", "ok", {}, shut);
       plant("unreadable-file", "ok", {}, shut);
+      plant("unreadable-file", "undeclared", { declare: null }, shut);
+      chmodSync(join(shut, "unreadable-file", "workflows", "undeclared.json"), 0o000);
       plant("after", "ok", {}, shut);
       chmodSync(join(shut, "locked", "workflows"), 0o000);
       chmodSync(join(shut, "unreadable-file", "workflows", "ok.json"), 0o000);
@@ -462,6 +503,7 @@ try {
       try { r = readWorkflows(shut, ["locked", "unreadable-file", "after"]); } finally { chmodSync(join(shut, "locked", "workflows"), 0o700); }
       ok([...r.startable.keys()].join() === "after/ok" && r.lines.some((l) => /^dispatch: plugins\/locked could not be read \(EACCES\)/.test(l)) && r.lines.some((l) => /^dispatch: plugins\/unreadable-file\/workflows\/ok\.json is not started: it could not be read \(EACCES\)$/.test(l)),
         "a directory or a file this process may not read is said as that, and the plugins after it are still read", r.lines);
+      ok(r.lines.filter((l) => l.includes("unreadable-file/workflows/undeclared.json")).length === 1 && r.lines.some((l) => /unreadable-file\/workflows\/undeclared\.json is not started: it is not declared/.test(l)), "an undeclared file it may not read is said once, as undeclared", r.lines);
     }
   });
 
@@ -578,13 +620,24 @@ try {
     const past = await ask(d, request("ok", { deadlineMs: Date.now() - 1 }));
     ok(past.status === 200 && same(past.body, { outcome: "unavailable", code: "PAST_DEADLINE" }) && saidSince(linesBefore, /^dispatch: example\/ok, run [0-9a-f]{12}…: asked for at or past its deadline — unavailable \(PAST_DEADLINE\), nothing was started$/) === 1, "a run already past its deadline: unavailable (PAST_DEADLINE), and said", past);
     const unknown = await ask(d, request("no-such-workflow"));
-    ok(unknown.status === 200 && same(unknown.body, { outcome: "unavailable", code: "NO_WORKFLOW" }) && saidSince(linesBefore, /^dispatch: no workflow an enabled plugin declares, with a file that keeps the rules, is "example\/no-such-workflow", as read at this coordinator's start — the run answers unavailable \(NO_WORKFLOW\); after a change to OB1_PLUGINS, a declaration or a workflow file, rebuild the image and recreate the coordinator$/) === 1,
+    ok(unknown.status === 200 && same(unknown.body, { outcome: "unavailable", code: "NO_WORKFLOW" }) && saidSince(linesBefore, /^dispatch: no workflow an enabled plugin declares, with a file that keeps the rules, is "example\/no-such-workflow", as read at this coordinator's start — the run answers unavailable \(NO_WORKFLOW\); after a change to OB1_PLUGINS recreate the coordinator, and after one to a declaration or a workflow file rebuild the image first$/) === 1,
       "a workflow no plugin declares: unavailable (NO_WORKFLOW), said with what makes the coordinator read the files again", unknown);
     const unlisted = await ask(d, request("ok", { plugin: "unlisted" }));
     ok(unlisted.body?.code === "NO_WORKFLOW", "a workflow of a plugin that is not enabled: NO_WORKFLOW, though it is declared and its file is there", unlisted);
     const climbing = await ask(d, request("../../unlisted/workflows/ok"));
     ok(climbing.body?.code === "NO_WORKFLOW", "a name that climbs out is a name no declaration has: NO_WORKFLOW", climbing);
-    ok(n8nSeen.length === before + 3 && seenAt("ok").length === okBefore + 2 && d.places().length === 0, "only the three sound ones reached n8n, and no place is left");
+    // A child run is not held to its own workflow's declared deadline: its deadline is its parent's remaining time.
+    const childFar = await ask(d, request("declared", { deadlineMs: Date.now() + 10_000, root: newRun() }));
+    ok(childFar.status === 200 && childFar.body?.outcome === "answered", "a run with a root is taken with a deadline past its own workflow's declared one: a child's deadline is its parent's", childFar);
+    ok(n8nSeen.length === before + 4 && seenAt("ok").length === okBefore + 2 && d.places().length === 0, "only the four sound ones reached n8n, and no place is left");
+    // What a request names reaches the log cut to 200 characters, with nothing in it but printable ASCII.
+    const said: string[] = [];
+    const fresh = start({ log: (l) => said.push(l) });
+    try {
+      await ask(fresh, request(`e\u00e9\u2028\u202e\u0085${"x".repeat(240)}`));
+      const quoted = said[0]?.match(/is ("[^"]*"), as read/)?.[1] ?? "";
+      ok(said.length === 1 && quoted.length === 202 && quoted.startsWith(`"example/e????xxx`) && /^[\x20-\x7e]*$/.test(quoted) && !/[\u00e9\u2028\u202e\u0085]/.test(said[0] ?? "\u2028"), "a name a request gives is said cut to 200 characters, each one outside printable ASCII as a question mark: no line break or direction mark of its own reaches the log", said);
+    } finally { await fresh.stop(); }
   });
 
   // ── [8] n8n says nothing ran ──────────────────────────────────────────────
@@ -770,6 +823,8 @@ try {
     const tries = (k: string) => reportsOf(runs[k]!.run).length;
     const saidOf = (k: string, re: RegExp) => lines.slice(linesBefore).some((l) => l.includes(`run ${runs[k]!.run.slice(0, 12)}…`) && re.test(l));
     ok(tries("plain") === 1 && tries("taken") === 3 && new Set(reportsOf(runs.taken!.run).map((x) => x.body)).size === 1, "a 503 (the run's calls in flight, or the store away) is tried again, the same words each time, until it is taken", tries("taken"));
+    // Over the whole log, not this section's part: a line of one kind is said once a minute, and an earlier section's report would have had it.
+    ok(!lines.some((l) => /answered 200 at/.test(l)) && !saidOf("plain", /recorded/), "a report the REST core took writes no line, here or in any section before", lines.filter((l) => /answered 200 at/.test(l)));
     ok(tries("given_up") === 3 && saidOf("given_up", /^dispatch: the late end of example\/late-ok, run [0-9a-f]{12}… was not recorded: the REST core answered 503 at \/v1\/run-end — the run is closed by its sweep all the same$/) && !saidOf("taken", /not recorded/), "after its tries it is left, and said: the sweep closes the run all the same", lines.slice(linesBefore));
     ok(tries("unauthorized") === 1 && saidOf("unauthorized", /answered 401 at \/v1\/run-end \(OB1_COORDINATE_KEY is not a `coordinate` key it lists, or is revoked\)/), "a refusal that is no \"try again\" (401) is not tried again, and says what to look at");
     ok(tries("no_run") === 1 && saidOf("no_run", /answered 404 at \/v1\/run-end/) && tries("fault") === 1 && saidOf("fault", /answered 500 at \/v1\/run-end/), "nor is a 404 (no such run), nor a 500, and each is said: a 503 alone asks for another try");
@@ -791,7 +846,7 @@ try {
       ok(await until(() => mute.hits() === 3, 4000) && (await patient.reported(), performance.now() - t0 >= LATE_MS + 3 * 120 - 40), "a REST core that takes a report and says nothing is waited on for the report's own bound, each try", { hits: mute.hits(), ms: Math.round(performance.now() - t0) });
     } finally { await patient.stop(); }
     // The stop ends a report on its way, and its tries.
-    const stuck = start({ api: `http://127.0.0.1:${mute.port}` });
+    const stuck = start({ api: `http://127.0.0.1:${mute.port}`, reportWaitsMs: [] });
     try {
       const hitsBefore = mute.hits();
       await ask(stuck, request("late-ok", { deadlineMs: Date.now() + 150 }));
@@ -799,7 +854,8 @@ try {
       const t0 = performance.now();
       await stuck.stop();
       await stuck.reported();
-      ok(performance.now() - t0 < 1500 && mute.hits() === hitsBefore + 1, "a stop ends it: nothing of the dispatch goes on for the report's ten seconds", Math.round(performance.now() - t0));
+      ok(performance.now() - t0 < 1500 && mute.hits() === hitsBefore + 1 && lines.some((l) => /^dispatch: the late end of example\/late-ok, run [0-9a-f]{12}… may not have been recorded: the coordinator stopped while its report was on its way to \/v1\/run-end$/.test(l)),
+        "a stop ends it, and says the end may not have been recorded: nothing of the dispatch goes on for the report's ten seconds", Math.round(performance.now() - t0));
     } finally { await stuck.stop(); mute.close(); }
 
     // A stop ends the waiting between tries.
@@ -814,8 +870,22 @@ try {
       const t0 = performance.now();
       await waiting.stop();
       await waiting.reported();
-      ok(performance.now() - t0 < 1500 && reportsOf(r.run).length === 1 && saidSince(before, /the late end of example\/late-ok, run [0-9a-f]{12}… was not recorded: /) === 1, "a stop ends that wait: no further try is made, and it is said", { ms: Math.round(performance.now() - t0), tries: reportsOf(r.run).length, lines: lines.slice(before) });
+      ok(performance.now() - t0 < 1500 && reportsOf(r.run).length === 1 && saidSince(before, /the late end of example\/late-ok, run [0-9a-f]{12}… (was not|may not have been) recorded: /) === 1, "a stop ends that wait: no further try is made, and it is said", { ms: Math.round(performance.now() - t0), tries: reportsOf(r.run).length, lines: lines.slice(before) });
     } finally { await waiting.stop(); }
+
+    // Nothing of a late end, or of a report tried again, is kept either: 60 of each on, a full collection finds about as many promises as before.
+    const promises = () => { Bun.gc(true); return heapStats().objectTypeCounts.Promise ?? 0; };
+    await until(() => d.places().length === 0);
+    await d.reported();
+    const base = promises();
+    const batch = Array.from({ length: 60 }, () => request("late-ok", { deadlineMs: Date.now() + 150 }));
+    for (const r of batch) apiPlan.set(r.run, [503]);
+    await Promise.all(batch.map((r) => ask(d, r)));
+    ok(await until(() => batch.every((r) => reportsOf(r.run).length === 2), 5000), "60 late ends are each reported, and each report tried a second time");
+    await d.reported();
+    await until(() => d.places().length === 0);
+    const kept = promises() - base;
+    ok(kept < 30, `a run answered at its deadline, its late end and its report's wait leave nothing behind: ${kept} more promises are alive after 60 of them`, { base, kept });
   });
 
   // ── [15] what is said ─────────────────────────────────────────────────────
@@ -924,7 +994,7 @@ try {
       ok(line !== undefined, "it says where it listens and which workflows it starts", said);
       ok(said.some((l) => l === `dispatch: plugins/broken/workflows/undeclared.json is not started: it is not declared: plugins/broken/workflows.json has no "undeclared", so no operation runs it`), "what it will not start is said in its own log at its start", said);
       ok(process.env.NO_PROXY === "corp.example,127.0.0.1" && process.env.no_proxy === process.env.NO_PROXY, "n8n's and the REST core's hosts are kept off any proxy, after the operator's own exemptions, the one value in both spellings", { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy });
-      ok(await until(() => said.some((l) => l === "dispatch: the REST core lists this coordinator's `coordinate` key (asked at /v1/run-end for a run that is not there: 404)")) && probes.length === probesBefore + 1 && probes.at(-1)?.headers[KEY_HEADERS[0]] === COORDINATE_KEY,
+      ok(await until(() => said.some((l) => l === "dispatch: the REST core lists this coordinator's `coordinate` key (asked at /v1/run-end for a run that is not there: 404 RUN_NOT_FOUND)")) && probes.length === probesBefore + 1 && probes.at(-1)?.headers[KEY_HEADERS[0]] === COORDINATE_KEY,
         "at its start it asks the REST core, once, whether it lists the coordinate key, and says that it does", said);
       const r = request("ok");
       const got = await ask({ port }, r);
@@ -954,7 +1024,7 @@ try {
 
       const half: string[] = [];
       const c3 = begin({ env: { ...env, [COORDINATE_KEY_ENV]: "" } }, half);
-      ok(half.some((l) => /OB1_DISPATCH_KEY is set, but OB1_COORDINATE_KEY is not: no run's late end could be reported — not listening for runs/.test(l)) && !half.some((l) => /starts the runs/.test(l)), "with the dispatch key and not its coordinate key, it says so and does not listen", half);
+      ok(half.some((l) => /OB1_DISPATCH_KEY is set, but OB1_COORDINATE_KEY is not: no run's end could be reported to the REST core — not listening for runs/.test(l)) && !half.some((l) => /starts the runs/.test(l)), "with the dispatch key and not its coordinate key, it says so and does not listen", half);
       c3.stop("SIGTERM");
       await c3.done;
 
@@ -965,19 +1035,53 @@ try {
       const unlisted: string[] = [];
       const c5 = begin({ env: { ...env, [COORDINATE_KEY_ENV]: secret("another-coordinate") } }, unlisted);
       ok(process.env.no_proxy === "low.example,127.0.0.1" && process.env.NO_PROXY === process.env.no_proxy, "an exemption in the lower-case spelling alone is kept as well, and the one value written to both", { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy });
-      ok(await until(() => unlisted.some((l) => /^dispatch: the REST core does not list this coordinator's `coordinate` key \(401 at \/v1\/run-end\): no run's late end will be recorded until OB1_COORDINATE_KEY is the key itself, its line \(keygen\.ts --scope coordinate\) is in MCP_ACCESS_KEYS, and the REST core and the coordinator are recreated$/.test(l)))
+      ok(await until(() => unlisted.some((l) => /^dispatch: the REST core does not take this coordinator's `coordinate` key \(401 at \/v1\/run-end\): no end will be recorded until OB1_COORDINATE_KEY is a key it lists and has not revoked — the key itself here, its line \(keygen\.ts --scope coordinate\) in MCP_ACCESS_KEYS, and the REST core and the coordinator recreated$/.test(l)))
         && unlisted.some((l) => /starts the runs/.test(l)), "a coordinate key the REST core does not list is said at the start, with what mends it, and the dispatch runs on", unlisted);
       c5.stop("SIGTERM");
       await c5.done;
 
-      // The REST core not there to ask: asked twice more, then said, and the dispatch runs on.
+      // The REST core not there to ask: asked twice more, each after its wait, then said, and the dispatch runs on.
       const away: string[] = [];
       const gone = await rawServer((socket) => socket.destroy());
-      const c6 = begin({ dispatch: { ...planted, api: `http://127.0.0.1:${gone.port}` } }, away);
-      ok(await until(() => away.some((l) => /^dispatch: could not ask the REST core whether it lists this coordinator's `coordinate` key: it did not answer at \/v1\/run-end — a key it does not list will show at a run's late end$/.test(l))) && gone.hits() === 3, "with the REST core away at the start, the ask is made again after each of its waits, then left and said", { hits: gone.hits(), away });
+      const c6 = begin({ dispatch: { ...planted, api: `http://127.0.0.1:${gone.port}`, probeWaitsMs: [150, 150] } }, away);
+      ok(await until(() => away.some((l) => /^dispatch: could not ask the REST core whether it takes this coordinator's `coordinate` key: it did not answer at \/v1\/run-end — a key it does not take will show at a run's late end$/.test(l))) && gone.hits() === 3 && gone.times[1]! - gone.times[0]! >= 120 && gone.times[2]! - gone.times[1]! >= 120,
+        "with the REST core away at the start, the ask is made again after each of its waits, then left and said", { hits: gone.hits(), gaps: gone.times.slice(1).map((t, i) => Math.round(t - gone.times[i]!)), away });
       c6.stop("SIGTERM");
       await c6.done;
       gone.close();
+
+      // A REST core that is busy at the start is asked again, and its answer then taken.
+      const busy: string[] = [];
+      probeAnswers.push(503);
+      const probesBusy = probes.length;
+      const c8 = begin({}, busy);
+      ok(await until(() => busy.some((l) => /the REST core lists this coordinator's `coordinate` key/.test(l))) && probes.length === probesBusy + 2 && probes.at(-1)?.body !== probes.at(-2)?.body === false, "a 503 to the start's ask has it asked again, of the same digest, and the next answer is taken", { busy, asks: probes.length - probesBusy });
+      c8.stop("SIGTERM");
+      await c8.done;
+
+      // An answer that is not the REST core's own for a run that is not there says nothing of the key: a redirect, which is not followed, and another's 404.
+      const turned: string[] = [];
+      probeAnswers.push(307);
+      const elsewhereBefore = elsewhereHits;
+      const c9 = begin({}, turned);
+      ok(await until(() => turned.some((l) => /^dispatch: could not ask the REST core whether it takes this coordinator's `coordinate` key: the answer was 307, which is not the REST core's for a run that is not there at \/v1\/run-end/.test(l))) && elsewhereHits === elsewhereBefore, "a redirect to the start's ask is not followed, and is no word on the key", turned);
+      c9.stop("SIGTERM");
+      await c9.done;
+      const another: string[] = [];
+      const c10 = begin({ dispatch: { ...planted, api: `http://127.0.0.1:${n8n.port}` } }, another);
+      ok(await until(() => another.some((l) => /could not ask the REST core whether it takes this coordinator's `coordinate` key: the answer was 404, which is not the REST core's for a run that is not there/.test(l))) && !another.some((l) => /lists this coordinator's/.test(l)), "a 404 from something that is not the REST core, n8n at that address here, does not say the key is listed", another);
+      c10.stop("SIGTERM");
+      await c10.done;
+
+      // The stop ends an ask on its way.
+      const mute = await rawServer(() => {});
+      const c11 = begin({ dispatch: { ...planted, api: `http://127.0.0.1:${mute.port}` } }, []);
+      ok(await until(() => mute.hits() === 1), "the start's ask is on its way to a REST core that does not answer");
+      const tStop = performance.now();
+      c11.stop("SIGTERM");
+      await c11.done;
+      ok(performance.now() - tStop < 600, `the stop ends it, and does not wait on it (${Math.round(performance.now() - tStop)} ms)`);
+      mute.close();
       ok(PROBE_WAITS_MS.join() === "1000,2000,4000,8000,15000,30000", "outside a suite the ask is made again over about a minute, while the REST core starts");
 
       // The REST core on a host of its own: that host is kept off the proxy as n8n's is. (Stopped at once: its ask of that host is ended by the stop.)
