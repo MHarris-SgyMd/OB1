@@ -76,19 +76,20 @@ const metadataKey = (v: string | null) => {
 };
 /**
  * A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page
- * rather than sent. One rule for the lists whose cursor has that shape, this one and the settled parts page (the
- * change feed's cursor is an audit row's id, read by params.ts's changeCursorIn, which trims it as cursorIn trims
- * these: SMD-4836). The module's own, not exported (review pass 6): a list that read its cursor by the shape alone
- * would read it untrimmed, which is what cursorIn mended.
+ * rather than sent. One rule for the lists whose cursor has that shape, this one, the settled parts page and the
+ * proposals page (SMD-3303; the change feed's cursor is an audit row's id, read by params.ts's changeCursorIn, which
+ * trims it as cursorIn trims these: SMD-4836). The module's own, not exported (review pass 6): a list that read its
+ * cursor by the shape alone would read it untrimmed, which is what cursorIn mended.
  */
 const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
 /**
  * A cursor as an address gives it: trimmed, as the core's reader trims one (list-cursor.ts), then asked for a
- * cursor's shape; undefined where it has none. One reader for both lists (review pass 5 of SMD-4446 PR 3d-1: the
- * settled parts page trimmed since its fourth pass and this one did not, under the comment above that calls the rule
- * one. White space at a cursor's edge, as a pasted or templated link carries it, opened page one here with the
- * damaged address kept, where the core reads the same text to its page; and an entry of the trail so damaged was
- * dropped, so Previous skipped a page).
+ * cursor's shape; undefined where it has none. One reader for the three lists, browse, the settled parts and the
+ * proposals (SMD-3303), as it was for the first two since review pass 5 of SMD-4446 PR 3d-1: the settled parts page
+ * trimmed since its fourth pass and this one did not, under the comment above that calls the rule one. White space at
+ * a cursor's edge, as a pasted or templated link carries it, opened page one here with the damaged address kept,
+ * where the core reads the same text to its page; and an entry of the trail so damaged was dropped, so Previous
+ * skipped a page.
  */
 export const cursorIn = (v: string | null | undefined): string | undefined => {
 	const t = (v ?? '').trim();

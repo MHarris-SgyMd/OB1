@@ -9,6 +9,7 @@ import { isRedirect, shownBase, shownLocation, type ProviderEndpoint } from "../
 import { hostOf } from "../egress.ts";
 import { statusType, withProviderSpan } from "../spans.ts";
 import { modelCall } from "../model-call.ts";
+import { answerText, type ChatCompletion } from "../model-answer.ts";
 import type { Context } from "./context.ts";
 
 /** The service --deep's spans and points are sent as (OTEL_SERVICE_NAME, set, names it instead), and how long their send is waited for. */
@@ -180,8 +181,7 @@ export async function check(ctx: Context): Promise<void> {
                   : rejectedRemedy(chatEndpoint, "OB1_CHAT_API_KEY", "OB1_CHAT_BASE_URL")} `
                 : "") + consequence);
         } else {
-          const md = (await m.json()) as { choices?: [{ message?: { content?: string } }] };
-          const content = md.choices?.[0]?.message?.content ?? "";
+          const content = answerText((await m.json()) as ChatCompletion) ?? "";
           try {
             const parsed = JSON.parse(content);
             add(row, typeof parsed === "object" && parsed !== null ? "ok" : "warn",
