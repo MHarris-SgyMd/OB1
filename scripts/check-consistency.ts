@@ -936,6 +936,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 type Violation = { where: string; msg: string };
 const violations: Violation[] = [];
 const fail: (where: string, msg: string) => void = (where, msg) => violations.push({ where, msg });
+/** Prints every violation and ends the run failed: at the end, or before the first check when the tree holds an entry no check may open (SMD-5674). */
+function endFailed(): never {
+  console.error(`\nFAIL — ${violations.length} violation(s):\n`);
+  for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
+  console.error("");
+  process.exit(1);
+}
 /** This script, as the `where` of a violation in its own probes and inventories. */
 const SELF = "scripts/check-consistency.ts";
 
@@ -1198,6 +1205,11 @@ function probeWalkRule() {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 probeWalkRule();
+// The whole tree once, before the checks: some of them list one directory and open what it holds without asking, so an
+// entry the rule refuses ends the run here, named, rather than hanging it or throwing out of the first check that meets
+// it (SMD-5674).
+walk(ROOT, [], /(?!)/);
+if (oddReported.size) endFailed();
 
 /** One rule scanLines applies: `re` per line or `fileRe` whole-text (one of the two is set), `only` a path filter, `suppress` the counted-exception hook — see the docblock below. */
 type ScanRule = { name?: string; msg: string; re?: RegExp; fileRe?: RegExp; only?: RegExp; suppress?: (rel: string) => boolean };
@@ -18254,7 +18266,4 @@ if (violations.length === 0) {
   process.exit(0);
 }
 
-console.error(`\nFAIL — ${violations.length} violation(s):\n`);
-for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
-console.error("");
-process.exit(1);
+endFailed();
