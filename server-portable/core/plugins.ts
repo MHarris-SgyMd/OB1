@@ -14,13 +14,14 @@ import { PLUGINS } from "../../plugins/registry.ts";
 import type { Principal } from "../auth.ts";
 import { scopeOf, TOOL_NAMES, unlocks, type ToolName } from "../tools.ts";
 import { boundAllows, boundOf, type Declaration } from "./bound.ts";
-import type { GuiPage, HookAnswer, HookRequest, Method, PluginContext, PluginHook, PluginManifest, PluginOperation, PluginOutcome, PluginScope, Shape, Trust } from "../plugin-sdk.ts";
+import type { GuiPage, HookAnswer, HookRequest, Method, HandlerOperation, OperationContract, PluginContext, PluginHook, PluginManifest, PluginOutcome, PluginScope, Shape, Trust } from "../plugin-sdk.ts";
 import { CALLS, pathFields, type CallOptions } from "./calls.ts";
 import { failure } from "./refusal.ts";
 import { isRecord } from "../is-record.ts";
 import { withSpan } from "../spans.ts";
 import { asBackground } from "../model-call.ts";
 import { SPECS } from "./schemas.ts";
+import { declarationProblems, DEFAULT_DEADLINE_S, triggerPathOf } from "../plugin-workflows.ts";
 import type { createCore } from "./index.ts";
 
 type Core = ReturnType<typeof createCore>;
@@ -98,14 +99,22 @@ export type LoadedOp = {
   path: string;
   title: string;
   description: string;
-  annotations: NonNullable<PluginOperation["annotations"]>;
+  annotations: NonNullable<OperationContract["annotations"]>;
   /** The core operations its handler may call (SMD-5498): its manifest's `calls`, none when it lists none. */
   calls: readonly ToolName[];
   /** The input's shape, for reading a query string's fields by type. */
   shape: Shape;
   input: z.ZodObject<Shape>;
   output: z.ZodObject<Shape>;
-  handler: PluginOperation["handler"];
+} & ({ handler: HandlerOperation["handler"]; workflow?: undefined } | { workflow: LoadedWorkflow; handler?: undefined });
+
+/** The workflow that implements an operation, as its manifest declares it, the defaults filled in. */
+export type LoadedWorkflow = {
+  name: string;
+  /** Its trigger's path in n8n, which check 31 and provisioning hold its file to. */
+  path: string;
+  deadlineSeconds: number;
+  idempotent: boolean;
 };
 
 export type LoadedPlugin = { name: string; title: string; description: string; operations: LoadedOp[]; pages: GuiPage[]; hooks: LoadedHook[] };
@@ -169,6 +178,10 @@ export function manifestProblems(manifests: readonly PluginManifest[]): string[]
     if (!m.title?.trim() || !m.description?.trim()) problems.push(`${at}: a title and a description are required`);
     const keys = Object.keys(m.operations ?? {});
     if (keys.length === 0) problems.push(`${at}: no operations`);
+    // Its workflows (SMD-5503): each declared soundly, and named by one operation.
+    problems.push(...declarationProblems(m.workflows).map((p) => `${at} ${p}`));
+    const declared: Record<string, unknown> = isRecord(m.workflows) ? m.workflows : {};
+    const implementing = new Map<string, string>();
     // Each route taken so far, as its method and segments: two that one request could match are refused, not ordered.
     const routes: { key: string; method: string; segments: string[] }[] = [];
     for (const key of keys) {
@@ -247,9 +260,20 @@ export function manifestProblems(manifests: readonly PluginManifest[]): string[]
       } catch {
         problems.push(`${where}: its output schema transforms or cannot be stated as JSON Schema`);
       }
-      if (typeof op.handler !== "function") problems.push(`${where}: no handler`);
+      if (op.workflow === undefined) {
+        if (typeof op.handler !== "function") problems.push(`${where}: no handler`);
+      } else {
+        if (op.handler !== undefined) problems.push(`${where}: both a handler and a workflow: an operation has one implementation`);
+        const first = implementing.get(op.workflow);
+        if (!Object.hasOwn(declared, op.workflow)) problems.push(`${where}: names workflow ${JSON.stringify(op.workflow)}, which its manifest's workflows does not declare`);
+        else if (first !== undefined) problems.push(`${where}: names workflow ${JSON.stringify(op.workflow)}, which operation ${JSON.stringify(first)} names already: a workflow implements one operation`);
+        else implementing.set(op.workflow, key);
+        // One word on it, the declaration's: the lint and the retry rule read that one, and a client reads the hint.
+        if (op.annotations?.idempotentHint !== undefined) problems.push(`${where}: states idempotentHint, which a workflow operation takes from its workflow's idempotent`);
+      }
       if (SCOPES.includes(op.scope)) problems.push(...callProblems(where, op.scope, op.calls));
     }
+    for (const name of Object.keys(declared)) if (!implementing.has(name)) problems.push(`${at} workflow ${JSON.stringify(name)}: no operation names it`);
     // Its webhooks: a name that is one path segment, a description, a handler.
     for (const [name, hook] of Object.entries(m.hooks ?? {})) {
       const where = `${at} hook ${JSON.stringify(name)}`;
@@ -294,7 +318,7 @@ export function loadPlugins(raw: string | undefined, registry: readonly PluginMa
     description: m.description,
     pages: (m.gui?.pages ?? []).map((p) => ({ path: p.path, label: p.label })),
     hooks: Object.entries(m.hooks ?? {}).map(([name, hook]) => ({ plugin: m.name, name, path: `/hooks/${m.name}/${name}`, description: hook.description, calls: [...(hook.calls ?? [])], handler: hook.handler })),
-    operations: Object.entries(m.operations).map(([key, op]) => ({
+    operations: Object.entries(m.operations).map(([key, op]): LoadedOp => ({
       plugin: m.name,
       key,
       tool: toolNameOf(m.name, key),
@@ -303,14 +327,20 @@ export function loadPlugins(raw: string | undefined, registry: readonly PluginMa
       path: `/v1/plugins/${m.name}${op.path}`,
       title: op.title,
       description: op.description,
-      annotations: { ...(op.scope === "read" ? { readOnlyHint: true } : {}), ...op.annotations },
+      annotations: { ...(op.scope === "read" ? { readOnlyHint: true } : {}), ...op.annotations, ...(op.workflow !== undefined && m.workflows![op.workflow].idempotent ? { idempotentHint: true } : {}) },
       calls: [...(op.calls ?? [])],
       shape: op.input,
       input: z.object(op.input),
       output: z.object(op.output),
-      handler: op.handler,
+      ...(op.workflow === undefined ? { handler: op.handler } : { workflow: loadedWorkflow(m, op.workflow) }),
     })),
   }));
+}
+
+/** A workflow as its manifest, already found sound, declares it. */
+function loadedWorkflow(m: PluginManifest, name: string): LoadedWorkflow {
+  const d = m.workflows![name];
+  return { name, path: triggerPathOf(m.name, name), deadlineSeconds: d.deadlineSeconds ?? DEFAULT_DEADLINE_S, idempotent: d.idempotent === true };
 }
 
 /** What is wrong with OB1_PLUGINS, or null: loadPlugins' refusal as a sentence, for preflight. */
@@ -395,11 +425,13 @@ export function closeContext(ctx: PluginContext): void {
  * One call of an enabled operation, its input already held to its schema: the
  * handler's answer, a success held to the output schema the document promises
  * (a value that does not fit is the plugin's fault, thrown) and a refusal to a
- * status and a code a client can read.
+ * status and a code a client can read. An operation a workflow implements
+ * answers UNAVAILABLE, with nothing run: no server starts one yet.
  */
 export async function runOperation(op: LoadedOp, deps: OpDeps, input: unknown): Promise<PluginOutcome<Record<string, unknown>>> {
+  if (op.workflow) return { ok: false, refusal: { status: 503, code: "UNAVAILABLE", message: "a workflow implements this operation, and this brain starts none yet; nothing ran", retryable: true } };
   const ctx = contextFor(op.plugin, deps, op);
-  let out: Awaited<ReturnType<LoadedOp["handler"]>>;
+  let out: Awaited<ReturnType<HandlerOperation["handler"]>>;
   try {
     out = await op.handler(ctx, input as never);
   } finally {

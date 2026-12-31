@@ -926,7 +926,8 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
-import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, keepsEveryRule, plantedFailures, pluginFileProblems, problemText, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, WORKFLOW_NAME, declaredWorkflows, NOT_A_FILE, unmatchedWorkflows } from "../server-portable/plugin-workflows.ts";
 import type { ContribDir } from "./contributions.ts";
 import type { GrantObject as GrantedObject } from "../db/grants.mjs";
 
@@ -936,6 +937,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 type Violation = { where: string; msg: string };
 const violations: Violation[] = [];
 const fail: (where: string, msg: string) => void = (where, msg) => violations.push({ where, msg });
+/** Prints every violation and ends the run failed: at the end, or before the first check when the tree holds an entry no check may open (SMD-5674). */
+function endFailed(): never {
+  console.error(`\nFAIL — ${violations.length} violation(s):\n`);
+  for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
+  console.error("");
+  process.exit(1);
+}
 /** This script, as the `where` of a violation in its own probes and inventories. */
 const SELF = "scripts/check-consistency.ts";
 
@@ -1081,17 +1089,128 @@ const relOf = (file: string) => relative(ROOT, file).split(sep).join("/");
  * false FAIL on a contributor's tree, SMD-1801's first review pass).
  */
 const UNREAD_DIRS = new Set([".git", "node_modules", ".claude", ".vercel", ".svelte-kit", ".next", ".output", ".netlify"]);
-function walk(dir: string, out: string[] = [], match = /\.(sql|md)$/) {
+
+/** What lstat says of an entry: the kinds walkClass reads. */
+type EntryStat = Pick<import("node:fs").Stats, "isFile" | "isDirectory" | "isSymbolicLink" | "isFIFO" | "isSocket" | "isBlockDevice" | "isCharacterDevice">;
+/**
+ * What a walk does with one entry, by lstat and never by a read (SMD-5674): a regular file is listed and a directory
+ * entered; a link git tracks is followed, as every link was before (`recipes/node_modules` is one, passed over by
+ * name before this is asked), and so is any link under a node_modules directory, which is no part of the tree's own
+ * files; a pipe, a socket, a device, or a link git does not track is never opened and is failed by its path. A read
+ * of a named pipe waits for a writer and never ends: check 6's read of every file it walked hung on one, silent and
+ * idle. `trackedLinks` null (git unavailable) follows every link, as before.
+ */
+function walkClass(st: EntryStat, rel: string, trackedLinks: ReadonlySet<string> | null): "file" | "dir" | "follow" | { odd: string } {
+  if (st.isFile()) return "file";
+  if (st.isDirectory()) return "dir";
+  const never = "the checker opens no such file, as a read of one can wait for ever; move it out of the tree (SMD-5674)";
+  if (st.isFIFO()) return { odd: `is a named pipe: ${never}` };
+  if (st.isSocket()) return { odd: `is a socket: ${never}` };
+  if (st.isBlockDevice() || st.isCharacterDevice()) return { odd: `is a device: ${never}` };
+  if (!st.isSymbolicLink()) return { odd: `is neither a regular file, a directory nor a link: ${never}` };
+  if (trackedLinks === null || trackedLinks.has(rel) || rel.split("/").includes("node_modules")) return "follow";
+  return { odd: "is a link git does not track: the checker follows only the links git tracks, so a link a working tree holds cannot send a check outside the tree, into a loop or to a missing file; remove it, or commit it (SMD-5674)" };
+}
+
+let trackedLinkSet: ReadonlySet<string> | null | undefined;
+/** The links git tracks (mode 120000), as repo-relative `/` paths, read once; null, with a warning, when git is unavailable. */
+function trackedLinks(): ReadonlySet<string> | null {
+  if (trackedLinkSet !== undefined) return trackedLinkSet;
+  try {
+    const out = execFileSync("git", ["ls-files", "-z", "--stage"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity });
+    trackedLinkSet = new Set(out.split("\0").filter((e) => e.startsWith("120000 ")).map((e) => e.slice(e.indexOf("\t") + 1)));
+  } catch (e) {
+    console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — following every link a walk meets)`);
+    trackedLinkSet = null;
+  }
+  return trackedLinkSet;
+}
+
+const oddReported = new Set<string>();
+/** Fails an entry a walk will not open, once however many walks meet it. */
+function oddEntry(rel: string, what: string) {
+  if (oddReported.has(rel)) return;
+  oddReported.add(rel);
+  fail(rel, what);
+}
+
+function walk(dir: string, out: string[] = [], match = /\.(sql|md)$/, odd: (rel: string, what: string) => void = oddEntry, tracked: ReadonlySet<string> | null = trackedLinks()) {
   for (const name of readdirSync(dir)) {
     // .claude holds this repo's agent worktrees — whole copies of the tree.
     if (UNREAD_DIRS.has(name)) continue;
     const p = join(dir, name);
-    const s = statSync(p);
-    if (s.isDirectory()) walk(p, out, match);
-    else if (match.test(name)) out.push(p);
+    const rel = relOf(p);
+    let c = walkClass(lstatSync(p), rel, tracked);
+    if (c === "follow") {
+      let target: import("node:fs").Stats | undefined;
+      try { target = statSync(p, { throwIfNoEntry: false }); } catch { target = undefined; } // a loop of links throws ELOOP
+      c = !target ? { odd: "is a link whose target is missing or loops: the checker cannot read what it names; mend or remove the link (SMD-5674)" }
+        : target.isFile() || target.isDirectory() ? (target.isDirectory() ? "dir" : "file")
+        : { odd: `is a link to ${walkClass(target, rel, tracked) === "follow" ? "a link" : "a file that is not regular"}: the checker opens no such file, as a read of one can wait for ever (SMD-5674)` };
+    }
+    if (c === "dir") walk(p, out, match, odd, tracked);
+    else if (c === "file") { if (match.test(name)) out.push(p); }
+    else odd(rel, c.odd); // "follow" became "dir", "file" or a failure above
   }
   return out;
 }
+
+/**
+ * Whether a listing's entry is a regular file, through a link as before: false for a pipe, a socket or a device, and
+ * for a link to nothing or a loop of links, which statSync would throw out of the checker. The listings of one
+ * directory that ask this before a read pass the odd entry over; the shared walk names it (SMD-5674).
+ */
+function statFile(p: string): boolean {
+  try { return statSync(p).isFile(); } catch { return false; }
+}
+
+/** The walk's rule holds: the classes by kind, and a walk of a real directory past a link to nothing and a link git does not track (SMD-5674). */
+function probeWalkRule() {
+  const kind = (k: keyof EntryStat): EntryStat => {
+    const no = () => false;
+    const st: EntryStat = { isFile: no, isDirectory: no, isSymbolicLink: no, isFIFO: no, isSocket: no, isBlockDevice: no, isCharacterDevice: no };
+    st[k] = () => true;
+    return st;
+  };
+  const tracked = new Set(["recipes/node_modules", "docs/linked.md"]);
+  const cases: [string, EntryStat, string, string][] = [
+    ["a regular file", kind("isFile"), "docs/a.md", "file"],
+    ["a directory", kind("isDirectory"), "docs", "dir"],
+    ["a named pipe", kind("isFIFO"), "plugins/example/workflows/a.json", "is a named pipe"],
+    ["a socket", kind("isSocket"), "docs/a.sock", "is a socket"],
+    ["a device", kind("isCharacterDevice"), "docs/tty", "is a device"],
+    ["a link git tracks", kind("isSymbolicLink"), "docs/linked.md", "follow"],
+    ["a link git does not track", kind("isSymbolicLink"), "docs/other.md", "is a link git does not track"],
+    ["a link under node_modules", kind("isSymbolicLink"), "integrations/node_modules/.bin/tsc", "follow"],
+  ];
+  // A class is "file", "dir" or "follow", or the failure's words, which must name the kind.
+  for (const [what, st, rel, want] of cases) {
+    const got = walkClass(st, rel, tracked);
+    if (typeof got === "string" ? got !== want : !got.odd.startsWith(`${want}:`)) fail(SELF, `the walk's rule no longer classes ${what} as ${JSON.stringify(want)} (got ${JSON.stringify(got)}) — a walk would open, follow or skip it, or fail it in words that miss its kind (its own probe, SMD-5674)`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "walk-rule-"));
+  try {
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", "a.md"), "a\n");
+    symlinkSync(join(dir, "no-such-target.md"), join(dir, "dead.md"));
+    symlinkSync(join(dir, "sub"), join(dir, "linked"));
+    symlinkSync(join(dir, "sub", "a.md"), join(dir, "kept.md"));
+    symlinkSync(join(dir, "no-such-target.md"), join(dir, "gone.md"));
+    const odd: string[] = [];
+    let listed: string[] = [];
+    const tracked = new Set(["kept.md", "gone.md"].map((n) => relOf(join(dir, n))));
+    try { listed = walk(dir, [], /\.md$/, (rel) => odd.push(rel.split("/").pop()!), tracked).map((f) => relative(dir, f).split(sep).join("/")).sort(); }
+    catch (e) { fail(SELF, `the walk threw on a link to nothing (${(e as Error).message.split("\n")[0]}) where it should name it (its own probe, SMD-5674)`); }
+    if (JSON.stringify(listed) !== JSON.stringify(["kept.md", "sub/a.md"])) fail(SELF, `the walk listed ${JSON.stringify(listed)} where its rule lists ["kept.md","sub/a.md"]: a regular file and a link git tracks, not a link it does not (its own probe, SMD-5674)`);
+    if (JSON.stringify(odd.sort()) !== JSON.stringify(["dead.md", "gone.md", "linked"])) fail(SELF, `the walk named ${JSON.stringify(odd)} where its rule names ["dead.md","gone.md","linked"]: a link git does not track, to nothing or to a directory, and one it tracks to nothing (its own probe, SMD-5674)`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+probeWalkRule();
+// The whole tree once, before the checks: some of them list one directory and open what it holds without asking, so an
+// entry the rule refuses ends the run here, named, rather than hanging it or throwing out of the first check that meets
+// it (SMD-5674).
+walk(ROOT, [], /(?!)/);
+if (oddReported.size) endFailed();
 
 /** One rule scanLines applies: `re` per line or `fileRe` whole-text (one of the two is set), `only` a path filter, `suppress` the counted-exception hook — see the docblock below. */
 type ScanRule = { name?: string; msg: string; re?: RegExp; fileRe?: RegExp; only?: RegExp; suppress?: (rel: string) => boolean };
@@ -3367,7 +3486,7 @@ function checkPublishedPorts() {
   }
 
   const dir = join(ROOT, "deploy");
-  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort();
+  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort();
   for (const name of Object.keys(PUBLISHES)) {
     if (!files.includes(name)) fail(`deploy/${name}`, `missing — PUBLISHES in ${SELF} says ${PUBLISHES[name].map((s) => `\`${s}\``).join(" and ")} publish from it (SMD-1844)`);
   }
@@ -4287,15 +4406,8 @@ function checkServerEnvForwarded() {
   // which the server imports and which reads eight knobs through its ENV
   // proxy — that reads a knob straight from the environment declares it, or
   // the universe is short of what runs. The migrator's own knob is excused.
-  const sources: string[] = [];
-  const walk = (dir: string) => {
-    for (const f of readdirSync(join(ROOT, dir)).sort()) {
-      const srcRel = `${dir}/${f}`;
-      if (statSync(join(ROOT, srcRel)).isDirectory()) { if (f !== "node_modules") walk(srcRel); }
-      else if (/\.ts$/.test(f) && !/^test-/.test(f)) sources.push(srcRel);
-    }
-  };
-  walk("server-portable"); // subdirectories too (core/, rest/) — the fifth pass found the walk flat
+  // The shared walk, so a pipe or a link git does not track is named, not read (SMD-5674).
+  const sources: string[] = walk(join(ROOT, "server-portable"), [], /^(?!test-).*\.ts$/).map(relOf).sort(); // subdirectories too (core/, rest/) — the fifth pass found the walk flat
   if (!sources.includes("server-portable/core/context.ts")) fail(SELF, `check 14's read scan no longer reaches server-portable/core/ (context.ts is not in its list) — a knob read in a subdirectory would go undeclared unseen (SMD-1843)`);
   sources.push("db/config.mjs");
   const readSomewhere = new Set();
@@ -4314,7 +4426,7 @@ function checkServerEnvForwarded() {
 
   const dir = join(ROOT, "deploy");
   const files: ComposeFile[] = [], texts = new Map<string, string>();
-  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort()) {
+  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort()) {
     const text = readFileSync(join(dir, name), "utf8");
     let doc: YamlValue;
     try { doc = Bun.YAML.parse(text) as YamlValue; } catch { if (name === "compose.yaml") return; continue; } // check 13 reports the parse failure; nothing to hold without the base
@@ -8561,7 +8673,7 @@ function starReadFiles(): string[] | null {
 function checkStarReads() {
   const pluginMigrations = existsSync(join(ROOT, "plugins")) ? readdirSync(join(ROOT, "plugins")).flatMap((p) => {
     const dir = join(ROOT, "plugins", p, "migrations");
-    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
+    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql") && statFile(join(dir, f))).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
   }) : [];
   const names = schemaNamesIn([...MIGRATION_TEXTS, ...pluginMigrations]);
   const q = (s: string) => "sql`" + s + "`";
@@ -10083,7 +10195,7 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
 ];
 function checkRouteTables() {
   // Every compose file under deploy/, an overlay added later included.
-  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statSync(join(ROOT, "deploy", f)).isFile()).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
+  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statFile(join(ROOT, "deploy", f))).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
   for (const [file] of ROUTE_FILES) if (!texts.has(file)) { fail(`deploy/${file}`, "missing — check 28 holds the route table it carries (SMD-2658)"); return; }
   let clean = true;
   for (const [file, text] of texts) {
@@ -10663,12 +10775,11 @@ checkHostIpTemplates();
 //    deploy/orchestration/workflow-rules.ts's, one module that provisioning
 //    reads too (provision.ts, planPluginWorkflows), so the two read one text; its
 //    planted cases run here. A rule that needs the manifest's word reads the
-//    declaration that says least (the module's leastFacts) until a manifest
-//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent,
-//    so no node retries; no outside credential declared, so none but the
-//    trigger key's and the plugin's own run key's; and no deadline, so the
-//    execution timeout is held to be set and each HTTP Request
-//    node's to be within it, not yet to a deadline. No two workflows of the
+//    file's declaration (SMD-5503) in the plugin's workflows.json, which the
+//    manifest imports, so no plugin code runs here (plugin-workflows.ts).
+//    Each file is declared and each declaration has its file. No outside
+//    credential can be declared yet, so a workflow holds none but the
+//    trigger key's and the plugin's own run key's. No two workflows of the
 //    tree take one trigger path or one name. A workflow is a regular file: a
 //    link under that name is refused unread, and so would a pipe be by this
 //    check's own read, though the checker hangs on a pipe at another of its
@@ -10829,8 +10940,8 @@ function pluginTsProblems(text: string, core: ReadonlySet<string>, opts: { regis
     const spec = m[1];
     const allowed = opts.registry
       ? spec === "../server-portable/plugin-sdk.ts" || /^\.\/[a-z0-9-]+\/index\.ts$/.test(spec)
-      : spec === PLUGIN_SDK || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
-    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK} and its own directory's .ts files alone` });
+      : spec === PLUGIN_SDK || spec === `./${DECLARATIONS_FILE}` || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
+    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK}, its own directory's .ts files and its ${DECLARATIONS_FILE} alone` });
     else if (!opts.testFile && PLUGIN_TEST_FILE.test(spec)) hits.push({ line: lineAt(m.index!), what: `imports the test file ${spec} from code that runs in the server` });
   }
   for (const m of code.matchAll(PLUGIN_GLOBALS)) {
@@ -10869,6 +10980,10 @@ const PLUGIN_PROBES: [string, "sql" | "ts", boolean][] = [
   ["export * from \"../../server-portable/root.ts\";", "ts", true],
   ["import { definePlugin, z } from \"../../server-portable/plugin-sdk.ts\";\nimport { helper } from \"./helper.ts\";", "ts", false],
   ["import { helper } from \"./helper.js\";", "ts", true],
+  // The declarations of its workflows (SMD-5503), and no other JSON: a name of its own directory's file alone.
+  ["import workflows from \"./workflows.json\";", "ts", false],
+  ["import workflows from \"../other/workflows.json\";", "ts", true],
+  ["import flow from \"./workflows/one.json\";", "ts", true],
   ["import { reset } from \"./test-backdoor.ts\";", "ts", true],
   ["import x from \"../other/index.ts\";", "ts", true],
   ["const r = await fetch(\"https://example.com\");", "ts", true],
@@ -10961,6 +11076,56 @@ function pluginPageProblems(declared: Record<string, string[]>, files: Record<st
   return problems;
 }
 
+/** What a file of a plugin's directory is, by its path there; null for one a plugin may not hold. */
+function pluginFileKind(rel: string): "migration" | "workflow" | "declarations" | "text" | "ts" | null {
+  if (/^migrations\/[^/]+\.sql$/.test(rel)) return "migration";
+  if (rel === DECLARATIONS_FILE) return "declarations";
+  if (rel === "README.md" || rel === "metadata.json") return "text";
+  if (rel.startsWith("workflows/") && WORKFLOW_FILE.test(rel.slice("workflows/".length))) return "workflow";
+  return rel.endsWith(".ts") && !rel.endsWith(".d.ts") ? "ts" : null;
+}
+const PLUGIN_FILE_PROBES: [string, ReturnType<typeof pluginFileKind>][] = [
+  ["index.ts", "ts"], ["lib/x.ts", "ts"], [".helper.ts", "ts"], ["types.d.ts", null], ["x.js", null], ["README.md", "text"], ["metadata.json", "text"], ["lib/README.md", null],
+  ["migrations/001_a.sql", "migration"], ["migrations/old/001_a.sql", null], ["workflows.json", "declarations"], ["lib/workflows.json", null], ["workflows/workflows.json", "workflow"],
+  ["workflows/one-thought.json", "workflow"], ["workflows/One.json", null], ["workflows/a/b.json", null], ["workflow/a.json", null],
+];
+
+/**
+ * What is wrong with a plugin's workflows and their declarations (SMD-5503):
+ * `declarations` is workflows.json's text, `files` each workflow file's by
+ * its name; null for either where it is no regular file, and `declarations`
+ * undefined for a plugin that has none. Pure.
+ */
+function pluginWorkflowProblems(plugin: string, declarations: string | null | undefined, files: Record<string, string | null>): { file: string; what: string }[] {
+  const declared = declarations === null ? NOT_A_FILE : declaredWorkflows(declarations ?? null);
+  const hits = declared.problems.map((what) => ({ file: DECLARATIONS_FILE, what }));
+  for (const [file, text] of Object.entries(files)) {
+    const at = `workflows/${file}`;
+    if (text === null) { hits.push({ file: at, what: "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\")" }); continue; }
+    const flow = file.slice(0, -".json".length);
+    const declaration = Object.hasOwn(declared.workflows, flow) ? declared.workflows[flow] : undefined;
+    for (const h of pluginFileProblems(text, plugin, flow, declaration, DEFAULT_DEADLINE_S)) hits.push({ file: at, what: problemText(h) });
+  }
+  for (const u of unmatchedWorkflows(plugin, declared, Object.keys(files))) hits.push({ file: u.file === null ? DECLARATIONS_FILE : `workflows/${u.file}`, what: u.what });
+  return hits;
+}
+/** The rules' own passing workflow, for the example plugin, its execution timeout `s` seconds and its brain call retrying or not. */
+const flowOf = (s = 20, retries = false) => { const w = keepsEveryRule("example", null); w.settings.executionTimeout = s; if (retries) w.nodes[2].retryOnFail = true; return JSON.stringify(w); };
+const PLUGIN_WORKFLOW_PROBES: [string, string | null | undefined, Record<string, string | null>, [string, RegExp][]][] = [
+  ["a plugin with neither", undefined, {}, []],
+  ["a declared workflow at the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S) }, []],
+  ["one past the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S + 1) }, [["workflows/one-thought.json", /past the declaration's deadline of 30 s/]]],
+  ["one within a longer deadline", '{ "one-thought": { "deadlineSeconds": 60 } }', { "one-thought.json": flowOf(60) }, []],
+  ["one that retries, not declared idempotent", '{ "one-thought": {} }', { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /its declaration is not idempotent/]]],
+  ["one that retries, declared idempotent", '{ "one-thought": { "idempotent": true } }', { "one-thought.json": flowOf(20, true) }, []],
+  ["a workflow and no declarations", undefined, { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /is not declared/]]],
+  ["a declaration with no file", '{ "one-thought": {} }', {}, [["workflows.json", /"one-thought", which has no file/]]],
+  ["a file under another's name", '{ "other": {} }', { "other.json": flowOf() }, [["workflows/other.json", /its path is "example\/one-thought"/]]],
+  ["an unsound declaration", '{ "one-thought": { "deadlineSeconds": 0 } }', { "one-thought.json": flowOf(20, true) }, [["workflows.json", /its deadlineSeconds/]]],
+  ["declarations that are a link", null, { "one-thought.json": flowOf() }, [["workflows.json", /is not a regular file/]]],
+  ["a workflow that is a link", '{ "one-thought": {} }', { "one-thought.json": null }, [["workflows/one-thought.json", /is not a regular file/]]],
+];
+
 /** pluginPageProblems' probes: each declared, files and how many problems. */
 const GATED = "import { fail } from '@sveltejs/kit';\nimport { base } from '$app/paths';\nimport type { PageServerLoad } from './$types';\nimport { oneLine } from '$lib/format';\nimport { pluginAccess } from '$lib/server/plugins';\nexport const load = async (event) => { const ex = await pluginAccess(event); return {}; };";
 const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, number][] = [
@@ -11039,6 +11204,11 @@ async function checkPlugins() {
     const found = pluginPageProblems(declared, files);
     if (found.length !== n) fail(SELF, `check 31's page rule finds ${found.length} problem(s), not ${n}, in its probe ${JSON.stringify(files)}: ${found.map((h) => h.what).join("; ")}`);
   }
+  for (const [rel, want] of PLUGIN_FILE_PROBES) if (pluginFileKind(rel) !== want) fail(SELF, `check 31 takes plugins/<name>/${rel} for ${pluginFileKind(rel)}, not ${want} (its own probe)`);
+  for (const [name, declarations, files, want] of PLUGIN_WORKFLOW_PROBES) {
+    const found = pluginWorkflowProblems("example", declarations, files);
+    if (found.length !== want.length || want.some(([file, re], i) => found[i].file !== file || !re.test(found[i].what))) fail(SELF, `check 31's read of a plugin's workflows, for ${name}, finds [${found.map((h) => `${h.file}: ${h.what}`).join("; ")}] (its own probe, SMD-5503)`);
+  }
   // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
   for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
   // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to the one the REST core declares. The read is
@@ -11074,10 +11244,13 @@ async function checkPlugins() {
       if (found.length !== want) fail(SELF, `check 31's reading of the README's table of lists: ${what} draws ${found.length} problem(s), not ${want} — ${found.join("; ")}`);
     }
   }
+  if (WORKFLOW_FILE.source !== WORKFLOW_NAME.source.replace(/\$$/, "\\.json$")) fail(SELF, `a workflow file's name (workflow-rules.ts, WORKFLOW_FILE) is not a declared name (plugin-workflows.ts, WORKFLOW_NAME) and .json: a file could be one no manifest can declare (check 31, SMD-5503)`);
   for (const problem of workflowListProblems(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"), WORKFLOW_LISTS)) fail("plugins/README.md", `"A plugin's workflows" ${problem} (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
-  const dirs = readdirSync(base).filter((d) => statSync(join(base, d)).isDirectory() && !d.startsWith(".") && d !== "node_modules");
+  // A link to nothing or a loop of links has no stat: passed over here, named by the shared walk (SMD-5674).
+  const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+  const dirs = readdirSync(base).filter((d) => isDir(join(base, d)) && !d.startsWith(".") && d !== "node_modules");
   /** Each plugin's GUI page paths, read from its manifest (`gui: { pages: [{ path: "…", … }] }`). */
   const declared: Record<string, string[]> = {};
   // The registry: exactly the directories, each by its index.ts, each in PLUGINS; held to the plugin rules itself.
@@ -11109,22 +11282,22 @@ async function checkPlugins() {
     // Finder's .DS_Store alone is passed over: no runtime imports it as code (review pass 5).
     const files = walk(join(base, d), [], /^(?!\.DS_Store$)/).filter((f) => !f.includes(`${sep}node_modules${sep}`));
     const migrationFiles: string[] = [];
+    // Its workflows and their declarations (SMD-5503), read together below.
+    let declarations: string | null | undefined;
+    const flowFiles: Record<string, string | null> = {};
     for (const f of files) {
       const rel = relative(join(base, d), f).split(sep).join("/");
-      if (/^migrations\/[^/]+\.sql$/.test(rel)) { migrationFiles.push(rel.slice("migrations/".length)); continue; }
-      if (rel === "README.md" || rel === "metadata.json") continue;
-      // A workflow (SMD-5502), read under the declaration that says least until a manifest names its own (above).
-      if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
-        // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
-        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\"; check 31, SMD-5502)"); continue; }
-        const text = readFileSync(f, "utf8");
-        for (const h of workflowFileProblems(text, leastFacts(d))) fail(`${where}/${rel}`, `${problemText(h)} (check 31, SMD-5502)`);
-        try { workflows.push({ file: `${where}/${rel}`, workflow: JSON.parse(text) }); } catch { /* not JSON: said above */ }
-        continue;
-      }
-      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
-      for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      const kind = pluginFileKind(rel);
+      // A workflow or the declarations is read where it is a regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
+      const text = () => (lstatSync(f).isFile() ? readFileSync(f, "utf8") : null);
+      if (kind === "migration") migrationFiles.push(rel.slice("migrations/".length));
+      else if (kind === "declarations") declarations = text();
+      else if (kind === "workflow") flowFiles[rel.slice("workflows/".length)] = text();
+      else if (kind === "ts") for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      else if (kind === null) fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens) and the workflows.json that declares them, a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)");
     }
+    for (const h of pluginWorkflowProblems(d, declarations, flowFiles)) fail(`${where}/${h.file}`, `${h.what} (check 31, SMD-5502)`);
+    for (const [f, text] of Object.entries(flowFiles)) try { workflows.push({ file: `${where}/workflows/${f}`, workflow: JSON.parse(text ?? "") }); } catch { /* not JSON, or no file: said above */ }
     const problem = migrationNameProblem(migrationFiles);
     if (problem) fail(`${where}/migrations`, problem);
     for (const f of migrationFiles) {
@@ -15131,7 +15304,7 @@ const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string
 async function checkEdge() {
   const dir = join(ROOT, "deploy", "edge");
   if (!existsSync(join(dir, "compose.yaml")) || !existsSync(join(dir, "edge.ts")) || !existsSync(join(dir, "brains.example.yaml"))) { fail("deploy/edge", "compose.yaml, edge.ts or brains.example.yaml is missing — check 36 holds the edge proxy (SMD-2876)"); return; }
-  const files = readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile());
+  const files = readdirSync(dir).filter((f) => statFile(join(dir, f)));
   const compose = readFileSync(join(dir, "compose.yaml"), "utf8");
   const edgeTs = readFileSync(join(dir, "edge.ts"), "utf8");
   const example = readFileSync(join(dir, "brains.example.yaml"), "utf8");
@@ -18153,7 +18326,4 @@ if (violations.length === 0) {
   process.exit(0);
 }
 
-console.error(`\nFAIL — ${violations.length} violation(s):\n`);
-for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
-console.error("");
-process.exit(1);
+endFailed();

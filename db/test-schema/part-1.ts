@@ -2882,7 +2882,7 @@ console.log("\n[25] Migration 025: derived_from / supersedes, their constraints,
 
 // ── 26. Migration 027: admission relative to the top match (SMD-1300) ─────────
 
-console.log("\n[28] Migration 027: search_thoughts_hybrid admits relative to the top match (SMD-1300)");
+console.log("\n[26] Migration 027: search_thoughts_hybrid admits relative to the top match (SMD-1300)");
 {
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`VACUUM thoughts`); // the dead elements out of the index before a three-row walk ([17b] says why)
