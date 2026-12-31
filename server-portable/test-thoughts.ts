@@ -2528,7 +2528,11 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // One implementation (SMD-4529): the text the check reads and the text the map is made from are the same steps,
   // the map carried or not; each folded character's range lies in order; and the steps read a text as oneLine and the
   // plain folds did before they were one (final sigma, a capital dotted I, every break and control oneLine takes).
-  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", ...openers.map(([t]) => t)];
+  // SMD-5257: what oneLine drops as no reply's to quote (zero-width, tag, private-use characters, a joiner in a Latin
+  // word) beside the joiners it keeps (an emoji's, a Persian word's, a Hindi one's), by code point.
+  const cp = (...points: number[]) => String.fromCodePoint(...points);
+  const hiddenText = `Har${cp(0x200b)}bour${cp(0xe0069, 0xe007f)} sur${cp(0x200d)}vey ${cp(0xf0000)}closed${cp(0x2060, 0xfeff)}, a family ${cp(0x1f468, 0x200d, 0x1f469)} and ${cp(0x645, 0x6cc, 0x200c, 0x62e)} and ${cp(0x915, 0x94d, 0x200d, 0x937)} ${cp(0x200c)}`;
+  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", hiddenText, ...openers.map(([t]) => t)];
   const oldPlain = (t: string) => oneLine(t).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
   const mapsAgree = foldBank.every((t) => {
     const f = foldForQuote(t);
