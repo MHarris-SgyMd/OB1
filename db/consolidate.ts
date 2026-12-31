@@ -36,6 +36,7 @@
  *   bun db/consolidate.ts --url … --dry-run               # what a run would do; writes nothing
  *   bun db/consolidate.ts --url … --retry-failed          # failed rows back into the pool first
  *   bun db/consolidate.ts --url … --dump verdicts.jsonl   # also append every verdict, for evals/eval-consolidate.ts
+ *                                                         # a file already there must be the owner's alone: one with a group or other bit is refused (SMD-4521)
  *   bun db/consolidate.ts --url … --list [pending|accepted|rejected|stale|lineage|all]   # the queue, with both thoughts; lineage: the unreviewed rows standing on a lineage pair (070)
  *                                                                                         # each side's writer, and WRITER on a capture-only key's or lower-trust side to stand (094)
  *   bun db/consolidate.ts --url … --list relations   # the judged relations standing (084): related, evolves, duplicate (a distinct, 102, is counted by --status, not listed)
@@ -280,7 +281,7 @@
  */
 
 import type { SQL } from "bun";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, statSync } from "node:fs";
 import { ProviderError, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
@@ -410,7 +411,7 @@ export interface ConsolidateOptions {
   limit?: number;
   follow?: number;
   stale?: number;
-  /** --dump <file>: append every verdict as JSONL (below). */
+  /** --dump <file>: append every verdict as JSONL (below); a file already there with a group or other bit is refused (dumpFileProblem). */
   dump?: string;
   list?: string;
   /** --parts [status]: the settled parts in one status, or all, oldest judged first (163, SMD-4446 PR 3a). A listing of its own: not beside --list. */
@@ -648,6 +649,38 @@ export function takesThePassPlace(opts: Pick<ConsolidateOptions, "list" | "parts
   return opts.list != null || opts.parts != null || opts.accept != null || opts.reject != null || opts.rejudge != null || opts.acceptPart != null || opts.rejectPart != null || staleDays > 0;
 }
 
+/** A path as one shell word for a command a refusal gives: as it is where that is safe, else single-quoted; one that begins with a dash behind `./`. */
+function shellWord(path: string): string {
+  const word = path.startsWith("-") ? `./${path}` : path;
+  return /^[A-Za-z0-9_./@%+=:,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Why --dump's file may not take the brain's text, or null (SMD-4521). The pass appends each verdict at the file's own
+ * mode: the 0600 it asks for is the mode only of a file its first append creates (SMD-3203's rule). A file already
+ * there at 644 kept 644 and took the judge's reasons and quotes, and since decide version 6 every settled part the
+ * writer named and what of an answer was not read as one (SMD-4446): review pass 1 of its PR 2a measured it, 2 of 2.
+ * So a file there with any group or other bit is refused at the run's start, before the client is opened or anything
+ * claimed, naming the file, its mode and the fix; the file is left as it is (the maintainer's choice; declined: setting
+ * it to 600). Its mode is read through a link, as the append writes through one. Taken as before: a path with nothing
+ * there yet, which the first append creates 0600; one that is no regular file (a terminal, /dev/null, a pipe), which
+ * keeps nothing; and one whose mode cannot be read, whose first append meets the same error it always did. The run's
+ * own `refusal` asks it, after the review flags' rules (which refuse --dump beside a review that would drop it).
+ */
+export function dumpFileProblem(dump: string | null | undefined): string | null {
+  if (dump == null) return null;
+  let mode: number;
+  try {
+    const at = statSync(dump);
+    if (!at.isFile()) return null;
+    mode = at.mode & 0o7777;
+  } catch {
+    return null;
+  }
+  if ((mode & 0o077) === 0) return null;
+  return `consolidate.ts: --dump ${dump} is a file already there at mode ${mode.toString(8).padStart(3, "0")}, which lets its group or others in. The pass appends the brain's text to it (the judge's reasons and quotes, decide mode's settled parts and what of an answer was no part) at the mode the file has: 0600 is the mode only of a file the pass creates. Make it the owner's alone (chmod 600 ${shellWord(dump)}), or name a file not there yet, then run again (SMD-4521).`;
+}
+
 /**
  * The consolidation pass and the review, callable: the CLI's run, returning
  * the code the CLI exits with — 0 clean, 1 rows failed, leased or pending (or
@@ -683,7 +716,10 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
     numbers: () => numbers(opts),
     // The review flags' rule, then check's: check is a follower run's start,
     // its probe included (SMD-2752).
-    refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null),
+    refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null)
+      // Then a --dump file with a group or other bit (SMD-4521): refused before the client, whatever the run asks,
+      // so a --status or a --dry-run says what the run would meet; the sleep scheduler's check hands it the dump too.
+      ?? dumpFileProblem(opts.dump),
     writes,
     // A --rejudge request resolves no key (it records nobody), so a caller's client with no URL beside a key is not
     // refused for it (review pass 2 of SMD-4446 PR 4); it still writes, and stops under an aborted signal.
@@ -2315,7 +2351,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // closed on its word.
       const relation = judgedAway ? null : await recordRelation(pair);
       if (DUMP) {
-        // The judge's reason and quotes are the brain's text: a file this creates is the owner's alone (SMD-3203).
+        // The judge's reason and quotes are the brain's text: a file this creates is the owner's alone (SMD-3203), and
+        // one already there with a group or other bit was refused at the run's start (dumpFileProblem, SMD-4521).
         appendFileSync(DUMP, JSON.stringify({
           newer: row.id, older: c.older_id, similarity: c.similarity, shared: c.shared_entities, key: JOB,
           verdict: j.verdict, supersedes: j.supersedes, confidence: j.confidence, score: scored.confidence, score_source: scored.source, reason: j.reason, evidence: j.evidence, evidence_found: j.evidenceFound ?? null,

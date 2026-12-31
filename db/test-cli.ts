@@ -12,7 +12,8 @@
  * Runs in the fast portable-server job.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { blankProblem, commandLine, flagList, readNumber, scanArgs, type Args, type FlagSpec } from "./cli.ts";
 import { parseArgs as graphArgs } from "./graph-centrality.ts";
@@ -297,6 +298,51 @@ const entries = sources.filter((f) => {
   ok(limitList.code === 2 && /--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status \(--status counts each status, and the pending by pass\)\./.test(limitList.err), `consolidate.ts refuses --limit beside --list rather than dropping it (exit ${limitList.code})`);
   const listWord = run("consolidate.ts", "--url", DEAD, "--list", "postgres://u:s3cret@h/db");
   ok(listWord.code === 2 && /--list takes pending, accepted, rejected, stale, lineage, all or relations/.test(listWord.err) && !listWord.err.includes("s3cret"), `consolidate.ts refuses a --list value by the words it takes, not repeating it (exit ${listWord.code})`);
+  // SMD-4521: the pass appends the brain's text to --dump at the file's own mode (0600 is a file's it creates), so a
+  // file already there with a group or other bit is refused at the run's start, before anything connects, naming the
+  // file, its mode and the fix, and left as it was: its text and its mode. Through a link too, as the append writes.
+  // A file at 600, one not there yet and one that keeps nothing (/dev/null) are taken as before: the run goes on
+  // to its banner and the dead URL.
+  {
+    const dumps = mkdtempSync(join(tmpdir(), "ob1-test-cli-dump-"));
+    try {
+      const TEXT = "{\"kept\":\"the line a run before wrote\"}\n";
+      const at = (name: string, mode: number): string => {
+        const path = join(dumps, name);
+        writeFileSync(path, TEXT);
+        chmodSync(path, mode);
+        return path;
+      };
+      const modeOf = (path: string): string => (statSync(path).mode & 0o7777).toString(8);
+      const refusedFor = ([["644", 0o644], ["640", 0o640], ["604", 0o604], ["620", 0o620]] as const).map(([word, mode]) => {
+        const path = at(`at-${word}.jsonl`, mode);
+        const r = run("consolidate.ts", "--url", DEAD, "--dump", path);
+        return { word, path, r, text: readFileSync(path, "utf8"), mode: modeOf(path) };
+      });
+      ok(refusedFor.every(({ word, path, r, text, mode }) => r.code === 2 && r.err.includes(`consolidate.ts: --dump ${path} is a file already there at mode ${word}, which lets its group or others in.`)
+          && r.err.includes(`Make it the owner's alone (chmod 600 ${path})`) && !r.out.includes("  job:") && text === TEXT && mode === word),
+        `consolidate.ts refuses a --dump file already there at mode 644, 640, 604 or 620 before it connects, naming the file, its mode and chmod 600, and leaves its text and mode as they were (${refusedFor.map(({ word, r, text, mode }) => `${word}: exit ${r.code}, ${text === TEXT ? "text kept" : "text changed"}, mode ${mode}; ${(r.err.split("\n").find((l) => l.includes("--dump")) ?? r.err.split("\n")[0]).slice(0, 90)}`).join(" | ")})`);
+      // A link to such a file: the append writes through it, so its target's mode is the one read.
+      const target = at("target.jsonl", 0o644);
+      const link = join(dumps, "link.jsonl");
+      symlinkSync(target, link);
+      const linked = run("consolidate.ts", "--url", DEAD, "--dump", link);
+      ok(linked.code === 2 && linked.err.includes(`--dump ${link} is a file already there at mode 644`) && readFileSync(target, "utf8") === TEXT && modeOf(target) === "644",
+        `…through a link, whose target's mode is the one the append would meet (exit ${linked.code})`);
+      // A path a shell would split is quoted in the command the refusal gives.
+      const spaced = at("it's spaced.jsonl", 0o644);
+      const quoted = run("consolidate.ts", "--url", DEAD, "--dump", spaced);
+      ok(quoted.code === 2 && quoted.err.includes(`(chmod 600 '${join(dumps, "it'\\''s spaced.jsonl")}')`), `…and names a path with a space or a quote as one shell word in its chmod (exit ${quoted.code}: ${quoted.err.split("\n")[0].slice(0, 160)})`);
+      // Taken as before: each goes on past the run's start refusals to its banner.
+      const owners = at("at-600.jsonl", 0o600);
+      const fresh = join(dumps, "not-yet.jsonl");
+      const takenFor = ([["600", owners], ["not there yet", fresh], ["/dev/null", "/dev/null"]] as const).map(([word, path]) => ({ word, r: run("consolidate.ts", "--url", DEAD, "--dump", path) }));
+      ok(takenFor.every(({ r }) => r.out.includes("  job:") && !r.err.includes("is a file already there")) && readFileSync(owners, "utf8") === TEXT && modeOf(owners) === "600" && !existsSync(fresh),
+        `consolidate.ts takes a --dump file at 600, one not there yet and /dev/null as before: each run goes on to its banner, no file is made or changed (${takenFor.map(({ word, r }) => `${word}: exit ${r.code}, ${r.out.includes("  job:") ? "banner" : "no banner"}; ${r.err.split("\n")[0].slice(0, 80)}`).join(" | ")})`);
+    } finally {
+      rmSync(dumps, { recursive: true, force: true });
+    }
+  }
   const hex = run("extract-entities.ts", "--url", DEAD, "--workers", "0x10");
   ok(hex.code === 2 && /--workers must be a decimal integer >= 1 and <= 2147483647$/m.test(hex.err), `extract-entities.ts refuses a hex --workers, which Number() read as 16 (exit ${hex.code})`);
   const dump = run("extract-entities.ts", "--dump");
