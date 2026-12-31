@@ -133,7 +133,9 @@ const SPACES = stepPattern(/\s+/);
 
 /**
  * oneLine's steps (one-line.ts): every line break a space, the controls cleanForDisplay drops and UNSHOWN's dropped,
- * white space one space, trimmed.
+ * white space one space, trimmed. UNSHOWN itself, not a copy, so the characters no reply quotes (one-line.ts's HIDDEN,
+ * SMD-5257) go here as there, and a joiner is read in the same context: its look around sees the text as it stands
+ * after the breaks and the controls, as oneLine's does.
  */
 function foldLine(f: Folded): Folded {
   f = step(f, BREAKS, literal(" "));

@@ -637,9 +637,10 @@ console.log('▸ a thought that goes on beyond its first words');
 	// Review pass 5: what is asked of a head is what is printed of it. A head of 99 or more characters nobody can see
 	// and then words was a link of an ellipsis alone: the whole head was asked whether it shows anything, and its first
 	// 99 code points were printed. It is named by its id; with a word inside the cut, by that word.
-	const ZWSP = String.fromCodePoint(0x200b);
-	const pastCut = begun({ older_head: `${ZWSP.repeat(150)}Release notes`, older_head_more: true }), inCut = begun({ older_head: `${ZWSP.repeat(98)}Release notes` });
-	assert(pastCut[0] === `The thought begins: ${O}` && inCut[0] === `The thought begins: ${ZWSP.repeat(98)}R…`,
+	// A soft hyphen: a character nobody can see that the cleaner keeps (a zero-width space it drops since SMD-5257).
+	const SHY = String.fromCodePoint(0xad);
+	const pastCut = begun({ older_head: `${SHY.repeat(150)}Release notes`, older_head_more: true }), inCut = begun({ older_head: `${SHY.repeat(98)}Release notes` });
+	assert(pastCut[0] === `The thought begins: ${O}` && inCut[0] === `The thought begins: ${SHY.repeat(98)}R…`,
 		`a head whose words lie past the page's cut, behind characters nobody can see, names the thought by its id, and one with a word inside the cut by that word (${pastCut[0]?.slice(0, 44)} | ${inCut[0]?.slice(-3)})`);
 }
 
