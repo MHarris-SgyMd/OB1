@@ -352,8 +352,8 @@ export async function stampWaiting(fetchImpl: Fetch, base: string, key: string, 
 /** The directory the runner keeps its claim tokens in, beside its secrets. */
 export const claimsDir = (runnerDir: string): string => join(runnerDir, "claims");
 
-/** The token's file path. The id is a uuid from the brain, so it is a safe file name; a stored file's name is never trusted as one. */
-const tokenFile = (dir: string, id: string): string => join(dir, `${id}.json`);
+/** The token's file path. The id is a uuid from the brain, so it is a safe file name; a stored file's name is never trusted as one. Exported for the to-do a rework round run by hand prints (live-round.ts `roundWhere`). */
+export const tokenFile = (dir: string, id: string): string => join(dir, `${id}.json`);
 
 /**
  * Write a claim's token to `<claimsDir>/<id>.json`, owner-only, never through a link. The directory is made 0700 first.

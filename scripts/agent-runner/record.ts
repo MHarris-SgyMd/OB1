@@ -129,10 +129,17 @@ export const SESSION_UNENDED = "unknown";
  * round number is read once, from the list's last entry for it (review pass 3):
  *   - `n`, the round's number, a whole number from 1 (any other makes the rounds unreadable: `readRounds`);
  *   - `run`, the round's own run id, whose record says the rest;
- *   - `readAt`, when the round read its feedback from the PR. Only a round whose push landed (`pushed` `yes`) moves the
- *     feedback's window to it, so feedback made after it is the next round's: a round that pushed nothing acted on
- *     nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2). The latest such round's
- *     time decides; one that doesn't parse holds the ticket rather than fall back to an earlier round's (review pass 3);
+ *   - `readAt`, when the round read its feedback from the PR: a read time, which step 0 starts a killed round's wait
+ *     from (reconcile.ts `settleRoundPush`), never the window's bound;
+ *   - `windowEnd`, where the round's feedback window ended: agent-rework's add as the round was taken (precheck.ts
+ *     `RoundLabels.reworkAt`, Linear's milliseconds, as an ISO time), written beside `readAt` (SMD-5327 PR 2d; "Decided
+ *     by the maintainer, 2026-12-30 (PR 2d)", call 2). The next round's window starts there (rework-reads.ts
+ *     `publishedRun`'s `lastReadAt`), so feedback made after the add and before the round read the PR is the next
+ *     round's (SMD-5551). Absent on an entry written before PR 2d, whose `readAt` stands in. Only a round whose push
+ *     landed (`pushed` `yes`) moves the window, so feedback made after it is the next round's: a round that pushed
+ *     nothing acted on nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2). The
+ *     latest such round's time decides; one that doesn't parse holds the ticket rather than fall back to an earlier
+ *     round's (review pass 3);
  *   - `sessionStarted`, whether its worker session started. Such a round counts toward `limits.reworkRounds`, and so
  *     does one that wrote a head to push, which only a worker's commits make (`readRounds`; SMD-5327 PR 2a review
  *     pass 4). A round that ended before its session (a conflict at the merge, a service not answering) doesn't, nor
@@ -192,7 +199,7 @@ export const SESSION_UNENDED = "unknown";
  *     the entry's words (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2).
  *     Absent on an entry step 0 ended, and on one written before.
  */
-export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; step8End?: true; acted?: true; closed?: true; outcome?: Outcome };
+export type ReworkRound = { n: number; run: string; readAt: string; windowEnd?: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; step8End?: true; acted?: true; closed?: true; outcome?: Outcome };
 
 /**
  * The outcomes a round's run can end with (run.ts `run`'s `end` before its push; round-push.ts `roundPush` at and after
@@ -210,9 +217,9 @@ export const roundEndOutcome = (x: ReworkRound): Outcome | null => (typeof x.out
  * null until the round has read or made it (none made when `main` was already in the head). `step7`, absent until step 7
  * merges a newer `main` into the gated head (round-run.ts `step7Merge`, SMD-5327 PR 2c-2), lists each such merge in
  * turn: that `main`, written before the merge is made, and the merge, null until it is made and held to the runner's.
- * `taken`, the digest of the feedback the round was handed and its window's start (round-run.ts `roundTakenDigest`,
- * written by `roundStart`; SMD-5327 PR 2c-3b review pass 1), to which round-push.ts `roundPush` holds what it is handed;
- * absent on a round's record written before.
+ * `taken`, the digest of the feedback the round was handed and its window's start and, from PR 2d, its end (round-run.ts
+ * `roundTakenDigest`, written by `roundStart`; SMD-5327 PR 2c-3b review pass 1), to which round-push.ts `roundPush`
+ * holds what it is handed; absent on a round's record written before.
  *
  * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both. `classify` and
  * `isPublished` read a round first, and step 0's delete of a token left beside a settled record and its orphan sweep's
@@ -259,7 +266,8 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
  *     when unknown or never written;
- *   - `lastLanded`, the latest counted round whose push landed, whose read time the feedback's window moves to;
+ *   - `lastLanded`, the latest counted round whose push landed, whose window's end (`windowEnd`, else its read time)
+ *     the feedback's window moves to;
  *   - `lastN`, the highest number any entry holds, counted or not (0 when none): the next round's number is past it,
  *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4;
  *     round-run.ts `roundStart` numbers by it).

@@ -218,7 +218,7 @@ export async function selfCheck(): Promise<number> {
     ok(lastAddWrittenOf(olderRewritten, "L-rework") === Date.parse("2026-12-14T13:00:00Z"), "an older add (08:00) written at 13:00, the last add at 12:00: the folded span ends at 13:00");
     ok(has(reasons(olderRewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T12:30:00Z" })]) })), FOLDED), "so a comment at 12:30 there holds the ticket");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T09:00:00Z" })]) })), "no feedback from the maintainer since"), "feedback from before the PR opened is not this round's");
-    ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer since"), "nor from before the last round read its feedback");
+    ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer since the last landed round's window ended (or the PR opened) and up to agent-rework's last add"), "nor from before the last landed round's window ended, the reason saying so in its words since PR 2d");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T12:30:00Z" })]) })), "no feedback from the maintainer since"), "feedback after the label's last add is not vouched for");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", at: null, reviewState: "PENDING" })]) })), "no feedback"), "a review not submitted is left out");
     const lines = pr([item({ kind: "review", body: "", reviewState: "COMMENTED" }), item({ kind: "line", body: "off by one here", path: "a.ts", line: 3 })]);
@@ -531,7 +531,7 @@ export async function selfCheck(): Promise<number> {
     ok(beforeOpening.reasons.length === 1 && beforeOpening.reasons[0].startsWith("no feedback from the maintainer"), `an item a second before the PR's opening second: outside the window (${beforeOpening.reasons.join("; ")})`);
     // Review pass 2: null where the window's start, reached, can't be read.
     const noStart = reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item()], { createdAt: "not a time" }) }), RULES);
-    ok(noStart.since === null && noStart.reasons.some((r) => r.includes("when the last round read its feedback, or the PR opened, can't be read")), `the PR's opening that can't be read, no round landed: held, \`since\` null (${noStart.since}, ${noStart.reasons.join("; ")})`);
+    ok(noStart.since === null && noStart.reasons.some((r) => r.includes("where the last landed round's window ended, or when the PR opened, can't be read")), `the PR's opening that can't be read, no round landed: held, \`since\` null (${noStart.since}, ${noStart.reasons.join("; ")})`);
     // Review pass 2 (the maintainer's call of 2026-12-30, "Clear act wins"): the selection holds on an act and a doubt alike, naming both.
     const actAndDoubt = reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item(), review("2026-12-14T12:00:00Z")], { events: [{ kind: "reopened", at: "2026-12-14T12:30:00Z", actor: LOGIN }] }) }), RULES);
     ok(actAndDoubt.reasons.length === 2 && actAndDoubt.reasons[0].includes("closed or reopened since agent-rework's add") && actAndDoubt.reasons[1].includes("in the same second as agent-rework's add"), `a reopen after the add and an approval in its own second: held, both named (${actAndDoubt.reasons.join("; ")})`);

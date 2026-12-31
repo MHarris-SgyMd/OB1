@@ -17,10 +17,10 @@ import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, readBranchPrs, readClaims,
 import { claimsDir, tokenState } from "./claims.ts";
 import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
-import { branchLookups } from "./precheck.ts";
+import { branchLookups, roundLabelsOf, type RoundLabelIds, type RoundLabels } from "./precheck.ts";
 import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, isRound, readRounds, type RunRecord } from "./record.ts";
-import { reworkFirstReasons, selectRework, type FeedbackItem, type PrEvent, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
-import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
+import { reworkFirstReasons, reworkReasons, selectRework, type FeedbackItem, type PrEvent, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
+import type { BranchPrs, ClaimsRead, Facts, NeighboursRead, Ticket } from "./select.ts";
 
 // ── Published runs, from the runner's records ─────────────────────────────────────────────────────────────────────
 
@@ -39,7 +39,10 @@ export const isPublished = (r: RunRecord): boolean => !isRound(r) && r.pr !== nu
  * `readRounds`; one that ended before its session counts for nothing, SMD-5327). The commit the runner last pushed is
  * the `pushedHead` of the latest such round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later
  * push that may or may not have landed (`maybe`, or a head written with no outcome and no end) is `pushUnsettled`. The
- * latest round whose push landed read the feedback at its `readAt`, or, when that doesn't parse, is `readUnreadable`.
+ * latest round whose push landed ended its feedback's window at its `windowEnd` (agent-rework's add it was taken by,
+ * SMD-5327 PR 2d), where the next window starts (`lastReadAt`), its `readAt` standing in on an entry with none (written
+ * before PR 2d); where that doesn't parse (a `windowEnd` there but no time, or with none a `readAt` no time) it is
+ * `readUnreadable`, never read from the other field.
  * A record with no `rounds` reads as before any round. Its claim's token is kept when claims.ts `tokenState` finds a
  * file at its path, and odd when it finds something else there (review pass 8); CI failed when step 0 recorded runs
  * that didn't pass on that very head, the one last pushed (`ci.failed`, a list of their names); a relabel for a person
@@ -53,10 +56,14 @@ export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpe
   const { counted, unsettled, pushedHead, lastLanded, lastN } = readRounds(r);
   // The feedback's window moves only for a round whose push landed: one that pushed nothing acted on nothing it read, so
   // that feedback is still the next round's (the maintainer's call, review pass 2). Before any such round, the PR's
-  // opening stands in (rework.ts). The latest such round's read time decides: one that doesn't parse holds the ticket
-  // (`readUnreadable`), since an earlier round's would hand the next round feedback that push answered (review pass 3).
-  const readOk = lastLanded !== undefined && typeof lastLanded.readAt === "string" && Number.isFinite(Date.parse(lastLanded.readAt));
-  const readAt = readOk ? lastLanded.readAt : null;
+  // opening stands in (rework.ts). The latest such round's window's end decides, agent-rework's add it was taken by
+  // (`windowEnd`, SMD-5327 PR 2d), so feedback made between that add and the round's read is the next round's (SMD-5551);
+  // an entry written before PR 2d has none, and its read time stands in. One that doesn't parse holds the ticket
+  // (`readUnreadable`), since an earlier round's would hand the next round feedback that push answered (review pass 3),
+  // and a `windowEnd` there but no time is never passed over for the read time, which is later than the add.
+  const bound = lastLanded === undefined ? undefined : lastLanded.windowEnd !== undefined ? lastLanded.windowEnd : lastLanded.readAt;
+  const readOk = lastLanded !== undefined && typeof bound === "string" && Number.isFinite(Date.parse(bound));
+  const readAt = readOk ? (bound as string) : null;
   const readUnreadable = lastLanded !== undefined && !readOk ? lastLanded.n : null;
   return {
     run: r.run,
@@ -370,7 +377,17 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   const board = await readReworkBoard(deps.gql, cfg, sel.initiativeId);
   if (board.reworkLabelId === null) return { tickets: 0, note: board.note, taken: null, verdicts: [] };
   if (!board.tickets.length) return { tickets: 0, note: null, taken: null, verdicts: [] };
+  const world = await reworkWorld(cfg, deps, sel, board.reworkLabelId, board.tickets);
+  const verdicts = selectRework(board.tickets, world.facts, world.rules);
+  return { tickets: board.tickets.length, note: null, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts };
+}
 
+/**
+ * The facts and rules the rework rule reads for `tickets` (`readRework`'s reads, factored out for `readReworkTake`,
+ * SMD-5327 PR 2d): the records; the claims, branches' PRs and open PRs of the tickets that pass the checks before any
+ * read; then each PR's feedback and each ticket's neighbours the rule reaches, read as `readRework` reads them.
+ */
+async function reworkWorld(cfg: Config, deps: ReworkDeps, sel: SelectionReads, reworkLabelId: string, tickets: Ticket[]): Promise<{ facts: ReworkFacts; rules: ReworkRules }> {
   const records = readPublished(deps.state, deps.runnerDir);
   const byTicket = new Map<string, PublishedRun[]>();
   if (!("unreadable" in records)) {
@@ -384,10 +401,9 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   // Only a ticket that passes the checks before any read (rework.ts reworkFirstReasons) has its work read: one held by
   // its labels, its board state or its published run asks the brain and GitHub nothing (review pass 2). The
   // runner's holder doesn't enter those checks.
-  const labelIds = { reworkLabelId: board.reworkLabelId, readyLabelId: sel.readyLabelId, handedBackLabelId: sel.handedBackLabelId };
+  const labelIds = { reworkLabelId, readyLabelId: sel.readyLabelId, handedBackLabelId: sel.handedBackLabelId };
   const firstRules = reworkRulesOf(cfg, labelIds, null);
-  const ids = board.tickets.filter((t) => { const f = reworkFirstReasons(t, published(t.identifier), firstRules); return f.run !== null && f.reasons.length === 0; }).map((t) => t.identifier);
-
+  const ids = tickets.filter((t) => { const f = reworkFirstReasons(t, published(t.identifier), firstRules); return f.run !== null && f.reasons.length === 0; }).map((t) => t.identifier);
   // The claims of rework tickets the selection didn't read; with claims unreadable there, they are here too.
   const extra = ids.filter((id) => !sel.candidates.includes(id));
   const extraRead = sel.claimsNote !== null ? { unreadable: sel.claimsNote } : extra.length ? await readClaims(deps.fetch, cfg, deps.keys.brain, extra) : new Map<string, ClaimsRead>();
@@ -425,12 +441,12 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   // tickets' neighbours, then on what those reads answered.
   const askedPrs = new Set<number>();
   const notYet = "not read yet";
-  selectRework(board.tickets, { ...base, feedback: (n) => (askedPrs.add(n), { unread: notYet }), neighbours: () => ({ notRun: notYet }) }, rules);
+  selectRework(tickets, { ...base, feedback: (n) => (askedPrs.add(n), { unread: notYet }), neighbours: () => ({ notRun: notYet }) }, rules);
   const feedback = new Map<number, PrFeedback | { unread: string }>();
   for (const n of askedPrs) feedback.set(n, await readFeedback(deps.fetch, cfg, deps.keys.github, n));
   const feedbackOf = (n: number): PrFeedback | { unread: string } => feedback.get(n) ?? { unread: "not read" };
   const askedNear = new Set<string>();
-  selectRework(board.tickets, { ...base, feedback: feedbackOf, neighbours: (id) => (askedNear.add(id), { notRun: notYet }) }, rules);
+  selectRework(tickets, { ...base, feedback: feedbackOf, neighbours: (id) => (askedNear.add(id), { notRun: notYet }) }, rules);
   const near: Map<string, NeighboursRead> = askedNear.size ? await readNeighbours(deps.fetch, cfg, deps.keys.brain, [...askedNear]) : new Map();
   // Whether a PR is open, only for a neighbour's published run whose live whole-ticket claim the runner holds.
   const reads = cfg.githubAppSlug ? prReads({ fetch: deps.fetch, app: { repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, token: deps.keys.github }) : null;
@@ -447,6 +463,55 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
     const got = reads ? await reads.pr(run.pr, run.branch) : null;
     run.prOpen = got && got.ok ? got.state === "open" : null;
   }
-  const verdicts = selectRework(board.tickets, { ...base, feedback: feedbackOf, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } }, rules);
-  return { tickets: board.tickets.length, note: null, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts };
+  return { facts: { ...base, feedback: feedbackOf, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } }, rules };
+}
+
+/**
+ * A rework ticket taken for a round run by hand (SMD-5327 PR 2d; `live-run.ts --rework`): its row on the rework board,
+ * its one published run, the PR, the feedback the round is handed and its window's start (`since`), agent-rework's last
+ * add (`lastAdd`, ms), the labels it is taken with (precheck.ts `roundLabelsOf`, read from the same row, kept in memory
+ * to step 8), the labels' ids, and the feedback counted by kind.
+ */
+export type ReworkTake = { row: Ticket; run: PublishedRun; pr: number; items: FeedbackItem[]; since: string; lastAdd: number; labels: RoundLabels; ids: RoundLabelIds; feedback: { comments: number; reviews: number; lines: number } };
+
+/**
+ * The named ticket judged for a round by the full rework rule, alone (SMD-5327 PR 2d): the rework board read, the
+ * ticket's row found on it, and `readRework`'s reads (`reworkWorld`) made over that one ticket, then rework.ts
+ * `reworkReasons` on it, so it is never ranked against another rework ticket (a round run by hand names its ticket).
+ * The pair label is the one the row carries (agent-ready with no agent-handed-back, or step 0's relabel for a CI
+ * failure), and the labels' times are read from that row (precheck.ts `roundLabelsOf`). Answers `code` 1 for a read
+ * that failed (the board, the label's note, or a read of the rule's that throws), 2 for a ticket the rule holds, every
+ * reason at once. Reads only, as `readRework` does.
+ */
+export async function readReworkTake(cfg: Config, deps: ReworkDeps, sel: SelectionReads, ticketId: string): Promise<{ ok: true; take: ReworkTake } | { ok: false; code: 1 | 2; message: string }> {
+  let board: Awaited<ReturnType<typeof readReworkBoard>>;
+  try {
+    board = await readReworkBoard(deps.gql, cfg, sel.initiativeId);
+  } catch (e) {
+    return { ok: false, code: 1, message: `reading the rework board failed: ${String((e as Error)?.message ?? e)}` };
+  }
+  if (board.reworkLabelId === null) return { ok: false, code: 1, message: `the agent-rework label can't be read: ${board.note ?? "no such label"}` };
+  const row = board.tickets.find((t) => t.identifier === ticketId);
+  if (row === undefined) return { ok: false, code: 2, message: `${ticketId} is not an open ticket of the board labelled agent-rework, so no round takes it` };
+  // Its reads throw where GitHub or the brain answers what can't be read (`readBranchPrs`, `readClaims`), as `dryRun`
+  // catches `readRework`'s: a read that failed, code 1 (review pass 1).
+  let world: Awaited<ReturnType<typeof reworkWorld>>;
+  try {
+    world = await reworkWorld(cfg, deps, sel, board.reworkLabelId, [row]);
+  } catch (e) {
+    return { ok: false, code: 1, message: `the rework reads for ${ticketId} failed: ${String((e as Error)?.message ?? e)}` };
+  }
+  const r = reworkReasons(row, world.facts, world.rules);
+  if (r.reasons.length) return { ok: false, code: 2, message: `${ticketId} isn't taken for a round: ${r.reasons.join("; ")}` };
+  if (r.run === null || r.lastAdd === null || r.since === null || r.pr === null) return { ok: false, code: 2, message: `${ticketId} isn't taken for a round: the rework rule gave no reason, and no published run, add or window` };
+  const ready = row.labelIds.includes(sel.readyLabelId);
+  const handed = row.labelIds.includes(sel.handedBackLabelId);
+  // The rule refused both and neither (rework.ts `reworkLabelReasons`), so one is on.
+  const pair = ready && !handed ? "ready" : "handed-back";
+  const ids: RoundLabelIds = { reworkLabelId: board.reworkLabelId, readyLabelId: sel.readyLabelId, handedBackLabelId: sel.handedBackLabelId, maintainerId: cfg.maintainerLinearId };
+  const labels = roundLabelsOf(row, pair, ids);
+  if (labels === null) return { ok: false, code: 2, message: `${ticketId} isn't taken for a round: when its labels were added can't be read from its history` };
+  if (labels.reworkAt !== r.lastAdd) return { ok: false, code: 2, message: `${ticketId} isn't taken for a round: agent-rework's add the labels read (${labels.reworkAt}) isn't the one the rule read (${r.lastAdd})` };
+  const count = (k: FeedbackItem["kind"]): number => r.items.filter((i) => i.kind === k).length;
+  return { ok: true, take: { row, run: r.run, pr: r.pr, items: r.items, since: r.since, lastAdd: r.lastAdd, labels, ids, feedback: { comments: count("comment"), reviews: count("review"), lines: count("line") } } };
 }

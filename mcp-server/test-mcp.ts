@@ -28,7 +28,7 @@ import { createRestApp } from "../server-portable/rest/app.ts";
 import * as say from "../server-portable/render.ts";
 import { mcpLine } from "../server-portable/test-support.ts";
 import { visibleToolNames } from "../server-portable/tools.ts";
-import { REVOKED_MESSAGE, BUSY_MESSAGE, MIRROR_WORDS, revisionOf, parsedBody } from "../server-portable/mcp-edge.ts";
+import { REVOKED_MESSAGE, BUSY_MESSAGE, MIRROR_BODY_CODE, MIRROR_BODY_WORDS, MIRROR_WORDS, revisionOf, parsedBody } from "../server-portable/mcp-edge.ts";
 import type { AgentOutcome } from "../server-portable/agents.ts";
 import { createRestClient } from "../rest-client/index.ts";
 import { argumentsById, createMcpApp, LISTEN_GRANT_ENDED_MESSAGE } from "./app.ts";
@@ -351,6 +351,100 @@ console.log("\n[8] The keyed mirrors and the job routes answer as index.ts's");
   r = await app.fetch(new Request("http://mcp/mcp/jobs/job-8/stream", { headers: { "x-brain-key": "read-raw" } }));
   assert(r.status === 404, `an unknown job's stream: 404 (${r.status})`);
   answer = () => ok({});
+}
+
+console.log("\n[8a] A worker mirror's body (SMD-4461): one that is there and no JSON object is refused REFUSED_MIRROR_BODY, the REST core not asked; an object reaches it as given; none or white space alone is none, as before; a read cut by its client or the stop asks nothing");
+{
+  const { useRequestLog } = await import("../server-portable/telemetry.ts");
+  const said: string[] = [];
+  const before = useRequestLog((l) => said.push(l));
+  const lastLine = () => JSON.parse(said.at(-1) ?? "{}") as Record<string, unknown>;
+  const stopping = { cut: false, drainEnded: false };
+  const mirrorApp = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: () => {}, stop: stopping });
+  const MIRRORS = [["/worker-run", "runWorker"], ["/worker-retry-failed", "retryFailed"], ["/worker-release-leases", "releaseStaleLeases"]] as const;
+  const post = (path: string, init: { body?: BodyInit; signal?: AbortSignal } = {}) =>
+    mirrorApp.fetch(new Request(`http://mcp${path}`, { method: "POST", headers: { "x-brain-key": "write-raw", "content-type": "application/json" }, ...init, ...(init.body instanceof ReadableStream ? { duplex: "half" } : {}) } as RequestInit));
+  const asked = (op: string) => calls.filter((c) => c.name === op).map((c) => c.input);
+  try {
+    answer = () => ok({});
+    // Present and no JSON object: refused in its own words, the REST core not asked, the line `refused` with the code.
+    for (const [path, op] of MIRRORS) {
+      for (const [what, body] of [["truncated JSON", '{"work_type": "embed", "limit": 5'], ["an array", "[1]"], ["a string", '"embed"'], ["null", "null"], ["a number", "5"], ["text that is no JSON", "work_type=embed"]] as const) {
+        calls.length = 0;
+        const r = await post(path, { body });
+        const got = await r.json() as Record<string, unknown>;
+        const line = lastLine();
+        assert(r.status === 400 && same(got, { error: MIRROR_BODY_WORDS, code: MIRROR_BODY_CODE }) && asked(op).length === 0 && line.outcome === "refused" && line.code === MIRROR_BODY_CODE && line.route === path && line.status === 400,
+          `${path} sent ${what}: 400 ${MIRROR_BODY_CODE}, the REST core not asked, its line \`refused\` with the code (${r.status} ${JSON.stringify(got)}; ${asked(op).length} asked; ${said.at(-1)})`);
+      }
+    }
+    // A well-formed body: the REST core asked with it as given.
+    const given: [string, string, Record<string, unknown>][] = [
+      ["/worker-run", "runWorker", { work_type: "embed", dry_run: true, limit: 5 }],
+      ["/worker-retry-failed", "retryFailed", { work_type: "embed" }],
+      ["/worker-release-leases", "releaseStaleLeases", { work_type: "embed", worker_id: "w-1", include_live: true }],
+    ];
+    for (const [path, op, body] of given) {
+      calls.length = 0;
+      const r = await post(path, { body: JSON.stringify(body) });
+      await r.text();
+      assert(r.status === 200 && same(asked(op), [body]) && lastLine().outcome === "ok", `${path} sent ${JSON.stringify(body)}: the REST core asked with it as given (${r.status}; ${JSON.stringify(asked(op))})`);
+    }
+    // …behind one byte-order mark, as the runtime's json() read it.
+    calls.length = 0;
+    const marked = await post("/worker-run", { body: String.fromCharCode(0xfeff) + JSON.stringify({ work_type: "embed", dry_run: true }) });
+    await marked.text();
+    assert(marked.status === 200 && same(asked("runWorker"), [{ work_type: "embed", dry_run: true }]), `/worker-run sent an object behind a byte-order mark: asked with it (${marked.status}; ${JSON.stringify(asked("runWorker"))})`);
+    // No body, an empty one, or white space alone: none, as it always was — release-leases' every pool, the others' empty work type.
+    const empty: [string, string, Record<string, unknown>][] = [
+      ["/worker-run", "runWorker", { work_type: "", dry_run: false }],
+      ["/worker-retry-failed", "retryFailed", { work_type: "" }],
+      ["/worker-release-leases", "releaseStaleLeases", { include_live: false }],
+    ];
+    for (const [path, op, input] of empty) {
+      for (const [what, body] of [["no body", undefined], ["an empty body", ""], ["white space alone", " \n\t "]] as const) {
+        calls.length = 0;
+        const r = await post(path, body === undefined ? {} : { body });
+        await r.text();
+        assert(r.status === 200 && same(asked(op), [input]), `${path} sent ${what}: none, the REST core asked as before (${r.status}; ${JSON.stringify(asked(op))})`);
+      }
+    }
+    // A read that fails: refused, the REST core not asked.
+    const cutStream = (cut: (ctl: ReadableStreamDefaultController<Uint8Array>) => void) => new ReadableStream<Uint8Array>({ start(ctl) { ctl.enqueue(new TextEncoder().encode('{"work_type": "em')); cut(ctl); } });
+    for (const [path, op] of MIRRORS) {
+      calls.length = 0;
+      const r = await post(path, { body: cutStream((ctl) => ctl.error(new Error("the read failed"))) });
+      const got = await r.json().catch(() => null) as Record<string, unknown> | null;
+      assert(r.status === 400 && got?.code === MIRROR_BODY_CODE && asked(op).length === 0 && lastLine().outcome === "refused" && lastLine().code === MIRROR_BODY_CODE,
+        `${path} whose body's read fails: 400 ${MIRROR_BODY_CODE}, the REST core not asked (${r.status}; ${asked(op).length} asked; ${said.at(-1)})`);
+    }
+    // Cut mid-upload by its client going: nothing asked, the line `abandoned`.
+    for (const [path, op] of MIRRORS) {
+      calls.length = 0;
+      const leaving = new AbortController();
+      const r = await post(path, { signal: leaving.signal, body: cutStream((ctl) => queueMicrotask(() => { leaving.abort(); ctl.error(new Error("the client went")); })) });
+      await r.text().catch(() => "");
+      assert(asked(op).length === 0 && lastLine().outcome === "abandoned" && lastLine().route === path, `${path} whose client goes mid-upload: the REST core not asked, its line \`abandoned\` (${r.status}; ${asked(op).length} asked; ${said.at(-1)})`);
+    }
+    // …and by the server's stop: nothing asked, the line `cut`. A body cut to nothing is not read as none.
+    for (const [path, op] of MIRRORS) {
+      for (const [what, stream] of [
+        ["part of an object", () => cutStream((ctl) => queueMicrotask(() => { stopping.cut = true; ctl.error(new Error("the stop closed it")); }))],
+        ["nothing of it", () => new ReadableStream<Uint8Array>({ start(ctl) { queueMicrotask(() => { stopping.cut = true; ctl.close(); }); } })],
+      ] as const) {
+        calls.length = 0;
+        stopping.cut = false;
+        const r = await post(path, { body: stream() });
+        await r.text().catch(() => "");
+        stopping.cut = false;
+        assert(asked(op).length === 0 && lastLine().outcome === "cut" && lastLine().route === path, `${path} cut by the stop with ${what} read: the REST core not asked, its line \`cut\` (${r.status}; ${asked(op).length} asked; ${said.at(-1)})`);
+      }
+    }
+  } finally {
+    stopping.cut = false;
+    useRequestLog(before);
+    answer = () => ok({});
+  }
 }
 
 console.log("\n[8b] Review pass 1: a capture key's capture, a reply that cannot be said, the tools' order, /health's first key, the mirrors' deadline, a job poll's fault");
