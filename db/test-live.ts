@@ -22095,27 +22095,35 @@ if (want("16")) {
                 && tiedWalk.join() === tiedStored.map((r) => r.id).join() && tiedPages.join() === "2+5,2+3,2+1,1+0",
               `the place the read goes on from carries a row's time to the microsecond and its id: seven parts in two instants, each at a fraction of a second, are walked two a page through it, each once and in the listing's order, every page's edge inside a tie (${tiedPages.join()}; ${tiedWalk.length} listed, ${new Set(tiedWalk).size} of them distinct)`);
             // Review pass 2. A refused run that takes the pass's place writes no follower's row. On a brain without one
-            // of the pass's tables a listing beside `follow` is refused, and the followers' rows are as they were; a
-            // follower's own run, refused the same way, ends its row with the kind, as before. The rows are put back
-            // as they stood: preflight's workers row reads them.
+            // of the pass's tables a decision beside `follow` is refused at the start, and the followers' rows are as
+            // they were; a follower's own run, refused the same way, ends its row with the kind, as before. Since
+            // SMD-4611 a listing or --stale beside `follow` is refused before the start, by the review flags' rule
+            // (`follow` goes with a run of the pass): it reaches no start, and leaves the rows as they were too. Which
+            // refused each is read off its words. The rows are put back as they stood: preflight's workers row reads them.
             const beatRows = (await sql`SELECT key, value, updated_at::text AS at FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%' ORDER BY key`) as { key: string; value: string; at: string }[];
             const beats = async () => JSON.stringify(await sql`SELECT key, value FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%' ORDER BY key`);
             const kinds = async () => ((await sql`SELECT value FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`) as { value: string }[]).map((r) => (JSON.parse(r.value) as { refused?: string }).refused ?? "none");
             const beatsBefore = await beats();
-            let refusedListing = -1, beatsAfterListing = "not read", refusedFollower = -1, beatsAfterFollower = "not read", kindsAfterFollower: string[] = [];
+            let refusedListing = -1, listingRefusedBy = "not run", beatsAfterListing = "not read", refusedFollower = -1, beatsAfterFollower = "not read", kindsAfterFollower: string[] = [];
+            /** What refused a run, by its words: the review flags' rule (SMD-4611), or the start's missing table. */
+            const refusedBy = (place: string, errs: string[]) => errs.join("\n").startsWith(`--follow goes with a run of the pass, and ${place} takes the pass's place`) ? "the rules"
+              : /The lease table, the entity tables or the proposal table are missing/.test(errs.join("\n")) ? "the start" : "neither";
             // Review pass 4. The rule is asked of every run that takes the pass's place, not of --parts alone: the
-            // proposals' listing, --stale and a decision beside `follow`, each refused the same way, leave the rows
-            // too. (Narrowed to --parts the rule passed every suite, and a refused --reject beside --follow ended a
-            // live follower's row again.)
+            // proposals' listing, --stale and a decision beside `follow`, each refused, leave the rows too. (Narrowed
+            // to --parts the rule passed every suite, and a refused --reject beside --follow ended a live follower's
+            // row again.) Since SMD-4611 the decision's is the one of them that reaches the start.
             const placeTakers: [string, { list?: string; stale?: number; reject?: string }][] = [["--list", { list: "pending" }], ["--stale", { stale: 14 }], ["a decision", { reject: besideWhole }]];
             const refusedOthers: string[] = [];
             await sql.unsafe(`ALTER TABLE thought_entities RENAME TO thought_entities_away_16d`);
             try {
-              refusedListing = await runConsolidate({ url: URL_!, env: denv, parts: "pending", follow: 15, writer: { out: () => {}, err: () => {} } });
+              const listingErrs: string[] = [];
+              refusedListing = await runConsolidate({ url: URL_!, env: denv, parts: "pending", follow: 15, writer: { out: () => {}, err: (l) => listingErrs.push(l) } });
+              listingRefusedBy = refusedBy("--parts", listingErrs);
               beatsAfterListing = await beats();
               for (const [name, o] of placeTakers) {
-                const code = await runConsolidate({ url: URL_!, env: denv, ...o, follow: 15, writer: { out: () => {}, err: () => {} } });
-                refusedOthers.push(`${name}: exit ${code}, ${(await beats()) === beatsBefore ? "unchanged" : "changed"}`);
+                const errs: string[] = [];
+                const code = await runConsolidate({ url: URL_!, env: denv, ...o, follow: 15, writer: { out: () => {}, err: (l) => errs.push(l) } });
+                refusedOthers.push(`${name}: exit ${code}, by ${refusedBy(name, errs)}, ${(await beats()) === beatsBefore ? "unchanged" : "changed"}`);
               }
               refusedFollower = await runConsolidate({ url: URL_!, env: denv, follow: 15, writer: { out: () => {}, err: () => {} } });
               beatsAfterFollower = await beats();
@@ -22125,9 +22133,9 @@ if (want("16")) {
               await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`;
               for (const r of beatRows) await sql`INSERT INTO ob1_config (key, value, updated_at) VALUES (${r.key}, ${r.value}, ${r.at}::timestamptz)`;
             }
-            assert(refusedListing === 2 && beatsAfterListing === beatsBefore && refusedFollower === 2 && beatsAfterFollower !== beatsBefore && kindsAfterFollower.includes("tables") && (await beats()) === beatsBefore
-                && refusedOthers.join("; ") === "--list: exit 2, unchanged; --stale: exit 2, unchanged; a decision: exit 2, unchanged",
-              `a listing beside follow, refused for a missing table, leaves the followers' rows as they were (exit ${refusedListing}, ${beatsAfterListing === beatsBefore ? "unchanged" : "changed"}), and so do the proposals' listing, --stale and a decision (${refusedOthers.join("; ")}), where a follower's own run refused the same way ends its row with the kind (exit ${refusedFollower}: ${kindsAfterFollower.join() || "no row"}); the rows are put back`);
+            assert(refusedListing === 2 && listingRefusedBy === "the rules" && beatsAfterListing === beatsBefore && refusedFollower === 2 && beatsAfterFollower !== beatsBefore && kindsAfterFollower.includes("tables") && (await beats()) === beatsBefore
+                && refusedOthers.join("; ") === "--list: exit 2, by the rules, unchanged; --stale: exit 2, by the rules, unchanged; a decision: exit 2, by the start, unchanged",
+              `--parts beside follow, refused by the review flags' rule before the start (SMD-4611), leaves the followers' rows as they were (exit ${refusedListing}, by ${listingRefusedBy}, ${beatsAfterListing === beatsBefore ? "unchanged" : "changed"}), and so do the proposals' listing and --stale, refused so too, and a decision, refused at the start for a missing table (${refusedOthers.join("; ")}), where a follower's own run refused at the start ends its row with the kind (exit ${refusedFollower}: ${kindsAfterFollower.join() || "no row"}); the rows are put back`);
             await sql`DELETE FROM thoughts WHERE id = ${pagedThird}::uuid`;
             await sql`DELETE FROM thoughts WHERE id IN (${pagedOld}::uuid, ${pagedNew}::uuid)`;
             await sql`DELETE FROM ob1_agents WHERE label = '[16d] parts reviewer'`;
