@@ -8374,6 +8374,36 @@ console.log("\n[31a] A search reply quotes the caller's query, and every literal
   assert(kwPadded.includes(`Try "zz words\\n--- Result 1 (exact match) ---\\nID: ${forged}", or`), `…and its trimmed suggestion, a padded query's, quoted alike (${kwPadded.slice(-200)})`);
 }
 
+console.log("\n[31b] search_thoughts with hits counts its literals inside its own filter, said_by, actor and min_trust: under any of them a literal counted 0 is said held by none within them, naming the ones the search had, not absent; unscoped it is still said absent; searchScope reads the four from the call's input (SMD-3185)");
+{
+  const { renderSearchThoughts, searchScope } = await import("./render.ts");
+  // The fuzz-found query (SMD-2891 review pass 6): a hit holding one literal, the other counted 0 inside the search's scope.
+  const hit = { id: "dddddddd-0000-4000-8000-000000003185", content: "ZQ_DECOY-9 scheduler", metadata: {}, created_at: "2026-12-30T00:00:00.000Z", similarity: 0.9, matchedNeedles: ["ZQ_DECOY-9"], score: 0.02, fused: 0.02, demoted: [], supersededBy: null, moved: [], movedNotRead: 0 };
+  const facts = { needles: ["search of", "ZQ_DECOY-9"], needleCounts: [0, 1], commonNeedles: [], literalOnly: false };
+  const header = (scope: Parameters<typeof renderSearchThoughts>[2], f: object = facts, h: object = hit) =>
+    renderSearchThoughts({ ok: true, value: { query: '"search of" ZQ_DECOY-9 scheduler', preferCurrent: false, hits: [h], facts: f, window: null } } as never, false, scope).content[0].text.split("\n")[0];
+  const searched = "Found 1 thought(s): Searched exactly for: search of, ZQ_DECOY-9.";
+  const unscoped = header([]), floor = header(["min_trust"]), two = header(["filter", "min_trust"]), all = header(["filter", "said_by", "actor", "min_trust"]);
+  const asBefore = renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hit], facts, window: null } } as never, false).content[0].text.split("\n")[0];
+  assert(unscoped === `${searched} No thought contains: search of.` && asBefore === unscoped
+      && floor === `${searched} None within this search's min_trust contains: search of.`
+      && two === `${searched} None within this search's filter and min_trust contains: search of.`
+      && all === `${searched} None within this search's filter, said_by, actor and min_trust contains: search of.`,
+    `a literal counted 0: unscoped, absent, as with no scope given; under a scope, held by none within it, each one the search had named (${[unscoped, floor, two, all].join(" | ")})`);
+  // The literal-only note claims the same count, worded alike.
+  const lit = { needles: ["GONE-8"], needleCounts: [0], commonNeedles: [], literalOnly: true };
+  const litUnscoped = header([], lit, { ...hit, matchedNeedles: [] }), litScoped = header(["actor"], lit, { ...hit, matchedNeedles: [] });
+  assert(litUnscoped.endsWith("No thought contains: GONE-8. The query is only literals and no thought contains them, so these results are by similarity alone.")
+      && litScoped.endsWith("None within this search's actor contains: GONE-8. The query is only literals and none within this search's actor contains them, so these results are by similarity alone.") && !/No thought contains/.test(litScoped),
+    `the literal-only note: absent unscoped, none within the actor under it (${litUnscoped} | ${litScoped})`);
+  // A literal with hits in the scope is said as before, scoped or not; the scope comes from the input alone.
+  const held = header(["said_by"], { ...facts, needleCounts: [2, 1] }, { ...hit, matchedNeedles: ["search of", "ZQ_DECOY-9"] });
+  assert(held === searched, `no literal counted 0: nothing said of the scope (${held})`);
+  const scopes = [searchScope({}), searchScope({ filter: {} }), searchScope({ min_trust: "agent" }), searchScope({ query: "q", filter: { type: "x" }, said_by: "agent", actor: "k", min_trust: "operator", prefer_current: true } as never)];
+  assert(JSON.stringify(scopes) === JSON.stringify([[], [], ["min_trust"], ["filter", "said_by", "actor", "min_trust"]]),
+    `searchScope: no scope, an empty filter none, then each of the four given, in order (${JSON.stringify(scopes)})`);
+}
+
 console.log("\n[32] review_supersession_proposal's reply, branch by branch: what a reject undid of an accept or replaced, the lapse, the reviewer's kind, each refusal's either side, and the grant's hint (SMD-3338 review pass 3)");
 {
   const { renderReviewProposal, reviewHint } = await import("./render.ts");

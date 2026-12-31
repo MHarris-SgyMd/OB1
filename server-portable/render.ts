@@ -1412,6 +1412,23 @@ const queryQuoted = (q: string): string => JSON.stringify(q).replace(UNSHOWN, he
  */
 const needleList = (needles: readonly string[]): string => needles.map(oneLine).join(", ");
 
+/**
+ * Which of the four that narrow a search a search_thoughts call had (SMD-3185): a filter with a key in it, said_by, actor
+ * and min_trust, in that order. A hit's facts are counted inside them, since 075's hybrid counts its literals with the
+ * filter and min_trust applied, so a literal counted 0 under any of them is held by none within the search: it may still
+ * be held outside, and the reply says which of the four it was counted inside. An empty filter narrows nothing, as
+ * core/reads.ts reads it.
+ */
+export type SearchScope = "filter" | "said_by" | "actor" | "min_trust";
+export const searchScope = (asked: { filter?: unknown; said_by?: unknown; actor?: unknown; min_trust?: unknown }): SearchScope[] => [
+  ...(typeof asked.filter === "object" && asked.filter !== null && Object.keys(asked.filter).length > 0 ? ["filter" as const] : []),
+  ...(asked.said_by !== undefined ? ["said_by" as const] : []),
+  ...(asked.actor !== undefined ? ["actor" as const] : []),
+  ...(asked.min_trust !== undefined ? ["min_trust" as const] : []),
+];
+/** A search's scope in words, the four as their inputs are named: "said_by", "filter and min_trust", "filter, actor and min_trust". */
+const scopeWords = (scope: readonly SearchScope[]): string => scope.length < 2 ? scope.join("") : `${scope.slice(0, -1).join(", ")} and ${scope[scope.length - 1]}`;
+
 /** A count of thoughts in words; a text match's bounded count past its page is "more than" it (SMD-2891, review pass 8). */
 const thoughtCount = (n: number) => n > TEXT_PAGE ? `more than ${TEXT_PAGE} thoughts` : `${n} thought${n === 1 ? "" : "s"}`;
 
@@ -1522,7 +1539,11 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unk
   );
 }
 
-export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPreferCurrent: boolean): Reply {
+/**
+ * search_thoughts' reply. `scope` is which of the filter, said_by, actor and min_trust the call had (searchScope, from
+ * its input, SMD-3185): a hit's counts are counted inside them, so the reply words a literal counted 0 by them.
+ */
+export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPreferCurrent: boolean, scope: readonly SearchScope[] = []): Reply {
   const marks = factsOfReply(o, (v) => v.hits);
   return render(o, (v) => {
     const { query, hits: data, facts, vectorFailed } = v;
@@ -1540,8 +1561,9 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
         // A literal some thought holds that matched nothing here: the probe is
         // unfiltered and an exact hit clears any threshold, so its thoughts are
         // outside the search's filter, said_by, actor or min_trust. Said only
-        // without a vector: with one, a scoped count is SMD-3185's to word, and
-        // the provider up changes nothing here (review pass 10).
+        // without a vector: with one, the provider up changes nothing here
+        // (review pass 10). These counts are the probe's, unscoped; a hit's are
+        // scoped, and worded so below (SMD-3185).
         const outside = literal ? facts.needles.map((n, i) => [n, facts.needleCounts[i]] as const).filter(([, c]) => c > 0) : [];
         if (outside.length) why.push(`Held only by thoughts outside this search's filter, said_by, actor or min_trust: ${outside.map(([n, c]) => `${oneLine(n)} (in ${thoughtCount(c)})`).join(", ")}.`);
         if (facts.commonNeedles.length) why.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${needleList(facts.commonNeedles)} — use search_thoughts_keyword to page through them.`);
@@ -1574,6 +1596,11 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     // once reported as "no thought contains" (review pass).
     const absent = head.needles.filter((n, i) => head.needleCounts[i] === 0);
     const truncated = head.needles.filter((n, i) => head.needleCounts[i] > 0 && !matchedAny.has(n));
+    // A hit's counts are the search's own scope's (SMD-3185): under a filter, said_by, actor or min_trust a 0 says no
+    // thought within them holds the literal, and nothing of the rest of the brain. Said as that, naming the ones the
+    // search had; an unscoped 0 is the brain's, absent. (Declined, the maintainer's call: a further read for the
+    // unscoped count.)
+    const within = scope.length ? `within this search's ${scopeWords(scope)}` : null;
     const notes: string[] = literal ? [literal] : [];
     // A text match (review pass 5): no ranking for prefer_current to demote in, and a count past the limit said, as a literal's is.
     const asText = vectorFailed?.matched === "text";
@@ -1586,7 +1613,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       ? `It is in ${thoughtCount(head.needleCounts[0])}; these ${data.length} are ${reranked ? `drawn from the newest the scan found and ordered by priority_weight` : `the newest of the first ${TEXT_PAGE + 1} the scan found`}, not of all — page with search_thoughts_keyword.`
       : `It is in ${thoughtCount(head.needleCounts[0])}; these are ${reranked ? `${data.length} of the newest, ordered by priority_weight` : `the newest ${data.length}`} — raise limit or page with search_thoughts_keyword.`);
     if (asText && v.preferCurrent) notes.push(reranked ? "prefer_current does not rank a text match, and priority_weight orders these: a superseded one labelled." : "prefer_current does not rank a text match: these are in its order, a superseded one labelled.");
-    if (absent.length) notes.push(`No thought contains: ${needleList(absent)}.`);
+    if (absent.length) notes.push(`${within ? `None ${within} contains` : "No thought contains"}: ${needleList(absent)}.`);
     if (truncated.length) notes.push(`Outside the top ${data.length}${v.preferCurrent ? " (or demoted past it)" : ""}${v.priority?.min != null ? " (or below min_priority)" : ""}${reranked ? " (or ranked past it by priority)" : ""}: ${truncated.map((n, ) => `${oneLine(n)} (in ${head.needleCounts[head.needles.indexOf(n)]} thought${head.needleCounts[head.needles.indexOf(n)] === 1 ? "" : "s"})`).join(", ")}${v.priority?.min != null ? " — lower min_priority, raise limit" : " — raise limit"} or use search_thoughts_keyword.`);
     if (head.commonNeedles.length) notes.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${needleList(head.commonNeedles)}.`);
     // SMD-3599: claims not read are said, not left to read as none held (review pass 1).
@@ -1619,7 +1646,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
         ? "The query is only literals, so exact matches are ranked first and the rest by similarity."
         : head.commonNeedles.length
           ? `The query is only literals, and too common to match exactly, so these results are by similarity alone${v.preferCurrent ? ", current ones first" : ""}.`
-          : `The query is only literals and no thought contains them, so these results are by similarity alone${v.preferCurrent ? ", current ones first" : ""}.`);
+          : `The query is only literals and ${within ? `none ${within} contains them` : "no thought contains them"}, so these results are by similarity alone${v.preferCurrent ? ", current ones first" : ""}.`);
     }
 
     return `Found ${data.length} thought(s):${notes.length ? ` ${notes.join(" ")}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
