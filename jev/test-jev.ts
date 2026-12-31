@@ -323,9 +323,8 @@ section("[6] ensureModel — fetch the pinned bytes or nothing");
   // A download that fails midway removes its own part and names the file.
   // The stub sends five bytes, then drops the connection itself
   // (server.stop(true) ends in-flight requests). Its stream is left open and
-  // never errored, so the client is expected to read a chunked body cut off
-  // midway and the server to hold no error of its own to print; not yet
-  // measured on a socket when written. An errored stream's error reached the
+  // never errored, so the client reads a chunked body cut off midway and the
+  // server has no error of its own to print. An errored stream's error reached the
   // job log on every run, as an error annotation at this stub, and once as an
   // uncaught error that failed the step after this assert had passed (SMD-3178).
   const flaky = Bun.serve({
