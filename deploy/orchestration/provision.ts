@@ -88,8 +88,8 @@
  *   by n8n's own in the parsed workflow, from its own plugin's credentials
  *   alone.
  * - What a run no longer loads, it unloads: a plugin taken out of
- *   OB1_PLUGINS, a workflow renamed in its file or whose file was deleted, a
- *   plugin gone from the checkout. The workflows are unpublished, told by a
+ *   OB1_PLUGINS, a workflow renamed in its file or whose file and
+ *   declaration were deleted, a plugin gone from the checkout. The workflows are unpublished, told by a
  *   credential a node names (a plugin's own, or the trigger key's) or by a
  *   file's name with one of its node ids, and the credentials deleted, told
  *   by the names this step gives them.
@@ -117,7 +117,7 @@
  * Nothing secret is printed. The eval kit imports this module and provisions
  * through it (evals/orchestration/n8n.ts), so the kit tests these bytes.
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -126,8 +126,9 @@ import { parseEnv } from "../../db/env.ts";
 import { setEnvValue, setEnvValues, singleQuoted } from "../env-file.ts";
 import { hashKey, KEY_HEADERS, parseKeyRecords, type Scope } from "../../server-portable/auth.ts";
 import { shownUrl, splitUserinfo } from "../../server-portable/embed.ts";
+import { DECLARATIONS_FILE, declaredWorkflows, DEFAULT_DEADLINE_S, NOT_A_FILE, unmatchedWorkflows, type DeclaredWorkflows } from "../../server-portable/plugin-workflows.ts";
 import { DEFAULT_TIMEOUT_S, loadPipelines, PIPELINES_FILE, scheduleOf, type Pipeline } from "./runner.ts";
-import { BRAIN_HOST as RUN_HOST, KEY_CREDENTIAL_TYPE, keepsEveryRule, leastFacts, PASSING_TEXT, PLANTED, PLANTED_FACTS, problemText, runCredentialId, TRIGGER_CREDENTIAL_ID, TRIGGER_HEADER, triggerPath, WORKFLOW_FILE, workflowFileProblems, workflowProblems, workflowSetProblems, type WorkflowFacts } from "./workflow-rules.ts";
+import { BRAIN_HOST as RUN_HOST, KEY_CREDENTIAL_TYPE, factsOf, keepsEveryRule, PASSING_TEXT, PLANTED, PLANTED_FACTS, pluginFileProblems, problemText, runCredentialId, TRIGGER_CREDENTIAL_ID, TRIGGER_HEADER, triggerPath, WORKFLOW_FILE, workflowFileProblems, workflowProblems, workflowSetProblems, type WorkflowFacts } from "./workflow-rules.ts";
 
 // The env writer lives in ../env-file.ts, shared with the authorization server's provisioning (SMD-2285); importers of this module keep these names.
 export { setEnvValue, setEnvValues, singleQuoted };
@@ -183,13 +184,14 @@ export type Options = {
 /**
  * A plugin of the checkout, as provisioning reads it (SMD-5502): whether
  * OB1_PLUGINS names it, the entries of its `workflows/` directory with `.json`
- * in their names, and
- * its outside credentials, each in a credential template's shape (`id`,
- * `name`, `type`, `data` with `${NAME}` placeholders). No manifest can declare
- * an outside credential yet (the `workflow` kind, SMD-5503), so pluginsIn
- * gives none, and a workflow that names one is refused.
+ * in their names, what its `workflows.json` declares of them (SMD-5503), and
+ * its outside credentials, each in a
+ * credential template's shape (`id`, `name`, `type`, `data` with `${NAME}`
+ * placeholders). No manifest can declare an outside credential yet
+ * (SMD-5503's third piece), so pluginsIn gives none, and a workflow that
+ * names one is refused.
  */
-export type PluginFiles = { plugin: string; enabled: boolean; files: string[]; credentials?: any[] };
+export type PluginFiles = { plugin: string; enabled: boolean; files: string[]; declared: DeclaredWorkflows; credentials?: any[] };
 
 export type KeyResult = { key: string; minted: boolean; revoked: number; expiresAt: number | null };
 
@@ -710,7 +712,10 @@ export function pluginsIn(dir: string, enabledRaw: string | undefined): PluginFi
     const workflows = join(dir, plugin, "workflows");
     const there = lstatSync(workflows, { throwIfNoEntry: false }) !== undefined;
     if (there && !isDirectory(workflows) && enabled.has(plugin)) throw new Error(`plugins/${plugin}/workflows is not a directory of its own: a plugin's workflows are the files in it, and a link is not followed`);
-    return { plugin, enabled: enabled.has(plugin), files: isDirectory(workflows) ? readdirSync(workflows).filter((f) => /\.json/i.test(f)).sort().map((f) => join(workflows, f)) : [] };
+    // Read for an enabled plugin alone: another's is check 31's to refuse, not this run's.
+    const declarations = join(dir, plugin, DECLARATIONS_FILE);
+    const has = enabled.has(plugin) && lstatSync(declarations, { throwIfNoEntry: false }) !== undefined;
+    return { plugin, enabled: enabled.has(plugin), declared: has && !isRegularFile(declarations) ? NOT_A_FILE : declaredWorkflows(has ? readFileSync(declarations, "utf8") : null), files: isDirectory(workflows) ? readdirSync(workflows).filter((f) => /\.json/i.test(f)).sort().map((f) => join(workflows, f)) : [] };
   });
 }
 
@@ -782,9 +787,8 @@ const pinnedHost = (data: any): string | undefined => (data?.allowedHttpRequestD
 /**
  * What the enabled plugins' workflows need, read and refused before anything
  * is written (SMD-5502). Every workflow file of an enabled plugin is read
- * against the rules of workflow-rules.ts, in its words, under the facts
- * provisioning has: the declaration that says least (leastFacts) and, for
- * rule 8, each outside credential with the host n8n itself is told to pin it
+ * against the rules of workflow-rules.ts, in its words, under its
+ * declaration (SMD-5503: a file with none is refused) and, for rule 8, each outside credential with the host n8n itself is told to pin it
  * to. So "unpinned" and "pinned to a host of the stack" are said of n8n's own
  * pin, which is what stops a redirect into the stack (measured on 2.40.6:
  * plugins/README.md, "What the rules do not hold"). The credentials are:
@@ -834,6 +838,12 @@ export function planPluginWorkflows(plugins: readonly PluginFiles[], env: Record
   const holders = new Map<string, string>();
   for (const p of plugins) {
     const at = (file: string) => `plugins/${p.plugin}/workflows/${basename(file)}`;
+    if (p.enabled) {
+      // Said of a plugin with no file too: its declared workflows would otherwise be unloaded, and nothing said (SMD-5503).
+      for (const problem of p.declared.problems) problems.push(`plugins/${p.plugin}/${DECLARATIONS_FILE}: ${problem}`);
+      // A file misnamed is refused for its name below, and not as undeclared too.
+      for (const u of unmatchedWorkflows(p.plugin, p.declared, p.files.map((f) => basename(f)).filter((f) => WORKFLOW_FILE.test(f)))) problems.push(`${u.file === null ? `plugins/${p.plugin}/${DECLARATIONS_FILE}` : at(u.file)}: ${u.what}`);
+    }
     if (!loading.includes(p)) {
       // Not loaded: its workflow files are read only for each one's name and node ids (`known`). A file that cannot be read here is check 31's to refuse, not this run's.
       for (const file of p.files) if (WORKFLOW_FILE.test(basename(file)) && isRegularFile(file)) { try { know(p.plugin, JSON.parse(readFileSync(file, "utf8"))); } catch { /* no workflow to know */ } }
@@ -866,12 +876,13 @@ export function planPluginWorkflows(plugins: readonly PluginFiles[], env: Record
         credentials.push({ plugin: p.plugin, ref: id, c: { name: outsideCredentialName(p.plugin, id), type: String(t.type), data } });
       });
     }
-    const facts: WorkflowFacts = { ...leastFacts(p.plugin), credentials: outside };
     for (const file of p.files) {
       if (!WORKFLOW_FILE.test(basename(file))) { problems.push(`${at(file)}: is not named as a workflow file is: lower-case words and figures joined by single hyphens, a letter first, then .json`); continue; }
       if (!isRegularFile(file)) { problems.push(`${at(file)}: is not a regular file`); continue; }
       const text = readFileSync(file, "utf8");
-      for (const found of workflowFileProblems(text, facts)) problems.push(`${at(file)}: ${problemText(found)}`);
+      const flow = basename(file, ".json");
+      const declaration = Object.hasOwn(p.declared.workflows, flow) ? p.declared.workflows[flow] : undefined;
+      for (const found of pluginFileProblems(text, p.plugin, flow, declaration, DEFAULT_DEADLINE_S, outside)) problems.push(`${at(file)}: ${problemText(found)}`);
       try { flows.push({ plugin: p.plugin, file: at(file), workflow: JSON.parse(text) }); } catch { /* said above: it is not JSON */ }
     }
   }
@@ -1844,11 +1855,30 @@ async function selfCheckIn(scratch: string): Promise<number> {
 
     // SMD-5502: a plugin's workflows, against the fake. The checkout is a scratch directory of plugins.
     const pdir = mkdtempSync(join(tmpdir(), "ob1-provision-plugins-"));
+    const inStepDir = mkdtempSync(join(tmpdir(), "ob1-provision-renamed-"));
     const templateCreds = join(scratch, "check.plugin-creds.json");
     try {
+      // A plugin's workflows.json: a declaration for each of `flows`, each of them `d`.
+      const declares = (name: string, flows: string[], d: unknown = {}) => writeFileSync(join(pdir, name, DECLARATIONS_FILE), JSON.stringify(Object.fromEntries(flows.map((w) => [w, d]))));
+      // A plugin as its author leaves it: each of its files declared, and one whose trigger's path a case has moved
+      // named for the path it is on now (rule 11), handed over from a directory beside the checkout's.
+      const inStep = (p: PluginFiles): PluginFiles => {
+        const files = p.files.map((from) => {
+          let path: string | undefined;
+          try { path = triggerPath(JSON.parse(readFileSync(from, "utf8"))); } catch { return from; }
+          const name = path?.startsWith(`${p.plugin}/`) ? `${path.slice(p.plugin.length + 1)}.json` : "";
+          const to = join(inStepDir, p.plugin, "workflows", name);
+          if (!WORKFLOW_FILE.test(name) || !WORKFLOW_FILE.test(basename(from)) || name === basename(from) || p.files.some((f) => basename(f) === name && triggerPath(JSON.parse(readFileSync(f, "utf8"))) === path)) return from;
+          mkdirSync(dirname(to), { recursive: true });
+          copyFileSync(from, to);
+          return to;
+        });
+        return { ...p, files, declared: declaredWorkflows(JSON.stringify(Object.fromEntries(files.filter((f) => WORKFLOW_FILE.test(basename(f))).map((f) => [basename(f, ".json"), {}])))) };
+      };
       const plugin = (name: string, files: Record<string, string> = {}) => {
         mkdirSync(join(pdir, name, "workflows"), { recursive: true });
         writeFileSync(join(pdir, name, "index.ts"), "");
+        declares(name, ["one-thought"]);
         for (const [name2, text] of Object.entries(files)) writeFileSync(join(pdir, name, "workflows", name2), text);
       };
       const exampleFile = join(pdir, "example", "workflows", "one-thought.json");
@@ -1861,7 +1891,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       const keyX = "x".repeat(64), keyY = "y".repeat(64), trigger = "t".repeat(64);
       const penv: Record<string, string> = { ...base, MCP_ACCESS_KEYS: `run-example:run:${hashKey(keyX)},run-other:run:${hashKey(keyY)},n8n:capture:${hashKey(cap)},laptop:write:${hashKey(wr)}`, OB1_TRIGGER_KEY: trigger, OB1_RUN_KEYS: `example=${keyX} other=${keyY}`, VENDOR_KEY: "v".repeat(40) };
       const prun = (env: Record<string, string>, enabled: string, more: Partial<Options> = {}, change: (p: PluginFiles[]) => PluginFiles[] = (p) => p) =>
-        provision(opts({ ...env, ...file() }, { plugins: change(pluginsIn(pdir, enabled)), ...more }));
+        provision(opts({ ...env, ...file() }, { plugins: change(pluginsIn(pdir, enabled).map(inStep)), ...more }));
       const held = (name: string) => [...f.s.workflows].find(([, w]) => w.name === name);
       const credId = (name: string) => [...f.s.creds].find(([, n]) => n === name)?.[0];
       const published = (name: string) => { const id = held(name)?.[0]; return id !== undefined && f.s.active.has(id); };
@@ -2048,6 +2078,33 @@ async function selfCheckIn(scratch: string): Promise<number> {
       const flowOf = { plugin: "example", file: "plugins/example/workflows/one-thought.json", workflow: JSON.parse(PASSING_TEXT) };
       const placed = placeCredentials(flowOf, new Map([["ob1trigger", { id: "c-t", name: "T" }], ["ob1run:example", { id: "c-r", name: "R" }]]));
       expect("a workflow's credentials are placed from the map it is given, and an id the map lacks is refused, not loaded as it stands", JSON.stringify(placed.nodes.map((x: any) => x.credentials?.httpHeaderAuth ?? null)) === JSON.stringify([{ id: "c-t", name: "T" }, { id: "c-r", name: "R" }, { id: "c-r", name: "R" }, null]) && throws(() => placeCredentials(flowOf, new Map([["ob1trigger", { id: "c-t", name: "T" }]])), /one-thought\.json: node "Fetch the input" names credential "ob1run:example", which provisioning made no credential of plugin example for/) && throws(() => placeCredentials(flowOf, undefined), /names credential "ob1trigger"/));
+      // The declaration's word on a file (SMD-5503). `text` is the whole of workflows.json, or null for none.
+      const underDeclaration = (text: string | null, workflow: any = JSON.parse(PASSING_TEXT)) => {
+        const at = join(pdir, "example", DECLARATIONS_FILE);
+        if (text === null) rmSync(at); else writeFileSync(at, text);
+        if (workflow === null) rmSync(exampleFile); else writeFileSync(exampleFile, JSON.stringify(workflow));
+        try { planPluginWorkflows(pluginsIn(pdir, "example"), penv); return ""; } catch (e) { return (e as Error).message; } finally { declares("example", ["one-thought"]); writeFileSync(exampleFile, PASSING_TEXT); }
+      };
+      const retrying = () => { const w = JSON.parse(PASSING_TEXT); w.nodes[2].retryOnFail = true; return w; };
+      expect("a declared workflow is taken", underDeclaration('{ "one-thought": {} }') === "");
+      expect("one with no declaration is refused, in an empty file and with none", /workflows\/one-thought\.json: is not declared/.test(underDeclaration("{}")) && /is not declared/.test(underDeclaration(null)));
+      expect("a declared workflow with no file is refused, beside one that has its file and alone", /declares workflow "gone", which has no file/.test(underDeclaration('{ "one-thought": {}, "gone": {} }')) && /declares workflow "one-thought", which has no file/.test(underDeclaration('{ "one-thought": {} }', null)));
+      expect("its execution timeout is held to its declared deadline", /past the declaration's deadline of 19 s/.test(underDeclaration('{ "one-thought": { "deadlineSeconds": 19 } }')) && underDeclaration('{ "one-thought": { "deadlineSeconds": 20 } }') === "");
+      const lasting = (s: number) => { const w = JSON.parse(PASSING_TEXT); w.settings.executionTimeout = s; return w; };
+      expect("and to 30 s where it declares none", /past the declaration's deadline of 30 s/.test(underDeclaration('{ "one-thought": {} }', lasting(31))) && underDeclaration('{ "one-thought": {} }', lasting(30)) === "");
+      writeFileSync(join(pdir, "example", "workflows", "Misnamed.json"), PASSING_TEXT);
+      const misnamed = underDeclaration('{ "one-thought": {} }');
+      rmSync(join(pdir, "example", "workflows", "Misnamed.json"));
+      expect(`a file misnamed is refused for its name, once (${misnamed.slice(0, 200)})`, /Misnamed\.json: is not named as a workflow file is/.test(misnamed) && !/is not declared/.test(misnamed));
+      expect("its nodes may retry only where it is declared idempotent", /its declaration is not idempotent/.test(underDeclaration('{ "one-thought": {} }', retrying())) && underDeclaration('{ "one-thought": { "idempotent": true } }', retrying()) === "");
+      const broken = underDeclaration("{ one-thought }", retrying());
+      expect(`declarations that are not JSON are refused, and nothing is said of the files that rests on them (${broken.slice(0, 200)})`, /plugins\/example\/workflows\.json: is not JSON/.test(broken) && !/is not declared|not idempotent/.test(broken));
+      expect("an unsound declaration is said for a plugin with no file, and is not taken for one that says its workflow is not idempotent", /its deadlineSeconds is not a whole number/.test(underDeclaration('{ "one-thought": { "deadlineSeconds": 0 } }', null)) && !/not idempotent/.test(underDeclaration('{ "one-thought": { "deadlineSeconds": 0, "idempotent": true } }', retrying())));
+      expect("the declarations of a plugin not enabled are not read, so one that cannot be read stops no run", pluginsIn(pdir, "example").map((p) => `${p.plugin}:${p.declared.names?.join("+")}`).join() === "bare:,example:one-thought,other:");
+      expect("a plugin not enabled is not refused for its declarations", (() => { writeFileSync(join(pdir, "other", DECLARATIONS_FILE), "{"); try { return !throws(() => planPluginWorkflows(pluginsIn(pdir, "example"), penv), /./); } finally { declares("other", ["one-thought"]); } })());
+      rmSync(join(pdir, "example", DECLARATIONS_FILE)); symlinkSync(join(pdir, "other", DECLARATIONS_FILE), join(pdir, "example", DECLARATIONS_FILE));
+      expect("declarations that are a link are refused", throws(() => planPluginWorkflows(pluginsIn(pdir, "example"), penv), /plugins\/example\/workflows\.json: is not a regular file[^;]*$/) && !throws(() => planPluginWorkflows(pluginsIn(pdir, "other"), penv), /./));
+      rmSync(join(pdir, "example", DECLARATIONS_FILE)); declares("example", ["one-thought"]);
       expect("a plugin listed twice is refused", throws(() => planPluginWorkflows([...pluginsIn(pdir, "example"), ...pluginsIn(pdir, "example")], penv), /plugin example is listed twice/));
 
       reset();
@@ -2094,7 +2151,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       reset(); f.s.listings = 0;
       await provision(opts({ ...base, ...file() }));
       const listed = f.s.listings; f.s.listings = 0;
-      await provision(opts({ ...base, ...file() }, { plugins: [{ plugin: "bare", enabled: true, files: [] }] }));
+      await provision(opts({ ...base, ...file() }, { plugins: [{ plugin: "bare", enabled: true, files: [], declared: declaredWorkflows(null) }] }));
       expect(`a run with no plugin workflow, credential or file to tell by asks n8n for its workflows as often as one that names no plugins (${listed}, ${f.s.listings})`, listed === 1 && f.s.listings === 1);
       reset();
       const bare = await prun({ ...base }, "bare");
@@ -2672,7 +2729,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
         const carried = join(scratch, "check.carried.env");
         writeFileSync(carried, readFileSync(keyFile, "utf8"), { mode: 0o600 });
         f.s.logins = 0; f.s.loginFailsAfter = refusedAfter;
-        const noted = await said(() => provision({ ...opts({ ...penv, ...parseEnv(readFileSync(carried, "utf8")) }, { plugins: pluginsIn(pdir, "example") }), envFile: carried }));
+        const noted = await said(() => provision({ ...opts({ ...penv, ...parseEnv(readFileSync(carried, "utf8")) }, { plugins: pluginsIn(pdir, "example").map(inStep) }), envFile: carried }));
         f.s.loginFailsAfter = Infinity;
         rmSync(carried, { force: true });
         expect(`a run that fails in the plugins' part still says the tag its file carried${refusedAfter === 1 ? ", and that its keys could not be counted" : ""} (${noted.slice(-260)}; ${f.s.logins} sign-ins)`, noted.startsWith(`the plugins' part of the run did not finish, 1 failure(s) — "example: a thought": POST `) && (refusedAfter === 1
@@ -2684,7 +2741,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
         const carried = join(scratch, "check.carried.env");
         writeFileSync(carried, readFileSync(keyFile, "utf8"), { mode: 0o600 });
         f.s.logins = 0; f.s.loginFailsAfter = 1;
-        const alone = await said(() => provision({ ...opts({ ...penv, ...parseEnv(readFileSync(carried, "utf8")) }, { plugins: pluginsIn(pdir, "example") }), envFile: carried }));
+        const alone = await said(() => provision({ ...opts({ ...penv, ...parseEnv(readFileSync(carried, "utf8")) }, { plugins: pluginsIn(pdir, "example").map(inStep) }), envFile: carried }));
         f.s.loginFailsAfter = Infinity;
         rmSync(carried, { force: true });
         expect(`where nothing of the plugins' part failed, a failure to read the old tag's keys is the run's own (${alone.slice(0, 160)})`, alone !== "" && !alone.startsWith("the plugins' part") && /429/.test(alone));
@@ -2692,7 +2749,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       await prun(penv, "example");
       // An enabled plugin whose workflow file has left the checkout: its workflow goes all the same, told by its credential.
       f.s.unpublished.length = 0; f.s.deletedCreds.length = 0;
-      const fileGone = await prun(penv, "example", {}, (p) => p.map((x) => (x.plugin === "example" ? { ...x, files: [] } : x)));
+      const fileGone = await prun(penv, "example", {}, (p) => p.map((x) => (x.plugin === "example" ? { ...x, files: [], declared: declaredWorkflows(null) } : x)));
       expect(`an enabled plugin whose workflow file is gone has its workflow unpublished and its credentials deleted (${f.s.unpublished.join(",")}; ${f.s.deletedCreds.sort().join(",")})`, f.s.unpublished.join() === "example: a thought" && f.s.deletedCreds.sort().join() === "OB1 run trigger,OB1 run — example" && fileGone.steps.includes("unpublished \"example: a thought\": its plugin has no workflow file now") && fileGone.steps.includes("deleted credential \"OB1 run — example\": its plugin has no workflow file now") && fileGone.steps.includes("deleted credential \"OB1 run trigger\": no plugin's workflow is loaded"));
       // Every plugin off, with no key in the env. One workflow names no credential n8n still holds, both of its having
       // been deleted by hand: it is told by its file, the name with a node id. The other's plugin's directory is gone:
@@ -2729,16 +2786,16 @@ async function selfCheckIn(scratch: string): Promise<number> {
       reset();
       f.s.creds.set("gone-run", "OB1 run — gone");
       f.s.workflows.set("orphan", { name: "Left behind", nodes: [{ id: "o1", name: "x", credentials: { httpHeaderAuth: { id: "gone-run" } } }] }); f.s.active.add("orphan");
-      await provision(opts({ ...base, ...file() }, { plugins: [{ plugin: "bare", enabled: true, files: [] }] }));
+      await provision(opts({ ...base, ...file() }, { plugins: [{ plugin: "bare", enabled: true, files: [], declared: declaredWorkflows(null) }] }));
       expect(`a workflow is told by a credential where the checkout holds no workflow file (${f.s.unpublished.join(",")}; ${f.s.deletedCreds.join(",")})`, f.s.unpublished.join() === "Left behind" && f.s.deletedCreds.join() === "OB1 run — gone");
       reset();
       writeFileSync(exampleFile, PASSING_TEXT);
 
       // The rules' own planted cases, each as an enabled plugin's one file: provisioning refuses what the module refuses,
-      // in the module's words, and takes the rest. The facts are provisioning's own: the declaration that says least, and
+      // in the module's words, and takes the rest. The facts are provisioning's own: a declaration that says nothing, and
       // the planted outside credential pinned in n8n to its host. A case that changes a fact is the checker's to run.
-      const sweepPlugins: PluginFiles[] = [{ plugin: "example", enabled: true, files: [exampleFile], credentials: vendor(pinnedTo(PLANTED_FACTS.credentials[0].host)) }];
-      const sweepFacts: WorkflowFacts = { ...leastFacts("example"), credentials: PLANTED_FACTS.credentials };
+      const sweepPlugins: PluginFiles[] = [{ plugin: "example", enabled: true, files: [exampleFile], declared: declaredWorkflows('{ "one-thought": {} }'), credentials: vendor(pinnedTo(PLANTED_FACTS.credentials[0].host)) }];
+      const sweepFacts: WorkflowFacts = { ...factsOf("example", "one-thought", {}, DEFAULT_DEADLINE_S), credentials: PLANTED_FACTS.credentials };
       let swept = 0, sweptRefused = 0;
       for (const p of PLANTED) {
         if (p.facts !== undefined) continue;
@@ -2756,6 +2813,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       expect(`the rules' planted cases were put to provisioning (${swept} of ${PLANTED.length}, ${sweptRefused} refused)`, swept >= 200 && sweptRefused >= 150 && workflowProblems(keepsEveryRule(), sweepFacts).length === 0);
     } finally {
       rmSync(pdir, { recursive: true, force: true });
+      rmSync(inStepDir, { recursive: true, force: true });
       rmSync(templateCreds, { force: true });
     }
 

@@ -15,6 +15,7 @@ import { isClientScope } from "../auth.ts";
 import type { RunClosed, RunEndRecorded, RunEndState, RunOpened, RunStanding, ThoughtStore } from "../store.ts";
 import { boundOf, type Bound, type Declaration } from "./bound.ts";
 import type { LoadedPlugin } from "./plugins.ts";
+import { RUN_DEADLINE_MAX_S } from "../plugin-workflows.ts";
 
 /** A run's id or a handle: 128 random bits, as 32 lower-case hex digits. */
 export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
@@ -26,9 +27,6 @@ export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
  * one waits for the calls of an earlier execution already begun (newRunHandle), so none is in flight either.
  */
 export const RUN_HEADER_RE = /^([0-9a-f]{32})\.([1-9][0-9]{0,8})$/;
-
-/** The most seconds a run's deadline may be from its opening: a day. A run is a call's, a hook's or a task's, never a standing grant. */
-export const RUN_DEADLINE_MAX_S = 86_400;
 
 /** 128 random bits as 32 lower-case hex digits: a run's id, or a handle. */
 export const mintRunSecret = (): string => randomBytes(16).toString("hex");

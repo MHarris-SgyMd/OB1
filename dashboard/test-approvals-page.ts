@@ -13,6 +13,10 @@
  * every character the hash covers and a reader cannot see marked. A read key gets no form, and its posts are refused
  * before the core is asked. CI's portable-server job runs it, after the GUI's packages are installed.
  *
+ * Beside this page's flash, it holds the flashes of the four older write pages, tagged as this page's is (SMD-5420):
+ * the delete's, the capture's, the workers' and the proposals', each said to the session that made the write alone,
+ * one of another session or with no tag cleared and not said.
+ *
  *   bun test-approvals-page.ts
  */
 
@@ -284,6 +288,155 @@ const PINS = { title_sha256: sha(TITLE), description_sha256: sha(DESCRIPTION) };
 		'a refused form is said at the top, and the form beside the copy read again holds what was typed');
 }
 assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the operator GUI at 2026-12-27T10:11:12Z', 'the default reasons carry the time to the second, as approve.ts\'s do');
+
+// ── The older write pages' flashes (SMD-5420) ────────────────────────────────────────────────────────────────────
+// The delete's, said on the list; the capture's, said on its thought's page; the workers' and the proposals', each on
+// its own page after its redirect. Each is set tagged with the session that made the write, as this page's is
+// (writes.ts flashAs), and said to that session alone (flashOf). A flash outlives its session where the page after the
+// redirect is not reached — the key revoked, the visitor signed out or gone — and nothing clears it there; another key
+// signed in on the same browser within its minute then opens that page, which clears the flash and says nothing of it.
+// Each page's own action and load run over page-harness.ts's core, and the page is rendered by the GUI's own Svelte.
+// They are held here, beside this page's flash, since a suite of their own would need a CI step of its own.
+{
+	const OTHER = 'session-two';
+	const tagOf = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, 16);
+	const ID = '54200000-0000-4000-8000-000000000001';
+	const ANOTHER_ID = '54200000-0000-4000-8000-000000000002';
+	const PROPOSAL = '54200000-0000-4000-8000-0000000000aa';
+	/** A pool whose name holds a dot, so the tag is read off the flash's front alone. */
+	const POOL = 'reembed.v2';
+
+	type Jar = { values: Record<string, string | undefined>; got: string[]; deleted: string[]; set: Cookie['set'] };
+	const jarOf = (values: Jar['values'] = {}): Jar => ({ values, got: [], deleted: [], set: [] });
+	/** The event a page is given, the listener's session cookie `sid` (as this page's), each cookie read by its name. */
+	const flashEvent = (address: string, session: string, jar: Jar, params: Record<string, string>, body?: FormData) => ({
+		url: new URL(`http://gui.test${address}`),
+		params,
+		locals: { session: { id: session }, sessionCookie: 'sid', breakglass: false },
+		request: new Request(`http://gui.test${address}`, body ? { method: 'POST', body } : {}),
+		cookies: {
+			get: (name: string) => { jar.got.push(name); return jar.values[name]; },
+			delete: (name: string, opts: { path?: string }) => { jar.deleted.push(`${name} at ${opts?.path}`); },
+			set: (name: string, value: string, opts: Record<string, unknown>) => { jar.set.push({ name, value, opts }); },
+		},
+	});
+	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions?: Record<string, (event: never) => Promise<unknown>> };
+	const serverOf = async (route: string): Promise<Route> => (await import(`./src/routes/${route}+page.server.ts`)) as Route;
+	const componentOf = async (route: string) => (await import(`./src/routes/${route}+page.svelte`)).default;
+
+	/** One of the four: the write that sets its flash, and the page that says it. */
+	type Flash = {
+		name: string;
+		cookie: string;
+		act: { route: string; action: string; address: string; params: Record<string, string>; fields: Record<string, string>; may: string; body: unknown; location: string; value: string };
+		page: { route: string; address: string; params: Record<string, string>; answer: unknown; field: string; testid: string; says: string };
+	};
+	const FLASHES: Flash[] = [
+		{
+			name: 'the delete',
+			cookie: 'sid_deleted',
+			act: { route: 'thoughts/[id]/delete/', action: 'delete', address: `/dashboard/thoughts/${ID}/delete?/delete`, params: { id: ID }, fields: {}, may: 'delete_thought', body: {}, location: '/dashboard/thoughts', value: ID },
+			page: { route: 'thoughts/', address: '/dashboard/thoughts', params: {}, answer: { thoughts: [], sort: 'newest', cursor: null }, field: 'deleted', testid: 'deleted', says: `Deleted the thought ${ID}. The audit trail keeps its text.` },
+		},
+		{
+			name: 'the capture',
+			cookie: 'sid_captured',
+			act: { route: 'capture/', action: 'capture', address: '/dashboard/capture?/capture', params: {}, fields: { content: 'A thought the flash rows capture.' }, may: 'capture_thought', body: { id: ID, existed: false, embeddingAttached: false }, location: `/dashboard/thoughts/${ID}`, value: `${ID}.new.novector` },
+			page: {
+				route: 'thoughts/[id]/', address: `/dashboard/thoughts/${ID}`, params: { id: ID },
+				answer: { id: ID, title: 'A thought', text: 'A thought the flash rows capture.', url: 'u', metadata: { created_at: '2026-12-30T00:00:00.000Z', updated_at: '2026-12-30T00:00:00.000Z' } },
+				field: 'captured', testid: 'captured', says: 'Captured. It was saved without an embedding, so a search by meaning will not find it until it is re-embedded; a search by exact text will.',
+			},
+		},
+		{
+			name: 'the workers’ retry',
+			cookie: 'sid_workers',
+			act: { route: 'workers/', action: 'retry', address: '/dashboard/workers?/retry', params: {}, fields: { work_type: POOL }, may: 'retry_failed', body: { retried: 3 }, location: '/dashboard/workers', value: `retry.3.${POOL}` },
+			page: { route: 'workers/', address: '/dashboard/workers', params: {}, answer: { pools: [] }, field: 'done', testid: 'worker-done', says: `Requeued 3 failed rows of ${POOL}: the next worker pass takes them.` },
+		},
+		{
+			name: 'the proposals’ reject',
+			cookie: 'sid_proposals',
+			act: { route: 'proposals/', action: 'reject', address: '/dashboard/proposals?/reject', params: {}, fields: { id: PROPOSAL }, may: 'review_supersession_proposal', body: { previousStatus: 'pending' }, location: '/dashboard/proposals', value: `reject.${PROPOSAL}.plain` },
+			page: { route: 'proposals/', address: '/dashboard/proposals', params: {}, answer: { proposals: [] }, field: 'done', testid: 'review-done', says: `Rejected proposal ${PROPOSAL}.` },
+		},
+	];
+
+	/** The write, its form posted under SESSION: where it sends, and the cookies it set. */
+	const acted = async (f: Flash) => {
+		const out = { status: 0, location: '', set: [] as Cookie['set'], threw: '' };
+		const jar = jarOf();
+		const body = new FormData();
+		for (const [k, v] of Object.entries(f.act.fields)) body.set(k, v);
+		core.wrote = [];
+		core.may = new Set([f.act.may]);
+		core.writes = { status: 200, ok: true, body: f.act.body };
+		try {
+			const action = (await serverOf(f.act.route)).actions?.[f.act.action];
+			if (!action) return { ...out, threw: `no action ${f.act.action}` };
+			const answered = (await action(flashEvent(f.act.address, SESSION, jar, f.act.params, body) as never)) as { status?: number } | undefined;
+			out.status = answered?.status ?? 0;
+		} catch (thrown) {
+			const t = thrown as { status?: number; location?: string; message?: string };
+			if (typeof t.location === 'string') { out.status = t.status ?? 0; out.location = t.location; } else out.threw = String(t.message ?? thrown);
+		}
+		return { ...out, set: jar.set };
+	};
+
+	/** The page, opened under `session` with `value` in its flash cookie: what its load gave, what it rendered, and what it did to the cookie. */
+	const opened = async (f: Flash, session: string, value: string | undefined) => {
+		const jar = jarOf({ [f.cookie]: value });
+		core.asked = [];
+		core.answer = f.page.answer;
+		try {
+			const data = await (await serverOf(f.page.route)).load(flashEvent(f.page.address, session, jar, f.page.params) as never);
+			const html = render(await componentOf(f.page.route), { props: { data } as never }).body;
+			return { notice: data[f.page.field] ?? null, says: said(html, f.page.testid)?.replace(/\s+/g, ' ').trim() ?? null, jar, threw: '' };
+		} catch (e) {
+			return { notice: null, says: null, jar, threw: (e as Error).message.split('\n')[0] };
+		}
+	};
+
+	for (const f of FLASHES) {
+		// The write sets its flash tagged with the session that made it, and the tag is no copy of the id.
+		const posted = await acted(f);
+		const flash = posted.set.find((c) => c.name === f.cookie);
+		assert(posted.status === 303 && posted.location === f.act.location && posted.set.length === 1 && flash?.value === `${TAG}.${f.act.value}`
+				&& flash.opts.maxAge === 60 && flash.opts.httpOnly === true && flash.opts.path === '/dashboard' && !flash.value.includes(SESSION) && /^[0-9a-f]{16}$/.test(TAG),
+			`${f.name}: a 303 to ${f.act.location}, its flash ${f.cookie} set for 60 seconds as <tag>.${f.act.value}, the tag 16 hex digits of the session id's SHA-256 and never the id (${posted.status} → ${posted.location || posted.threw}; ${flash ? flash.value.replace(TAG, '<tag>') : 'no flash'})`);
+		const value = flash?.value ?? `${TAG}.${f.act.value}`;
+		const cleared = `${f.cookie} at /dashboard`;
+
+		// Read under the session that set it, it says what it said before, once, and is cleared.
+		const mine = await opened(f, SESSION, value);
+		assert(!mine.threw && mine.says === f.page.says && mine.jar.got.includes(f.cookie) && mine.jar.deleted.join() === cleared,
+			`${f.name}: read by the session that made the write, the page says it — “${f.page.says}” — and clears the cookie (${mine.threw || mine.says})`);
+
+		// Read under another session — a key signed in on the same browser within the minute — it says nothing, and is cleared.
+		const theirs = await opened(f, OTHER, value);
+		const tagged = await opened(f, SESSION, `${tagOf(OTHER)}.${f.act.value}`);
+		assert([theirs, tagged].every((o) => !o.threw && o.notice === null && o.says === null && o.jar.deleted.join() === cleared) && tagOf(OTHER) !== TAG,
+			`${f.name}: a flash one session set, read by another, says nothing on the page and is cleared — this session's read by the other, and the other's read by this one (${theirs.threw || tagged.threw || `${String(theirs.notice)}, ${String(tagged.notice)}`})`);
+
+		// A flash with no tag — one set before SMD-5420, or by anything but the page's write — says nothing, and is cleared.
+		const untagged = await opened(f, SESSION, f.act.value);
+		const shortTag = await opened(f, SESSION, `${TAG.slice(0, 15)}.${f.act.value}`);
+		assert([untagged, shortTag].every((o) => !o.threw && o.notice === null && o.says === null && o.jar.deleted.join() === cleared),
+			`${f.name}: a flash with no tag (${f.act.value}), or a tag short of the session's, says nothing and is cleared (${untagged.threw || shortTag.threw || `${String(untagged.notice)}, ${String(shortTag.notice)}`})`);
+
+		// No flash, no notice, nothing cleared.
+		const none = await opened(f, SESSION, undefined);
+		assert(!none.threw && none.notice === null && none.says === null && none.jar.deleted.length === 0, `${f.name}: with no flash the page says nothing and clears nothing (${none.threw || none.jar.deleted.join()})`);
+	}
+
+	// The capture's flash stays bound to its thought: this session's, naming another thought, says nothing on this one's page.
+	const capture = FLASHES.find((f) => f.cookie === 'sid_captured')!;
+	const elsewhere = await opened(capture, SESSION, `${TAG}.${ANOTHER_ID}.new`);
+	const existed = await opened(capture, SESSION, `${TAG}.${ID}.existed`);
+	assert(!elsewhere.threw && elsewhere.notice === null && elsewhere.says === null && elsewhere.jar.deleted.join() === 'sid_captured at /dashboard'
+			&& existed.says?.startsWith('That text was already a thought, so the capture merged into it') === true,
+		`the capture: this session's flash naming another thought says nothing on this thought's page and is cleared; one naming this thought as already held says so (${elsewhere.threw || existed.threw || String(existed.says).slice(0, 40)})`);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
