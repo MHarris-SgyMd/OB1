@@ -30,9 +30,11 @@
  *     a list's first line cut beside an emoji keeping it whole;
  *   - browse (PR 2a) walks every thought a page of one at a time, newest and
  *     oldest first, each once, the one order the other's reverse; Previous
- *     and First page go back; a filter keeps its rows; a cursor the core
- *     refuses is a 400 in words; its data is each thought's id, first line,
- *     time, flag, type and trust alone;
+ *     and First page go back; a filter keeps its rows; a metadata key
+ *     (SMD-5527) lists the thoughts holding it, each page by Next keeping it,
+ *     and one the core refuses is a 400 in words whose way back drops it; a
+ *     cursor the core refuses is a 400 in words; its data is each thought's
+ *     id, first line, time, flag, type and trust alone;
  *   - search (PR 2a) finds the driven thought by meaning and by exact text,
  *     pages the exact-text matches, and sends each hit's fields alone;
  *   - the change feed (PR 2b) lists the driven thought's capture, walks every
@@ -117,7 +119,7 @@
  * sentence added to the older thought of the planted stale part.
  */
 
-import { pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
+import { listInput, pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
 import { firstLine } from "./src/lib/format.ts";
 import { partDone, partRefusal, partReread } from "./src/lib/part-decision.ts";
 import { PART_INGESTED, PART_VERDICT_WORDS, PART_WAITS, PART_WAITS_KEY, partsIntro, partsPage, readParts, reasonSaid } from "./src/lib/parts.ts";
@@ -330,6 +332,21 @@ console.log(`▸ dashboard ${BASE}`);
   // An address holding more cursors than are kept is cut too, though it carries no mark (a hand-made one: review pass 2).
   const handMade = at(`/t?limit=1&after=c30&back=${Array.from({ length: TRAIL_MAX + 1 }, (_, i) => `c${i + 1}`).join(".")}`);
   assert(handMade.cut && handMade.trail.length === TRAIL_MAX, `…and an address with ${TRAIL_MAX + 1} cursors behind it is cut, keeping ${TRAIL_MAX}`);
+}
+// A metadata key rides the address as the other filters do (SMD-5527): read from it, sent to list_thoughts, kept by
+// Next, Previous and First page, dropped by Clear filters; and sent as given, trimmed, so the core's rule decides it.
+{
+  const at = (address: string) => readBrowse(new URL(address, "http://x").searchParams);
+  const sent = (address: string) => listInput(at(address)) as Record<string, unknown>;
+  const first = at("/t?has_metadata=gmail&limit=1");
+  const next = pageLinks("/t", first, "c1").next ?? "";
+  const links = pageLinks("/t", at(next), "c2");
+  assert(sent("/t?has_metadata=gmail&limit=1").has_metadata === "gmail" && next === "/t?has_metadata=gmail&limit=1&after=c1" && sent(next).has_metadata === "gmail" && sent(next).after === "c1"
+      && links.next === "/t?has_metadata=gmail&limit=1&after=c2&back=c1" && links.previous === "/t?has_metadata=gmail&limit=1" && links.clear === "/t?limit=1",
+    `browse by a metadata key sends it to list_thoughts, and its next page keeps it, as do that page's Next and Previous; Clear filters drops it (${next} → ${links.next})`);
+  const refusedKeys = ["a b", "k".repeat(65), "é", "gm\0ail"];
+  assert(refusedKeys.every((k) => sent(`/t?has_metadata=${encodeURIComponent(k)}`).has_metadata === k) && sent("/t?has_metadata=%20gmail%20").has_metadata === "gmail" && !("has_metadata" in sent("/t?has_metadata=%20")),
+    "…a key the core refuses (a space, 65 characters, not ASCII, a NUL) is sent as given, for its refusal; a key is trimmed, and white space alone is no key");
 }
 // A list's first line cut at its length never splits a surrogate pair (review pass 2: half an emoji was U+FFFD).
 {
@@ -613,6 +630,17 @@ let searchWord = "";
     const drivenTrusted = /<dt[^>]*>trust<\/dt>\s*<dd[^>]*>(?:operator|agent|ingested)</.test(thoughtPage);
     assert(trusted.status === 200 && metas.every((m) => / · (?:operator|agent|ingested)(?: ·|$)/.test(m)) && listedIds(trusted.html, "browse").includes(thoughtId) === drivenTrusted && (REQUIRE_PAGES ? metas.length < count : true),
       `browse at trust ingested and above lists ${metas.length} of ${count}, each with its trust, the driven thought ${drivenTrusted ? "among them" : "(no trust) left out"}`);
+    // SMD-5527: a metadata key lists the thoughts whose metadata holds it, whatever its value, a page of one at a time by
+    // the pages' own Next links, each keeping the key in its address and its field. Every thought with a trust word holds
+    // `trust`, and the driven thought does exactly where its page shows a trust row (fetch gives the metadata as stored).
+    const holdsTrust = /<dt[^>]*>trust<\/dt>/.test(thoughtPage);
+    const byKey = await walkBrowse("/thoughts?has_metadata=trust&limit=1");
+    const keyed = byKey.flatMap((p) => p.ids);
+    const keyKept = (p: { path: string; html: string }) =>
+      new URL(p.path, "http://x").searchParams.get("has_metadata") === "trust" && /name="has_metadata" value="trust"/.test(p.html) && linkOf(p.html, "clear") === "/thoughts?limit=1";
+    assert(byKey.length > 0 && byKey.every((p) => p.ids.length <= 1 && keyKept(p)) && new Set(keyed).size === keyed.length && keyed.every((k) => ids.includes(k))
+        && listedIds(trusted.html, "browse").every((k) => keyed.includes(k)) && keyed.includes(thoughtId) === holdsTrust,
+      `browse by the metadata key trust walks ${byKey.length} page(s) of one by Next, each keeping the key in its address and its field, listing ${keyed.length} of the ${count} thoughts once each: every one with a trust word, the driven thought ${holdsTrust ? "among them" : "(no trust key) left out"}`);
   } else if (count > 50) {
     if (REQUIRE_PAGES) bad(`the brain holds ${count} thoughts, past the 50 the walk reads, and --require-pages asks for the walk`);
     else console.log(`  ·  the brain holds ${count} thoughts: browse's walk of every page skipped`);
@@ -625,7 +653,20 @@ let searchWord = "";
   const refusedFiltered = await get("/thoughts?topic=x&limit=50&after=AAAAAAAAAAAA");
   assert(refusedFiltered.status === 400 && wayBack(refusedFiltered.html) === "/dashboard/thoughts?topic=x&limit=50",
     `…from a filtered list, the first page of the same filters and size (${refusedFiltered.status}, ${wayBack(refusedFiltered.html) || "no link"})`);
-  // NUL, which no Postgres text holds, never reaches the core from a filter or a query: dropped, not a 500 (review pass 1).
+  // A metadata key no thought holds lists none, the key kept in its field; one the core refuses (a space, 65 characters,
+  // not ASCII, a NUL) is the core's 400 in words, its way back the first page of the other filters without it (SMD-5527).
+  // The NUL is sent as given, as the others are: the schema's rule refuses it before any query, so it is a 400, never
+  // the 500 a NUL in a text filter would meet (SMD-2534), and a key with one dropped would list another key's thoughts.
+  const unheld = await get("/thoughts?has_metadata=smd-5527.held-by-none");
+  assert(unheld.status === 200 && listedIds(unheld.html, "browse").length === 0 && unheld.html.includes("No thought matches these filters.")
+      && /name="has_metadata" value="smd-5527.held-by-none"/.test(unheld.html) && linkOf(unheld.html, "clear") === "/thoughts",
+    `browse by a metadata key no thought holds lists none, the key in its field and Clear filters offered (${unheld.status}, ${listedIds(unheld.html, "browse").length} listed)`);
+  const badKeys: { status: number; html: string }[] = [];
+  for (const k of ["a%20b", "k".repeat(65), "%C3%A9", "gm%00ail"]) badKeys.push(await get(`/thoughts?topic=x&has_metadata=${k}&limit=50`));
+  assert(badKeys.every((r) => r.status === 400 && r.html.includes("That metadata key is not one the brain takes") && wayBack(r.html) === "/dashboard/thoughts?topic=x&limit=50"),
+    `…and by one the core refuses is a 400 in words, the way back keeping the other filters without the key (${badKeys.map((r) => `${r.status} ${wayBack(r.html) || "no link"}`).join(", ")})`);
+  // NUL, which no Postgres text holds, never reaches the core from a text filter or a query: dropped, not a 500 (review
+  // pass 1). A metadata key is the one filter that sends it, for the schema's refusal, held above (SMD-5527).
   const [nulFilter, nulQuery] = [await get("/thoughts?type=%00"), await get("/search?q=a%00b&mode=text")];
   assert(nulFilter.status === 200 && nulQuery.status === 200, `a NUL in a browse filter or a search query is dropped, not the core's 500 (${nulFilter.status}, ${nulQuery.status})`);
   // Clear filters keeps the order and the size, and drops the filters alone (review pass 1).
