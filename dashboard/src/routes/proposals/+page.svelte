@@ -27,8 +27,8 @@
 	/** A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it. */
 	const refusalOf = (p: Proposal) => (form?.id === p.id ? form : null);
 	/**
-	 * A refusal said beside no row — none named, or one the page no longer lists (gone, decided since, moved past the
-	 * limit or out of the status) — is said at the top, with where to look and, where force waives it, "Accept anyway"
+	 * A refusal said beside no row — none named, or one the page no longer lists (gone, decided since, moved to another
+	 * page or out of the status) — is said at the top, with where to look and, where force waives it, "Accept anyway"
 	 * (review pass 1: it was dropped, the page looking as if nothing was asked).
 	 */
 	const unplaced = $derived(form?.error && !data.proposals.some((p) => p.id === form?.id) ? form : null);
@@ -45,8 +45,8 @@
 		<p class="text-sm" role="status" data-testid="review-done">{data.done}</p>
 	{/if}
 	{#if unplaced}
-		<!-- Where to look, but for a proposal gone: no filter lists that one (review pass 2); and only up to the page's 200. -->
-		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(proposal <span class="font-mono">{unplaced.id}</span> is not in this list; Status “all”, with How many up to 200, may show it){/if}</p>
+		<!-- Where to look, but for a proposal gone: no filter lists that one (review pass 2). The list is paged (SMD-3303). -->
+		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(proposal <span class="font-mono">{unplaced.id}</span> is not on this page: it may be on another page of this list, or under another status; Status “all” lists every proposal, most confident first, a page at a time){/if}</p>
 		{#if unplaced.id && unplaced.forceable}
 			<form method="POST" action={actionOf('accept')} data-testid="force">
 				<input type="hidden" name="id" value={unplaced.id} />
@@ -58,6 +58,7 @@
 		{/if}
 	{/if}
 
+	<!-- A GET form: its fields are the address, and a new filter starts at the first page (no cursor rides it, SMD-3303). -->
 	<form method="GET" action="{base}/proposals" onformdata={tidyForm} class="bg-bg-card border border-white/10 rounded-xl p-5 grid gap-3 sm:grid-cols-4 text-sm items-end" data-testid="filters" data-sveltekit-keepfocus data-sveltekit-noscroll>
 		<label class="flex flex-col gap-1">Status
 			<select name="status" onchange={apply} class="field">
@@ -82,8 +83,12 @@
 		{#if !data.reviewersRead && data.proposals.some(decided)}
 			<p class="text-sm text-text-muted" data-testid="reviewers-unread">Who decided each row is not shown: this brain is short of migration 114.</p>
 		{/if}
-		{#if data.proposals.length === 0}
-			<p class="text-sm text-text-muted" data-testid="empty">No {data.q.status === 'all' ? '' : `${data.q.status} `}proposal{data.q.lineage === 'only' ? ' on a lineage pair' : data.q.lineage === 'none' ? ' off a lineage pair' : ''}.</p>
+		{#if data.cursorRefused}
+			<!-- A cursor the core refused (SMD-3303): said here, the list's first page below, not as the error page. -->
+			<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="cursor-refused">{data.cursorRefused}</p>
+		{:else if data.proposals.length === 0}
+			<!-- Past a cursor, an empty page is the list's end (its last rows decided or gone since), not an empty list. -->
+			<p class="text-sm text-text-muted" data-testid="empty">{data.first ? 'No more ' : 'No '}{data.q.status === 'all' ? '' : `${data.q.status} `}{data.first ? 'proposals' : 'proposal'}{data.q.lineage === 'only' ? ' on a lineage pair' : data.q.lineage === 'none' ? ' off a lineage pair' : ''}{data.first ? ' past this page' : ''}.</p>
 		{:else}
 			<!-- As the other lists': no preload (a thought's page is a logged `fetch`), and a full load. -->
 			<ol class="space-y-4" data-testid="proposals" data-sveltekit-preload-data="off" data-sveltekit-reload>
@@ -147,6 +152,13 @@
 					</li>
 				{/each}
 			</ol>
+		{/if}
+		{#if data.next || data.first}
+			<!-- SMD-3303: as the settled parts' pager, a link each: the address changes, so the page is read again. -->
+			<nav class="flex flex-wrap gap-4 text-sm" aria-label="Pages" data-testid="pages">
+				{#if data.first}<a href={data.first} class="hover:text-primary-light underline" data-testid="first">First page</a>{/if}
+				{#if data.next}<a href={data.next} rel="next" class="hover:text-primary-light underline" data-testid="next">Next page</a><span class="text-text-muted" data-testid="remaining">{data.remaining.toLocaleString('en-US')} more follow{data.remaining === 1 ? 's' : ''}</span>{/if}
+			</nav>
 		{/if}
 	</div>
 </section>
