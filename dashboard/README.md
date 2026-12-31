@@ -257,7 +257,10 @@ a refused cursor on a filtered list whose way back is the same filters and size,
 search finding the driven thought by meaning and by exact text and paging the latter,
 the change feed walked a change at a time from a start, a bad start refused in words, and
 a bad start on a filtered feed whose way back is the newest changes under the same filters and size,
-the proposals and workers rendering, the settled parts (each part read alone: one thought holding
+the proposals and workers rendering, the proposals walked a page of one by Next to the end (each
+once, in the order of the list read whole, how many follow, First page, no Next past the last; SMD-3303)
+with a cursor kept past a changed status, and a made-up one, each refused in words on the page with
+the first page's link, the settled parts (each part read alone: one thought holding
 its statement and one showing it; no form on the page but its filter and each part's own decision
 form, which names its part and the status its row shows; a page of one walked by Next;
 a refused cursor's way back to the same list; and under `--require-rows`, for the two parts CI plants:

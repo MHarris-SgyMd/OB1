@@ -894,6 +894,50 @@ let searchWord = "";
   assert(strayCursor.status === 200 && partIds(strayCursor.html).join() === partIds(partOne.html).join()
       && madeUpCursor.status === 400 && madeUpCursor.html.includes("not one the brain reads") && /href="\/dashboard\/parts\?status=all&amp;limit=1" data-testid="restart"/.test(madeUpCursor.html),
     `…an address whose cursor is of another shape lists from the start, and one the core does not read as its own is a 400 in words, offering the first page of the list that was asked for (${strayCursor.status}, ${madeUpCursor.status})`);
+  // The proposals page's pages (SMD-3303), against the real core and the GUI's real reader (rest.ts readOrRefused): a
+  // page of one, then Next to the end, each proposal once in the listing's order (the list at 200, read whole), the
+  // first page saying how many follow and offering no First page, each later page offering it, the last no Next.
+  const proposalIds = (html: string) => [...html.matchAll(/<li [^>]*id="proposal-([0-9a-f-]{36})"/g)].map((m) => m[1]);
+  const followCount = (html: string) => /data-testid="remaining"[^>]*>([^<]*)</.exec(html)?.[1].trim() ?? "";
+  const PROPOSALS_ONE = "/proposals?status=all&limit=1";
+  const proposalPages: { path: string; status: number; ids: string[]; html: string }[] = [];
+  for (let path = PROPOSALS_ONE; path && proposalPages.length < 50; ) {
+    const r = await get(path);
+    proposalPages.push({ path, status: r.status, ids: proposalIds(r.html), html: r.html });
+    path = r.status === 200 ? linkOf(r.html, "next") : "";
+  }
+  const proposalsWhole = await get("/proposals?status=all&limit=200");
+  const proposalWalk = proposalPages.flatMap((p) => p.ids);
+  const lastProposalPage = proposalPages[proposalPages.length - 1];
+  if (REQUIRE_ROWS && proposalPages.length < 2) bad("the proposals page of one offers Next (--require-rows: CI recorded two proposals)");
+  // A brain of more than 50 proposals (CI's holds two) is walked no further than 50 pages: the walk's row is skipped.
+  const walkedToEnd = lastProposalPage?.status === 200 && linkOf(lastProposalPage.html, "next") === "";
+  if (proposalPages.length > 1 && !walkedToEnd) console.log(`  ·  the proposals page walked ${proposalPages.length} pages of one and more follow: the walk to the end skipped`);
+  if (proposalPages.length > 1 && walkedToEnd) {
+    const follow = proposalWalk.length - 1;
+    assert(proposalPages.every((p) => p.status === 200 && p.ids.length === 1) && new Set(proposalWalk).size === proposalWalk.length
+        && linkOf(proposalsWhole.html, "next") === "" && proposalWalk.join() === proposalIds(proposalsWhole.html).join()
+        && proposalPages.slice(1).every((p) => /^\/proposals\?status=all&limit=1&after=[A-Za-z0-9_-]+$/.test(p.path) && linkOf(p.html, "first") === PROPOSALS_ONE)
+        && linkOf(proposalPages[0].html, "first") === "" && followCount(proposalPages[0].html) === `${follow} more follow${follow === 1 ? "s" : ""}`
+        && linkOf(lastProposalPage.html, "next") === "" && followCount(lastProposalPage.html) === "",
+      `the proposals page of one, then Next to the end: ${proposalPages.length} pages by the core's cursor, each proposal once in the listing's order, the first saying how many follow and offering no First page, each later one offering it, the last with no Next (${proposalPages.map((p) => p.status).join(",")}; ${followCount(proposalPages[0].html) || "no count"})`);
+  }
+  if (proposalPages.length > 1 && proposalPages[1].status === 200) {
+    // The status changed in that address, its cursor kept, is the core's REFUSED_CURSOR, said on the page with the first
+    // page of the filters the address asks for: a 200, not the error page.
+    const changedStatus = await get(proposalPages[1].path.replace("status=all", "status=pending"));
+    assert(changedStatus.status === 200 && saidBy(changedStatus.html, "cursor-refused").startsWith("That page link’s place was made in another list (Status “all”")
+        && linkOf(changedStatus.html, "first") === "/proposals?limit=1" && proposalIds(changedStatus.html).length === 0 && linkOf(changedStatus.html, "next") === "",
+      `…the status changed in a page's address with its cursor kept is the core's refusal, said on the page with the first page of the asked-for list, not the error page (${changedStatus.status}, ${linkOf(changedStatus.html, "first") || "no link"})`);
+  }
+  // A cursor of another shape lists from the start; one of the core's shape that is none of its cursors is its refusal,
+  // said on the page (200) with the same list's first page, its status and size kept.
+  const strayProposalCursor = await get(`${PROPOSALS_ONE}&after=not%20a%20cursor`);
+  const madeUpProposalCursor = await get(`${PROPOSALS_ONE}&after=bm90LWEtY3Vyc29y`);
+  assert(strayProposalCursor.status === 200 && proposalIds(strayProposalCursor.html).join() === (proposalPages[0]?.ids ?? []).join()
+      && madeUpProposalCursor.status === 200 && saidBy(madeUpProposalCursor.html, "cursor-refused").startsWith("That page link’s place is not one the brain reads")
+      && linkOf(madeUpProposalCursor.html, "first") === PROPOSALS_ONE && proposalIds(madeUpProposalCursor.html).length === 0,
+    `…a proposals address whose cursor is of another shape lists from the start, and one the core does not read is its refusal said on the page, with the first page of the list asked for (${strayProposalCursor.status}, ${madeUpProposalCursor.status}, ${linkOf(madeUpProposalCursor.html, "first") || "no link"})`);
   const queryLog = await get("/query-log");
   const logged = searchWord !== "" && queryLog.html.includes(`“${searchWord}”`);
   assert(queryLog.status === 200 && (!REQUIRE_PAGES || logged), `the query log renders${REQUIRE_PAGES ? ", the smoke's own exact-text search in it (CI's stack logs searches)" : ""} (${queryLog.status}${logged ? ", logged" : ""})`);
