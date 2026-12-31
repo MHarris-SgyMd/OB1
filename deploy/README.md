@@ -6621,7 +6621,7 @@ bash deploy/backup.sh --env-file deploy/.env --runtime podman restore-test  # re
 it the script takes docker wherever docker's CLI is on `PATH`, and on a Mac
 whose stack runs on podman that run fails. It needs bash, perl (for its lock)
 and the runtime. The copy off the machine also needs `age`, the `aws` CLI and,
-on macOS, `security`.
+on macOS, `security`; the brain's item (step 8), `curl`.
 
 **What a run does.**
 - **The lock.** Each brain has one lock, an `flock` the kernel drops when
@@ -6831,6 +6831,28 @@ on macOS, `security`.
    - **Then run it once by hand** (`restore-test`). Its last line says
      `restore test passed:`, and `status` names the copy it restored. From
      then on the nightly run takes one each month.
+8. **The brain's item** (optional). With it, a run that warns also opens an
+   item in the brain, so the warning reaches you wherever you read the brain
+   (its agenda, `list_items`), not only on this Mac's screen. It needs the
+   REST core on the proxy's port (`compose.api-public.yaml`, "The REST core"
+   below) and a key of its own:
+   - **The key:** `bun server-portable/keygen.ts --name backup-<project>
+     --scope capture`. Add its line to `MCP_ACCESS_KEYS` and restart the
+     stack. A capture key opens items and changes only those it opened: a
+     leak of it can add items, not read the brain.
+   - **On macOS,** the key in the Keychain, with `security` alone:
+     `security add-generic-password -s open-brain-backup-brain -a brain -w`
+     prompts for it twice. Elsewhere, the key alone in a file of mode 0600,
+     named with `BRAIN_KEY_FILE=`.
+   - **The settings:**
+
+     ```
+     BRAIN_URL=http://127.0.0.1:8000/api
+     BRAIN_KEY_KEYCHAIN=open-brain-backup-brain
+     ```
+
+     The port is the stack's (`SERVER_PORT`). Plain http is taken only on
+     127.0.0.1 or localhost; a brain on another machine is `https://`.
 
 **The warning.** A run warns in six cases:
 - a step fails;
@@ -6850,6 +6872,22 @@ that Script Editor's notifications are on in System Settings. Under cron,
 stderr reaches you only as cron's mail. A failure leaves every earlier good
 dump in place and records its reason in the status file. `status` reads that
 file and exits 1 when something is stale.
+
+**The brain's item** (step 8). A run or `restore-test` that warns while it
+holds the lock opens an item in the brain, owned by "the operator", saying
+what it warned of. It opens one at a time, and keeps its id in the status
+file, where `status` names it. A later run that warns asks whether the item is
+still open: it sends the item's owner again, which changes nothing while the
+item stands as opened. Where you closed or dropped it, or another key changed
+it, or it is gone, the run opens another. A run that ends with nothing stale
+closes it as done. The job's key travels to `curl` in a file of the run's own,
+mode 0600, never as an argument, and is never printed.
+- **A brain that doesn't answer,** or a key it refuses, is said in the log
+  and changes nothing else. The notification is still the warning, and the
+  next run tries again. The brain down is a likely cause of a failed backup,
+  so the notification is the one that always comes.
+- **No item** for a run that can't start, one stopped by a signal, or one that
+  finds the lock held: they hold no lock, or are the operator's own stop.
 
 `--local-only` keeps the dump on the machine alone and doesn't count a
 missing off-machine copy as stale. Use it where the directory is copied off

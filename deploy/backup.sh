@@ -132,6 +132,16 @@
 # The warning: a notification where osascript is on PATH (macOS), and a line on stderr beginning `backup: WARNING`.
 # A run that can't start (no env file, no runtime, a project compose can't read) warns, and so does a run that stops
 # on anything else unforeseen, saying its exit status.
+# Where the settings name a brain (BRAIN_URL and its key, below), a run or restore-test that warns while it holds the
+# lock also opens an item in that brain, as its exit trap's last step: one item at a time, its id kept in the status
+# file. A later run that warns again asks whether the item is still open (an update of its owner, which writes nothing
+# while the item stands as opened) and opens another only where it was closed, is gone or another key changed it.
+# A run that ends with nothing stale (exit 0) closes the item as done. The brain down or the key refused is said in
+# the log and changes nothing else: the notification is the warning, and the next run tries again. A run stopped by a
+# signal, or one that can't take the lock, neither opens nor closes one. The key is a capture-scope key of its own
+# (`bun server-portable/keygen.ts --name backup-<project> --scope capture`), which opens items and changes only those
+# it opened; it goes to curl in a config file of this run's own, mode 0600, never as an argument, and is never
+# printed.
 #
 # The settings file (KEY=value, one a line; # starts a comment line; no quotes, no spaces around =):
 #   BUCKET=name              the bucket (S3 API: AWS, Backblaze B2, Cloudflare R2 and the like)
@@ -150,9 +160,13 @@
 #                            runs monthly and none counts as stale. With it, any process of this user can read the
 #                            key (the item trusts `security`), and with the upload key, every copy the bucket keeps
 #   AGE_IDENTITY_FILE=/path  or a file holding the private key, mode 0600, no access list
+#   BRAIN_URL=http://127.0.0.1:8000/api  the brain's REST core, for the item above: the stack's proxy with
+#                            compose.api-public.yaml named, its /api (plain http on loopback alone)
+#   BRAIN_KEY_KEYCHAIN=service  the Keychain item holding that brain's capture key: service this, account `brain`
+#   BRAIN_KEY_FILE=/path     or a file holding only the key, mode 0600, no access list
 #
 # Needs bash, perl (the lock), the runtime, cksum, and for the copy off the machine age, the aws CLI and, on macOS,
-# security.
+# security; for the brain's item, curl.
 #
 # Exit status: 0 the backup is good and nothing is stale (for restore-test: the test passed; for status: nothing is
 # stale; for plist: the agent was printed; for install: loaded, its run at load exited 0 or still going; for uninstall:
@@ -162,6 +176,7 @@ set -euo pipefail
 unset CDPATH
 # Internal names a caller's environment must not seed (bash 3.2 reads an unset one as exit 0 inside a function).
 unset LOCKED TMP_DUMP TMP_ENC STATUS_TMP WORK PG DB CHILD WATCH TIMED QVAL QWHY PROJECT LOCK WARNED SIGNALLED RT RT_CONTAINER
+unset WARN_TEXT BRAIN_BASE BRAIN_CODE BRAIN_ERR BRAIN_ID BRAIN_STATE
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 usage() {
@@ -187,6 +202,7 @@ AT="03:30"
 CMD=""
 PROJECT=""
 WARNED=0
+WARN_TEXT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --env-file|--runtime|--backups|--config|--stale-hours|--reserve-mb|--step-timeout|--wait-runtime|--at)
@@ -231,6 +247,7 @@ say() { printf 'backup: %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" 2>/dev/nu
 # The warning: the notification first, so a log that can't be written doesn't keep it from being sent.
 warn() {
   WARNED=1
+  WARN_TEXT="$1"
   # The text goes to AppleScript as an argument, never spliced into the script.
   if command -v osascript >/dev/null 2>&1; then
     osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title (item 2 of argv)' -e 'end run' \
@@ -383,6 +400,8 @@ if [ "$CMD" = status ]; then
     if [ -n "$r" ] && [ "$LOCAL_ONLY" = 1 ]; then echo "  no restore test runs under --local-only"
     elif [ -n "$r" ] && ! identity_set; then echo "  the restore test is no longer set up${CONFIG:+ in $CONFIG}: no monthly test runs"
     fi
+    i="$(status_get item)"
+    [ -z "$i" ] || echo "the brain's item: $i, opened by a run that warned; the next run that ends with nothing stale closes it"
   fi
   w="$(stale_words)"
   if [ -n "$w" ]; then
@@ -409,7 +428,7 @@ if [ "$CMD" = plist ] || [ "$CMD" = install ] || [ "$CMD" = uninstall ]; then
     ids="$("$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" 2>/dev/null)" || ids=""
     [ -n "$ids" ] || { echo "$RUNTIME finds no running postgres of the project $PROJECT (from $ENV_FILE): an agent made so would fail every night. Check --runtime and --env-file." >&2; return 2; }
     path="/usr/bin:/bin:/usr/sbin:/sbin"
-    for t in "$RUNTIME" aws age osascript perl; do
+    for t in "$RUNTIME" aws age osascript perl curl; do
       p="$(command -v "$t" 2>/dev/null)" || continue
       p="$(dirname "$p")"
       case ":$path:" in *":$p:"*) ;; *) path="$p:$path" ;; esac
@@ -552,6 +571,16 @@ cleanup() {
     STEP_TIMEOUT=20
     { run_bg "$RUNTIME" rm -f -v "$RT_CONTAINER" >/dev/null || say "the scratch postgres $RT_CONTAINER was not removed ($(why)): the next run removes it"; } 2>/dev/null
   fi
+  # The brain's item, last of what waits: a run that warned holding the lock opens one, a clean one closes it. Each call
+  # is held to 30 s, curl's own limit 20. A run stopped by a signal neither warned nor exits 0, so it changes nothing.
+  # WORK is made only once the lock is held.
+  if [ "$LOCKED" = 1 ] && [ -n "$WORK" ] && brain_set; then
+    STEP_TIMEOUT=30
+    if [ "$WARNED" = 1 ]; then brain_note "$WARN_TEXT"
+    elif [ "$rc" = 0 ] && [ -z "$(stale_words)" ]; then brain_clear
+    fi
+    rm -f "$WORK/brain.curl" "$WORK/brainkey"
+  fi
   [ -z "$TMP_DUMP" ] || rm -f "$TMP_DUMP"
   [ -z "$TMP_ENC" ] || rm -f "$TMP_ENC"
   [ -z "$STATUS_TMP" ] || rm -f "$STATUS_TMP"
@@ -622,6 +651,105 @@ why() {
   printf '%s' "${l:-it said nothing}"
 }
 
+# ── the brain's item (the header's "The warning") ──────────────────────────────────────────────────────────────────
+# Only the exit trap calls these, holding the lock, with WORK there. None of them fails the run or warns: each says what
+# went wrong and returns, and the status file keeps the item's id for the next run.
+# brain_set: whether the settings name a brain at all (any of its three settings).
+brain_set() { [ -n "$(confv BRAIN_URL)$(confv BRAIN_KEY_KEYCHAIN)$(confv BRAIN_KEY_FILE)" ]; }
+# brain_ready: the settings checked whole, BRAIN_BASE set, and the key in WORK/brain.curl; 1, said, where not.
+brain_ready() {
+  local url svc file key="" w=""
+  url="$(confv BRAIN_URL)"; svc="$(confv BRAIN_KEY_KEYCHAIN)"; file="$(confv BRAIN_KEY_FILE)"
+  if [ -z "$url" ]; then w="the settings name a brain's key but no BRAIN_URL"
+  elif [[ ! "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?$ ]] && [[ ! "$url" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?$ ]]; then
+    w="the settings' BRAIN_URL must be an https:// URL (or http:// on 127.0.0.1 or localhost)"
+  elif [ -n "$svc" ] && [ -n "$file" ]; then w="the settings name both BRAIN_KEY_KEYCHAIN and BRAIN_KEY_FILE: keep one"
+  elif [ -z "$svc$file" ]; then w="the settings name BRAIN_URL but neither BRAIN_KEY_KEYCHAIN nor BRAIN_KEY_FILE"
+  elif ! command -v curl >/dev/null 2>&1; then w="curl is not on PATH"
+  elif [ -n "$svc" ]; then
+    if [[ ! "$svc" =~ ^[A-Za-z0-9._-]+$ ]]; then w="the settings' BRAIN_KEY_KEYCHAIN is no service name"
+    elif ! run_bg security find-generic-password -s "$svc" -a brain -w > "$WORK/brainkey"; then
+      w="the Keychain holds no item with service $svc and account brain, or would not hand it over ($(why))"
+    else IFS= read -r key < "$WORK/brainkey" || true
+    fi
+    rm -f "$WORK/brainkey"
+  else
+    w="$(private_why "$file" BRAIN_KEY_FILE)"
+    [ -n "$w" ] || { IFS= read -r key < "$file" || true; }
+  fi
+  if [ -z "$w" ] && [[ ! "$key" =~ ^[0-9a-f]{64}$ ]]; then w="the brain's key is not one keygen makes (64 hex digits)"; fi
+  if [ -z "$w" ] && ! printf 'header = "x-brain-key: %s"\n' "$key" > "$WORK/brain.curl"; then w="the key could not be written for curl in $WORK"; fi
+  key=""
+  if [ -n "$w" ]; then say "no item in the brain: $w"; return 1; fi
+  BRAIN_BASE="${url%/}"
+}
+# brain_call METHOD PATH BODY: BRAIN_CODE is the HTTP status (000 where none came back), BRAIN_ERR the refusal's code,
+# BRAIN_ID and BRAIN_STATE the item's id and status, each nothing where the answer has none. 1 where curl failed.
+# curl reads no .curlrc (-q), follows no redirect, and goes through no proxy to this machine's own brain.
+brain_call() {
+  BRAIN_CODE=000; BRAIN_ERR=""; BRAIN_ID=""; BRAIN_STATE=""
+  printf '%s' "$3" > "$WORK/brain.body" || return 1
+  rm -f "$WORK/brain.out"
+  run_bg curl -q -sS --max-time 20 --connect-timeout 5 --proto =http,https --noproxy 127.0.0.1,localhost \
+    -K "$WORK/brain.curl" -X "$1" -H "content-type: application/json" --data-binary "@$WORK/brain.body" \
+    -o "$WORK/brain.out" -w "%{http_code}" "$BRAIN_BASE$2" > "$WORK/brain.code" || return 1
+  IFS= read -r BRAIN_CODE < "$WORK/brain.code" || true
+  [[ "$BRAIN_CODE" =~ ^[0-9]{3}$ ]] || BRAIN_CODE=000
+  [ -s "$WORK/brain.out" ] || return 0
+  # The answer's fields, each cut to its shape, so nothing of a body's own reaches the log but a code, an id or a status.
+  perl -MJSON::PP -e 'my $j = eval { decode_json(do { local $/; <STDIN> }) }; ref $j eq "HASH" or exit 0;
+    my $c = $j->{code} // (ref $j->{error} eq "HASH" ? $j->{error}{code} : undef) // (ref $j->{refusal} eq "HASH" ? $j->{refusal}{code} : undef) // "";
+    my $i = ref $j->{item} eq "HASH" ? $j->{item} : {};
+    my ($id, $st) = ($i->{id} // "", $i->{status} // "");
+    $c = "" unless $c =~ /\A[A-Z_]{1,64}\z/; $id = "" unless $id =~ /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/;
+    $st = "" unless $st =~ /\A(open|proposed|done|dropped)\z/;
+    print "$c\n$id\n$st\n"' < "$WORK/brain.out" > "$WORK/brain.fields" 2>/dev/null || return 0
+  { IFS= read -r BRAIN_ERR; IFS= read -r BRAIN_ID; IFS= read -r BRAIN_STATE; } < "$WORK/brain.fields" || true
+}
+brain_json() {  # brain_json KEY VALUE…: one JSON object of those strings
+  perl -MJSON::PP -e 'my %h = @ARGV; print JSON::PP->new->canonical->encode(\%h)' "$@"
+}
+# What a call that went wrong says: its refusal's code, the HTTP status, or curl's own last line.
+brain_why() {
+  if [ "$BRAIN_CODE" = 000 ]; then why; else printf 'HTTP %s%s' "$BRAIN_CODE" "${BRAIN_ERR:+, $BRAIN_ERR}"; fi
+}
+# brain_note WORDS: the brain holds an open item saying the backup needs its operator: the one this job opened, still
+# open as opened, or a new one.
+brain_note() {
+  local id text
+  brain_ready || return 0
+  id="$(status_get item)"
+  if [ -n "$id" ]; then
+    if brain_call PATCH "/v1/items/$id" "$(brain_json owner "the operator")" && [ "$BRAIN_CODE" = 200 ]; then
+      if [ "$BRAIN_STATE" = open ]; then say "the brain's item $id, opened earlier, is still open"; return 0; fi
+      say "the brain's item $id is ${BRAIN_STATE:-in no state the job reads} now: opening another"
+    elif [ "$BRAIN_ERR" = ITEM_NOT_FOUND ] || [ "$BRAIN_ERR" = ITEM_NOT_YOURS ]; then
+      say "the brain's item $id is gone or another key changed it ($BRAIN_ERR): opening another"
+    else say "the brain could not be asked about its item $id ($(brain_why)): the next run asks again"; return 0
+    fi
+  fi
+  text="The nightly backup of $PROJECT needs you: ${1:0:700}. \`deploy/backup.sh status\` says what is stale, and the job's log why. The job closes this item when a run next ends with nothing stale."
+  if brain_call POST /v1/items "$(brain_json text "$text" owner "the operator")" && [ "$BRAIN_CODE" = 200 ] && [ -n "$BRAIN_ID" ]; then
+    if status_put "item=$BRAIN_ID"; then say "opened the brain's item $BRAIN_ID"
+    else say "opened the brain's item $BRAIN_ID, but the status file could not be written: the next failing run opens another"
+    fi
+  else say "the brain could not be told: no item was opened ($(brain_why))"
+  fi
+}
+# brain_clear: the item this job opened, closed as done, and forgotten.
+brain_clear() {
+  local id
+  id="$(status_get item)"
+  [ -n "$id" ] || return 0
+  brain_ready || return 0
+  if brain_call POST "/v1/items/$id/status" "$(brain_json status "done" reason "a run at $(date -u +%Y-%m-%dT%H:%M:%SZ) ended with nothing stale")" && [ "$BRAIN_CODE" = 200 ]; then
+    status_put "item=" && say "closed the brain's item $id: nothing is stale"
+  elif [ "$BRAIN_ERR" = ITEM_NOT_FOUND ] || [ "$BRAIN_ERR" = ITEM_NOT_YOURS ]; then
+    status_put "item=" && say "the brain's item $id is gone or another key changed it ($BRAIN_ERR): left to whoever did"
+  else say "the brain's item $id could not be closed ($(brain_why)): the next run tries again"
+  fi
+}
+
 umask 077
 mkdir -p "$DIR" || fail "the directory $DIR could not be made"
 if [ ! -d "$DIR" ] || [ -L "$DIR" ]; then fail "$DIR is not a directory"; fi
@@ -679,16 +807,23 @@ WORK="$(mktemp -d "$DIR/.$PROJECT.work.XXXXXX")" || { WORK=""; fail "a private d
 # A file holding a secret: a regular file, owner-only mode bits, and no access list (no `+`, an ACL as ls shows it
 # beside the mode bits, and on macOS no entry `ls -le` lists). `@` (extended attributes) and `.` (an SELinux context)
 # grant nothing.
-# private_file PATH WHAT: fails naming WHAT where PATH is not such a file.
-private_file() {
+# private_why PATH WHAT: why PATH is not such a file, naming WHAT, or nothing where it is. It never fails the run: the
+# exit trap asks it too (brain_ready).
+private_why() {
   local perm acl
-  if [ ! -f "$1" ] || [ -L "$1" ]; then fail "the settings' $2, $1, is not a file"; fi
+  if [ ! -f "$1" ] || [ -L "$1" ]; then printf "the settings' %s, %s, is not a file" "$2" "$1"; return 0; fi
   # shellcheck disable=SC2012 # one named file's mode bits, read the same on macOS and Linux
   perm="$(ls -ln "$1" | awk '{ print $1 }')"
-  case "$perm" in -rw-------|-rw-------@|-rw-------.|-r--------|-r--------@|-r--------.) ;; *) fail "$1 can be read by others, or carries an access list (chmod 600 it, and remove any ACL)" ;; esac
+  case "$perm" in -rw-------|-rw-------@|-rw-------.|-r--------|-r--------@|-r--------.) ;; *) printf '%s can be read by others, or carries an access list (chmod 600 it, and remove any ACL)' "$1"; return 0 ;; esac
   # shellcheck disable=SC2012 # macOS's ls -le lists a file's access list, one line an entry, after its own
   acl="$(ls -led "$1" 2>/dev/null | wc -l | tr -d ' ')" || acl=0
-  [ "${acl:-0}" -le 1 ] || fail "$1 carries an access list (chmod -N it)"
+  [ "${acl:-0}" -le 1 ] || printf '%s carries an access list (chmod -N it)' "$1"
+}
+# private_file PATH WHAT: fails naming WHAT where PATH is not such a file.
+private_file() {
+  local w
+  w="$(private_why "$1" "$2")"
+  [ -z "$w" ] || fail "$w"
 }
 
 # The off-machine copy's settings, checked whole, and the aws CLI set up to use them: BUCKET, ENDPOINT, REGION, PREFIX,

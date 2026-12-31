@@ -38,6 +38,9 @@ const RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8
 const PQ_RECIPIENT = "age1pq1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(60);
 const BUCKET = "ob1-backups-test";
 const IDENTITY = "AGE-SECRET-KEY-PQ-1TESTIDENTITYNEVERPRINTTHIS0123456789";
+const BRAIN_KEY = "5eb1".repeat(16); // a capture key's shape: 64 hex digits
+const ITEM = "11111111-2222-4333-8444-555555555555";
+const ITEM2 = "66666666-7777-4888-9999-aaaaaaaaaaaa";
 
 const root = mkdtempSync(join(tmpdir(), "ob1-test-backup-sh-"));
 const cleanup = (): void => { try { rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } };
@@ -312,6 +315,10 @@ if [ "$5" = age ]; then
   [ ! -f "$S/noagekey" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
   cat "$S/identity"; exit 0
 fi
+if [ "$5" = brain ]; then
+  [ ! -f "$S/nobrainkey" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
+  cat "$S/brainkey"; exit 0
+fi
 cat "$S/secret"
 `;
 
@@ -328,6 +335,38 @@ S="$STUB_DIR"
 f="$(cat "$S/freekb" 2>/dev/null || echo 900000000)"
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 if [ -f "$S/dfspace" ]; then echo "//nas/my share 970000000 974000000 $f 50% /"; else echo "/dev/disk3s5 970000000 100 $f 50% /"; fi
+`;
+
+// curl, for the brain's item: the script's one call shape alone (any other exits 97). It logs the method and URL, keeps
+// each call's config file (the key's header) with its mode and its body, and answers as the row says: brain<route>
+// holds the HTTP status on its first line and the body after; braindown, or brain<route>.down, fails to connect.
+const CURL_STUB = `#!/bin/bash
+S="$STUB_DIR"
+if [ $# -ne 23 ] || [ "$1 $2 $3 $4 $5 $6 $7 $8 $9 \${10} \${11} \${13} \${15} \${16} \${17} \${19} \${21} \${22}" != "-q -sS --max-time 20 --connect-timeout 5 --proto =http,https --noproxy 127.0.0.1,localhost -K -X -H content-type: application/json --data-binary -o -w %{http_code}" ]; then
+  echo "curl $*" >> "$S/curlbad"; echo "curl stub: bad call" >&2; exit 97
+fi
+printf 'curl %s %s\\n' "\${14}" "\${23}" >> "$S/calls"
+n="$(cat "$S/curln" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$S/curln"
+cp "\${12}" "$S/curlconfig.$n"; ls -ln "\${12}" | awk '{ print $1 }' > "$S/curlconfigmode.$n"
+b="\${18}"; cat "\${b#@}" > "$S/curlbody.$n"
+case "\${14} \${23}" in
+  "POST "*/v1/items/*/status) r=status ;;
+  "POST "*/v1/items) r=post ;;
+  "PATCH "*/v1/items/*) r=patch ;;
+  *) echo "curl \${14} \${23}" >> "$S/curlbad"; echo "curl stub: unexpected" >&2; exit 97 ;;
+esac
+if [ -f "$S/braindown" ] || [ -f "$S/brain$r.down" ]; then echo "curl: (7) Failed to connect to 127.0.0.1 port 8010 after 0 ms: Couldn't connect to server" >&2; exit 7; fi
+id="\${23##*/v1/items/}"; id="\${id%/status}"
+if [ -f "$S/brain$r" ]; then code="$(head -n 1 "$S/brain$r")"; tail -n +2 "$S/brain$r" > "\${20}"
+else
+  code=200
+  case "$r" in
+    post) printf '{"outcome":"opened","code":null,"item":{"id":"${ITEM}","status":"open","text":"x"}}' > "\${20}" ;;
+    patch) printf '{"outcome":"unchanged","code":null,"item":{"id":"%s","status":"open"}}' "$id" > "\${20}" ;;
+    status) printf '{"outcome":"changed","code":null,"item":{"id":"%s","status":"done"},"mooted":0}' "$id" > "\${20}" ;;
+  esac
+fi
+printf '%s' "$code"
 `;
 
 // rm, failing on a run's work directory where a row says so; every other call to the system's rm.
@@ -414,9 +453,11 @@ function sandbox(o: Opts): Box {
   put("df", DF_STUB);
   put("date", DATE_STUB);
   put("rm", RM_STUB);
+  put("curl", CURL_STUB);
   if (!o.noLaunchctl) put("launchctl", LAUNCHCTL_STUB);
   writeFileSync(join(stub, "secret"), SECRET + "\n");
   writeFileSync(join(stub, "identity"), IDENTITY + "\n");
+  writeFileSync(join(stub, "brainkey"), BRAIN_KEY + "\n");
   for (const [k, v] of Object.entries(o.state ?? {})) writeFileSync(join(stub, k), v);
   const envFile = join(sb, "stack.env");
   writeFileSync(envFile, o.envFile ?? "POSTGRES_PASSWORD=never-print-this-password\n");
@@ -1874,6 +1915,188 @@ for (const [counts, words, why] of [
   writeFileSync(b.conf, goodConfig());
   const none = again(b, ["restore-test"]);
   ok(none.code === 1 && none.err.includes("the settings name neither AGE_IDENTITY_KEYCHAIN nor AGE_IDENTITY_FILE"), `no key named, on demand: refused (${none.code})`);
+}
+
+// ── the brain's item: opened by a run that warns, asked after by the next, closed by a clean one ──────────────────
+const brainConfig = (extra = "BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"): string => goodConfig(`BRAIN_URL=http://127.0.0.1:8010/api\n${extra}`);
+const curls = (r: Result): string[] => r.calls.filter((c) => c.startsWith("curl "));
+const bodyOf = (r: Result, k: number): Record<string, unknown> => { try { return JSON.parse(read(join(r.stub, `curlbody.${k}`))); } catch { return {}; } };
+/** The brain's key in nothing the script printed, no stub's argv, no file left; handed to curl in its config alone. */
+function noBrainKey(r: Result, label: string): void {
+  ok(!r.out.includes(BRAIN_KEY) && !r.err.includes(BRAIN_KEY), `${label}: the brain's key was printed`);
+  ok(!r.calls.some((c) => c.includes(BRAIN_KEY)), `${label}: the brain's key was an argument`);
+  const left = walk(join(r.sb, "my backups")).filter((f) => read(f).includes(BRAIN_KEY));
+  ok(left.length === 0, `${label}: the brain's key is in a file left behind: ${left.join(", ")}`);
+  ok(read(join(r.stub, "curlbad")) === "", `${label}: curl called in another shape: ${read(join(r.stub, "curlbad"))}`);
+}
+const failing = { args: ["--wait-runtime", "0", "run"], state: { dump: "fails" }, seed: seedOld };
+{
+  // A failing run opens one item, the warning's words in it; the key goes to curl in a 0600 config file alone.
+  const r = run({ ...failing, status: oldStatus, config: brainConfig() });
+  ok(r.code === 1 && r.notified.length === 1 && r.notified[0].includes("pg_dump failed"), `brain, a failing run: the warning raised as ever (${r.code}: ${r.notified.join(" | ")})`);
+  ok(JSON.stringify(curls(r)) === JSON.stringify(["curl POST http://127.0.0.1:8010/api/v1/items"]), `brain, a failing run: one item opened (${curls(r).join(" | ")})`);
+  const b = bodyOf(r, 1);
+  ok(typeof b.text === "string" && b.text.startsWith("The nightly backup of open-brain needs you: the backup failed: pg_dump failed") && b.text.includes("deploy/backup.sh status") && b.owner === "the operator" && Object.keys(b).length === 2, `brain, a failing run: the item says what failed, for the operator (${JSON.stringify(b)})`);
+  ok(read(join(r.stub, "curlconfig.1")) === `header = "x-brain-key: ${BRAIN_KEY}"\n`, `brain, a failing run: curl's config holds the key's header alone (${read(join(r.stub, "curlconfig.1")).length} bytes)`);
+  ok(read(join(r.stub, "curlconfigmode.1")).trim().startsWith("-rw-------"), `brain, a failing run: curl's config is mode 0600 (${read(join(r.stub, "curlconfigmode.1")).trim()})`);
+  ok(r.calls.includes("security find-generic-password -s open-brain-backup-brain -a brain -w"), "brain, a failing run: the key is read from the Keychain item named, account brain");
+  ok(status(r.dir).item === ITEM && r.out.includes(`opened the brain's item ${ITEM}`), `brain, a failing run: the item's id kept in the status file, and said (${status(r.dir).item})`);
+  ok(status(r.dir).last_run?.startsWith("failed: pg_dump failed") === true, `brain, a failing run: the failure recorded as ever (${status(r.dir).last_run})`);
+  ok(leftovers(r.dir).length === 0, `brain, a failing run: files left: ${leftovers(r.dir).join(",")}`);
+  noBrainKey(r, "brain, a failing run");
+  noSecret(r, "brain, a failing run");
+}
+{
+  // The next failing run asks after it (its owner, which writes nothing while it stands as opened), and opens none.
+  const r = run({ ...failing, status: `${oldStatus}item=${ITEM}\n`, config: brainConfig() });
+  ok(JSON.stringify(curls(r)) === JSON.stringify([`curl PATCH http://127.0.0.1:8010/api/v1/items/${ITEM}`]), `brain, failing again: the item asked after, none opened (${curls(r).join(" | ")})`);
+  ok(JSON.stringify(bodyOf(r, 1)) === JSON.stringify({ owner: "the operator" }), `brain, failing again: the owner alone sent, not the text (${read(join(r.stub, "curlbody.1"))})`);
+  ok(status(r.dir).item === ITEM && r.out.includes("still open"), `brain, failing again: the same item kept (${status(r.dir).item})`);
+  noBrainKey(r, "brain, failing again");
+}
+for (const [reply, why] of [
+  [`200\n{"outcome":"unchanged","item":{"id":"${ITEM}","status":"done"}}`, "closed as done by the operator"],
+  [`200\n{"outcome":"unchanged","item":{"id":"${ITEM}","status":"dropped"}}`, "dropped by the operator"],
+  [`404\n{"code":"ITEM_NOT_FOUND","retryable":false}`, "gone"],
+  [`403\n{"code":"ITEM_NOT_YOURS","retryable":false}`, "changed by another key"],
+] as [string, string][]) {
+  // An item the operator closed, or one gone or changed by another key: a new one, as the maintainer chose (12-31).
+  const r = run({ ...failing, state: { ...failing.state, brainpatch: reply, brainpost: `200\n{"outcome":"opened","item":{"id":"${ITEM2}","status":"open"}}` }, status: `${oldStatus}item=${ITEM}\n`, config: brainConfig() });
+  ok(JSON.stringify(curls(r)) === JSON.stringify([`curl PATCH http://127.0.0.1:8010/api/v1/items/${ITEM}`, "curl POST http://127.0.0.1:8010/api/v1/items"]), `brain, the item ${why}: asked after, then another opened (${curls(r).join(" | ")})`);
+  ok(status(r.dir).item === ITEM2, `brain, the item ${why}: the new item's id kept (${status(r.dir).item})`);
+}
+for (const [state, st, why] of [
+  [{ braindown: "1" }, oldStatus, "the brain down, no item yet"],
+  [{ brainpost: `401\n{"code":"UNAUTHORIZED"}` }, oldStatus, "the key refused"],
+  [{ brainpost: "200\n{}" }, oldStatus, "an answer naming no item"],
+  [{ brainpost: `409\n{"code":"CONFLICT","item":{"id":"${ITEM2}","status":"open"}}` }, oldStatus, "an answer of another status naming an item"],
+  [{ brainpatch: `503\n{"code":"STORE_UNAVAILABLE","retryable":true}` }, `${oldStatus}item=${ITEM}\n`, "the brain unable to say, an item open"],
+  [{ braindown: "1" }, `${oldStatus}item=${ITEM}\n`, "the brain down, an item open"],
+] as [Record<string, string>, string, string][]) {
+  // Nothing changes but the log's line: the notification is the warning, and the next run tries again.
+  const r = run({ ...failing, state: { ...failing.state, ...state }, status: st, config: brainConfig() });
+  ok(r.code === 1 && r.notified.length === 1 && r.err.includes("backup: WARNING the backup failed: pg_dump failed"), `brain, ${why}: the warning raised as ever (${r.code}: ${r.notified.join(" | ")})`);
+  ok(curls(r).length === 1, `brain, ${why}: one call, no other opened (${curls(r).join(" | ")})`);
+  ok((status(r.dir).item ?? "") === (st.includes("item=") ? ITEM : ""), `brain, ${why}: the status file's item as it was (${status(r.dir).item})`);
+  ok(/the brain could not be (told|asked)/.test(r.out), `brain, ${why}: said in the log (${r.out.trim().split("\n").slice(-2).join(" | ")})`);
+  ok(leftovers(r.dir).length === 0, `brain, ${why}: files left: ${leftovers(r.dir).join(",")}`);
+  noBrainKey(r, `brain, ${why}`);
+}
+{
+  const r = run({ ...failing, state: { ...failing.state, braindown: "1" }, status: oldStatus, config: brainConfig() });
+  ok(r.out.includes("(curl: (7) Failed to connect to 127.0.0.1 port 8010"), `brain down: curl's own words in the log (${r.out.trim().split("\n").pop()})`);
+}
+{
+  // The work directory not removed (rm refused on it): curl's config, the key in it, is gone all the same.
+  const r = run({ ...failing, state: { ...failing.state, rmfails: "1" }, status: oldStatus, config: brainConfig() });
+  ok(curls(r).length === 1 && walk(r.dir).some((f) => f.includes(".work.")), `brain, the work directory left: the item opened, the directory stands (${curls(r).join(" | ")})`);
+  noBrainKey(r, "brain, the work directory left");
+}
+{
+  // A clean run closes it as done, and forgets it; a clean run with none calls nothing.
+  const cb = sandbox({ args: ["run"], status: `item=${ITEM}\n`, config: brainConfig() });
+  const r = again(cb, ["run"]);
+  ok(r.code === 0, `brain, a clean run: exit 0 (${r.code}: ${r.err.trim()})`);
+  ok(JSON.stringify(curls(r)) === JSON.stringify([`curl POST http://127.0.0.1:8010/api/v1/items/${ITEM}/status`]), `brain, a clean run: the item closed (${curls(r).join(" | ")})`);
+  const b = bodyOf(r, 1);
+  ok(b.status === "done" && typeof b.reason === "string" && /^a run at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ended with nothing stale$/.test(b.reason), `brain, a clean run: closed as done, saying why (${JSON.stringify(b)})`);
+  ok(status(r.dir).item === "" && r.out.includes(`closed the brain's item ${ITEM}`), `brain, a clean run: the item forgotten, and said (${status(r.dir).item})`);
+  noBrainKey(r, "brain, a clean run");
+  // --if-due: no second dump, whose name a run in the same second would find taken.
+  const r2 = again(cb, ["--if-due", "run"]);
+  ok(r2.code === 0 && curls(r2).length === 1, `brain, a clean run with no item: no call (${r2.code}: ${curls(r2).join(" | ")})`);
+}
+for (const [state, why, gone] of [
+  [{ brainstatus: `404\n{"code":"ITEM_NOT_FOUND"}` }, "gone", true],
+  [{ brainstatus: `403\n{"code":"ITEM_NOT_YOURS"}` }, "changed by another key", true],
+  [{ brainstatus: `200\n{"outcome":"unchanged","item":{"id":"${ITEM}","status":"done"}}` }, "closed already", true],
+  [{ braindown: "1" }, "the brain down", false],
+  [{ brainstatus: `500\n{"code":"INTERNAL"}` }, "the brain failing", false],
+] as [Record<string, string>, string, boolean][]) {
+  const r = run({ args: ["run"], state, status: `item=${ITEM}\n`, config: brainConfig() });
+  ok(r.code === 0 && r.notified.length === 0, `brain, closing it, ${why}: the run good as ever (${r.code}: ${r.err.trim()})`);
+  ok((status(r.dir).item ?? "") === (gone ? "" : ITEM), `brain, closing it, ${why}: ${gone ? "forgotten" : "kept for the next run"} (${status(r.dir).item})`);
+}
+{
+  // No settings file: nothing to ask, so no call, the id left for a run that has one.
+  const r = run({ args: ["--local-only", "run"], config: null, status: `item=${ITEM}\n` });
+  ok(r.code === 0 && curls(r).length === 0, `brain, no settings file: no call (${curls(r).join(" | ")})`);
+}
+for (const [cfg, words, why] of [
+  [goodConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"), "no BRAIN_URL", "a key but no URL"],
+  [goodConfig("BRAIN_URL=http://127.0.0.1:8010/api\n"), "neither BRAIN_KEY_KEYCHAIN nor BRAIN_KEY_FILE", "a URL but no key"],
+  [brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nBRAIN_KEY_FILE=/nowhere\n"), "both BRAIN_KEY_KEYCHAIN and BRAIN_KEY_FILE", "both keys"],
+  [goodConfig("BRAIN_URL=http://brain.example:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"), "must be an https:// URL", "plain http off this machine"],
+  [goodConfig("BRAIN_URL=https://brain.example/api?key=x\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"), "must be an https:// URL", "a query in the URL"],
+  [brainConfig("BRAIN_KEY_KEYCHAIN=bad service\n"), "no service name", "a service name with a space"],
+] as [string, string, string][]) {
+  const r = run({ ...failing, status: oldStatus, config: cfg });
+  ok(r.code === 1 && r.notified.length === 1, `brain settings, ${why}: the warning raised as ever (${r.code})`);
+  ok(curls(r).length === 0 && r.out.includes(`no item in the brain: `) && r.out.includes(words), `brain settings, ${why}: no call, said (${r.out.trim().split("\n").pop()})`);
+}
+{
+  const r = run({ ...failing, state: { ...failing.state, nobrainkey: "1" }, status: oldStatus, config: brainConfig() });
+  ok(curls(r).length === 0 && r.out.includes("the Keychain holds no item with service open-brain-backup-brain and account brain"), `brain, no Keychain item: no call, said (${r.out.trim().split("\n").pop()})`);
+}
+{
+  const r = run({ ...failing, state: { ...failing.state, brainkey: "not-a-key\n" }, status: oldStatus, config: brainConfig() });
+  ok(curls(r).length === 0 && r.out.includes("not one keygen makes") && !r.out.includes("not-a-key"), `brain, a key of another shape: no call, said, the value never (${r.out.trim().split("\n").pop()})`);
+}
+{
+  // The key from a 0600 file; refused from a file others can read.
+  const b = sandbox({ ...failing, status: oldStatus, config: "" });
+  const kf = join(b.sb, "brain.key");
+  writeFileSync(kf, BRAIN_KEY + "\n"); chmodSync(kf, 0o600);
+  writeFileSync(b.conf, brainConfig(`BRAIN_KEY_FILE=${kf}\n`).replace("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n", ""));
+  const r = again(b, failing.args);
+  ok(curls(r).length === 1 && read(join(r.stub, "curlconfig.1")) === `header = "x-brain-key: ${BRAIN_KEY}"\n` && !r.calls.some((c) => c.includes("-a brain")), `brain, the key from a 0600 file: read from it, no Keychain asked (${curls(r).join(" | ")})`);
+  noBrainKey(r, "brain, the key from a file");
+  chmodSync(kf, 0o644);
+  writeFileSync(join(b.dir, "open-brain.status"), oldStatus);
+  rmSync(join(b.stub, "calls"), { force: true });
+  const r2 = again(b, failing.args);
+  ok(curls(r2).length === 0 && r2.out.includes("can be read by others"), `brain, the key in a file others can read: refused (${r2.out.trim().split("\n").pop()})`);
+}
+{
+  // Not set up: no call, no word of it.
+  const r = run({ ...failing, status: oldStatus });
+  ok(curls(r).length === 0 && !/the brain|item/.test(r.out), `brain not set up: no call, nothing said (${curls(r).join(" | ")})`);
+}
+{
+  // The restore test: a failure opens one; a pass with nothing stale closes it.
+  const f = seeded({ noagekey: "1" }, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
+  const rf = again(f, ["restore-test"]);
+  ok(rf.code === 1 && JSON.stringify(curls(rf)) === JSON.stringify(["curl POST http://127.0.0.1:8010/api/v1/items"]) && String(bodyOf(rf, 1).text).includes("the restore test failed"), `brain, a restore test that fails: an item opened (${curls(rf).join(" | ")}: ${String(bodyOf(rf, 1).text).slice(0, 120)})`);
+  const g = seeded({}, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
+  writeFileSync(join(g.dir, "open-brain.status"), read(join(g.dir, "open-brain.status")) + `item=${ITEM}\n`);
+  const rg = again(g, ["restore-test"]);
+  ok(rg.code === 0 && JSON.stringify(curls(rg)) === JSON.stringify([`curl POST http://127.0.0.1:8010/api/v1/items/${ITEM}/status`]) && status(rg.dir).item === "", `brain, a restore test that passes, nothing stale: the item closed (${rg.code}: ${curls(rg).join(" | ")})`);
+  noBrainKey(rg, "brain, a restore test");
+  // A pass that leaves something stale (the dump 3 days old) is no clean end: the item stands, and nothing is asked.
+  const h = seeded({}, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
+  writeFileSync(join(h.dir, "open-brain.status"), read(join(h.dir, "open-brain.status")).replace(/^dump_at=\d+$/m, `dump_at=${now() - 72 * 3600}`) + `item=${ITEM}\n`);
+  const rh = again(h, ["restore-test"]);
+  ok(rh.code === 0 && curls(rh).length === 0 && status(rh.dir).item === ITEM, `brain, a restore test that passes with the dump stale: the item stands (${rh.code}: ${curls(rh).join(" | ")})`);
+}
+{
+  // status names the item; a run that can't take the lock touches none, even warning of a stale backup.
+  const r = run({ args: ["status"], status: `${freshStatus()}item=${ITEM}\n`, config: brainConfig() });
+  ok(r.out.includes(`the brain's item: ${ITEM}, opened by a run that warned`) && curls(r).length === 0, `brain, status: the item named, no call (${r.out.trim()})`);
+  const b = sandbox({ args: [], status: oldStatus.replace(/_at=\d+/g, `_at=${now() - 3600 * 100}`), seed: seedOld, config: brainConfig() });
+  const holder = await holdLock(join(b.dir, ".open-brain.lock"), join(b.stub, "held"));
+  const h = again(b, ["run"]);
+  holder.kill(); await holder.exited;
+  ok(h.code === 1 && h.notified.length === 1 && curls(h).length === 0, `brain, a held lock over a stale backup: warned, no item (${h.code}: ${curls(h).join(" | ")})`);
+}
+{
+  // A run stopped by a signal opens none: the operator's or the scheduler's stop is no failure.
+  const b = sandbox({ args: ["run"], state: { dump: "hangs" }, seed: seedOld, status: oldStatus, config: brainConfig() });
+  const p = Bun.spawn(b.argv, { env: b.env, stdout: "pipe", stderr: "pipe" });
+  const t0 = Date.now();
+  while (!existsSync(join(b.stub, "hanging")) && Date.now() - t0 < 10000) Bun.sleepSync(50);
+  p.kill("SIGTERM");
+  const c = await p.exited;
+  ok(c === 143 && lines(join(b.stub, "calls")).every((l) => !l.startsWith("curl ")) && (status(b.dir).item ?? "") === "", `brain, a run stopped by TERM: no item (${c})`);
 }
 
 // ── plist ────────────────────────────────────────────────────────────────────────────────────────────────────────
