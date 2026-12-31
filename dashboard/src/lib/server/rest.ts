@@ -191,7 +191,7 @@ function bodyOf(name: string, answer: Answer): unknown {
 	if (answer.status >= 500) console.error(`[dashboard] ${name}: ${answer.status} ${code ?? ''}`.trimEnd());
 	// In words where they are known; the core's code otherwise, for the operator's log (review pass 6).
 	if (answer.status === 404 && name === 'fetch') throw error(404, 'The brain holds no thought with that id.');
-	const words = code ? REFUSAL_WORDS[code] : undefined;
+	const words = code ? (REFUSAL_WORDS[code] ?? fieldWords(code, answer.body)) : undefined;
 	// A fault is not a refusal: a 5xx with a code says the brain could not answer (review pass 1).
 	const said = code ? (answer.status >= 500 ? `The brain could not answer the read (${code}).` : `The brain refused the read (${code}).`) : `The brain answered ${answer.status}.`;
 	throw error(answer.status, words ?? said);
@@ -210,3 +210,19 @@ const REFUSAL_WORDS: Record<string, string> = {
 	// The egress rules keep this key's query from the embedding provider (SMD-1903).
 	REFUSED_EGRESS: "The brain's egress rules keep this query from the embedding provider. Search by exact text instead.",
 };
+
+/**
+ * A field the core's schema refused, in words, where a page sends it as given for the core's rule (SMD-5527): a
+ * REFUSED_INPUT whose every issue names that one field. The words are the GUI's, not the core's message.
+ */
+const FIELD_WORDS: Record<string, string> = {
+	// Browse's metadata key (browse.ts): the core's rule, list_thoughts' `has_metadata`.
+	has_metadata: 'That metadata key is not one the brain takes: a key is 1 to 64 printable ASCII characters, with no space.',
+};
+function fieldWords(code: string, body: unknown): string | undefined {
+	const issues = code === 'REFUSED_INPUT' ? (body as { issues?: unknown }).issues : undefined;
+	if (!Array.isArray(issues) || issues.length === 0) return undefined;
+	const paths = new Set(issues.map((i: unknown) => (typeof i === 'object' && i !== null ? (i as { path?: unknown }).path : undefined)));
+	const [path] = paths;
+	return paths.size === 1 && typeof path === 'string' && Object.hasOwn(FIELD_WORDS, path) ? FIELD_WORDS[path] : undefined;
+}

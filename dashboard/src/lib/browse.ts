@@ -41,6 +41,8 @@ export type BrowseQuery = {
 	said_by?: TrustWord;
 	min_trust?: TrustWord;
 	days?: number;
+	/** A key the thought's metadata holds at its top level, whatever its value (SMD-5527): sent as given, for the core's rule. */
+	has_metadata?: string;
 	sort: 'newest' | 'oldest';
 	limit: number;
 	/** The cursor this page starts after, as the previous page gave it; absent on the first page. */
@@ -52,7 +54,7 @@ export type BrowseQuery = {
 };
 
 /** The filters alone, for the form and for the links that keep them. */
-export const FILTER_KEYS = ['type', 'topic', 'person', 'actor', 'said_by', 'min_trust', 'days'] as const;
+export const FILTER_KEYS = ['type', 'topic', 'person', 'actor', 'said_by', 'min_trust', 'days', 'has_metadata'] as const;
 
 /**
  * A free-text filter: trimmed, cut at TEXT_MAX, and without NUL, which no
@@ -63,6 +65,15 @@ const text = (v: string | null, max = TEXT_MAX) => {
 	return t ? t.slice(0, max) : undefined;
 };
 const trust = (v: string | null): TrustWord | undefined => (TRUST_WORDS as readonly string[]).includes(v ?? '') ? (v as TrustWord) : undefined;
+/**
+ * A metadata key (SMD-5527): trimmed, as a typed filter is, and empty is unset; otherwise sent as given, a NUL
+ * included, so the core's rule decides it. A key it refuses is its refusal on the page, never the list of a key
+ * the GUI made of it (one cut at 64, or with a character dropped). Cut only at TEXT_MAX, which the core refuses as well.
+ */
+const metadataKey = (v: string | null) => {
+	const t = v?.trim();
+	return t ? t.slice(0, TEXT_MAX) : undefined;
+};
 /**
  * A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page
  * rather than sent. One rule for the lists whose cursor has that shape, this one and the settled parts page (the
@@ -89,7 +100,8 @@ export const cursorIn = (v: string | null | undefined): string | undefined => {
  * filter it cannot hold is dropped, a page size past 1–PAGE_MAX is the default,
  * and a cursor of the wrong characters starts the list again. A cursor of the
  * right characters the core does not read (made under the other sort, or
- * altered) is the core's to refuse, which the page says in words.
+ * altered) is the core's to refuse, which the page says in words; so is a
+ * metadata key outside the core's rule (SMD-5527).
  */
 export function readBrowse(params: URLSearchParams): BrowseQuery {
 	const days = Number(params.get('days'));
@@ -106,6 +118,7 @@ export function readBrowse(params: URLSearchParams): BrowseQuery {
 		min_trust: trust(params.get('min_trust')),
 		// The core takes up to 365,000 days; a whole number of them here.
 		days: Number.isInteger(days) && days >= 1 && days <= 365_000 ? days : undefined,
+		has_metadata: metadataKey(params.get('has_metadata')),
 		sort: params.get('sort') === 'oldest' ? 'oldest' : 'newest',
 		limit: Number.isInteger(limit) && limit >= 1 && limit <= PAGE_MAX ? limit : DEFAULT_PAGE_SIZE,
 		after,

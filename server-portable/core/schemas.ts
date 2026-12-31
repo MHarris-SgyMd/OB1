@@ -7,7 +7,7 @@
 
 import { z } from "zod";
 import type { ToolName } from "../tools.ts";
-import { SAID_BY, TRUST } from "./filter.ts";
+import { METADATA_KEY, SAID_BY, TRUST } from "./filter.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_VALUE_MAX, RESERVED_META_TEXT, SOURCE_RE, TICKET_META_KEYS_TEXT } from "./refusal.ts";
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { ENTITY_LIST_ORDERS, ENTITY_MIN_MENTIONS_MAX, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS } from "./list-cursor.ts";
@@ -497,8 +497,8 @@ export const SPECS = {
       // SMD-5432: a key the metadata object holds at its top level, whatever its value (store.ts's hasMetadata says the
       // clause, whose `metadata ? key` 001's GIN index on metadata serves), so a client lists one kind of thought (the
       // atomizer's mail, `gmail`) without walking them all. Printable ASCII with no space, as a metadata key is in
-      // practice; at most 64 characters.
-      has_metadata: z.string().regex(/^[!-~]{1,64}$/, "a metadata key: 1-64 printable ASCII characters, no space").optional().describe("Only thoughts whose metadata holds this key at its top level, whatever its value (e.g. gmail)"),
+      // practice; at most 64 characters (filter.ts's METADATA_KEY, which the operator GUI reads too: SMD-5527).
+      has_metadata: z.string().regex(METADATA_KEY, "a metadata key: 1-64 printable ASCII characters, no space").optional().describe("Only thoughts whose metadata holds this key at its top level, whatever its value (e.g. gmail)"),
       // SMD-2995: keyset paging, list_thought_ids' shape on (created_at, id).
       sort: z.enum(["newest", "oldest"]).optional().default("newest").describe("newest (the default) or oldest first, by when each was captured; an undated thought counts as the newest"),
       // At most 512 characters, parseListCursor's own bound (review pass 4): a longer one, sent on as a query by the MCP

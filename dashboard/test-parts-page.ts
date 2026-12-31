@@ -497,7 +497,7 @@ console.log('▸ the way back from a refusal');
 	const at = (view: string, status: number, query = '') => restartOf('/dashboard', `/dashboard${view}`, status, new URLSearchParams(query));
 	const said = (r: { href: string; label: string } | null) => (r ? `${r.label} → ${r.href}` : 'none');
 	const AUDIT_ROW = '0b6e3c1a-5f2d-4c8e-9a7b-1d2e3f4a5b6c';
-	const BROWSE_ALL = 'type=task&topic=x&person=Ana&actor=k&said_by=agent&min_trust=ingested&days=7&sort=oldest&limit=10';
+	const BROWSE_ALL = 'type=task&topic=x&person=Ana&actor=k&said_by=agent&min_trust=ingested&days=7&has_metadata=gmail&sort=oldest&limit=10';
 	assert(said(at('/thoughts', 400, `topic=x&limit=50&after=${CURSOR}`)) === 'Browse from the first page → /dashboard/thoughts?topic=x&limit=50'
 			&& said(at('/thoughts', 400, `${BROWSE_ALL}&after=${CURSOR}&back=${CURSOR}.${CURSOR}&cut=1&kind=task&status=all`)) === `Browse from the first page → /dashboard/thoughts?${BROWSE_ALL}`
 			&& said(at('/thoughts', 400, `after=${CURSOR}&status=all&limit=25`)) === 'Browse from the first page → /dashboard/thoughts'
@@ -508,6 +508,15 @@ console.log('▸ the way back from a refusal');
 			&& said(at('/parts', 400, `status=rejected&limit=50&after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts?status=rejected&limit=50'
 			&& said(at('/parts', 400, `after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts',
 		`a refused place in a view is walked back by that view from its start, in its own words, keeping the list's filters, sort and size and dropping the refused part: browse's cursor and trail, the change feed's start and cursor, the query log's start, the settled parts' cursor (${said(at('/thoughts', 400, `topic=x&limit=50&after=${CURSOR}`))} | ${said(at('/changes', 400, 'since=x&agent=k&limit=10'))} | ${said(at('/query-log', 400, 'since=x&limit=5'))})`);
+	// SMD-5527: browse sends a metadata key as given, for the core's rule, so the way back from the core's refusal of one
+	// leaves it out (kept, the link answered the same refusal), and keeps a key the rule takes, with the other filters.
+	const REFUSED_KEYS = ['a%20b', 'a+b', 'k'.repeat(65), '%C3%A9', 'gm%00ail'];
+	const keyBack = REFUSED_KEYS.map((k) => said(at('/thoughts', 400, `topic=x&has_metadata=${k}&limit=50`)));
+	const keptKeys = ['gmail', 'k'.repeat(64), '!~', 'Gmail.Thread_ID'].map((k) => said(at('/thoughts', 400, `has_metadata=${encodeURIComponent(k)}&after=${CURSOR}`)));
+	assert(keyBack.every((s) => s === 'Browse from the first page → /dashboard/thoughts?topic=x&limit=50')
+			&& keptKeys.join(' | ') === ['gmail', 'k'.repeat(64), '!~', 'Gmail.Thread_ID'].map((k) => `Browse from the first page → /dashboard/thoughts?${new URLSearchParams({ has_metadata: k })}`).join(' | ')
+			&& said(at('/thoughts', 400, `has_metadata=%20gmail%20&after=${CURSOR}`)) === 'Browse from the first page → /dashboard/thoughts?has_metadata=gmail',
+		`…browse's way back leaves out a metadata key the core refuses (a space, 65 characters, not ASCII, a NUL) and keeps one it takes, trimmed (${keyBack[0]} | ${keptKeys[0]})`);
 	// …and for which refusals: a 400 alone. A 403 is the core's refusal of the key's scope, answered before the input is
 	// read, so the same list from its start answers the same 403 (SMD-4650: the three older views offered their start
 	// for one, which the settled parts stopped doing at review pass 4). A fault offers none, nor does a page that is no

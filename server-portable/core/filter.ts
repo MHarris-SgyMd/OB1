@@ -60,6 +60,13 @@ export const TRUST = SAID_BY;
 export type Trust = (typeof TRUST)[number];
 
 /**
+ * A metadata key `list_thoughts`' `has_metadata` takes (SMD-5432): printable ASCII with no space, as a metadata key is
+ * in practice, at most 64 characters. Here, beside the trust words, so the operator GUI reads the one rule the schema
+ * holds a key to (SMD-5527: its way back from a refused key leaves out one this refuses).
+ */
+export const METADATA_KEY = /^[!-~]{1,64}$/;
+
+/**
  * The notice an ingested row carries (SMD-1724), in the ticket's words: a
  * label on the row is the mitigation the memory-poisoning surveys measured
  * as working, so it rides in-band, beside the text it is about — never a
