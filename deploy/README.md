@@ -4347,7 +4347,7 @@ every later compose command in that shell — an `up -d` included — would
 start the followers under your key. Without the prefix, the decision is the
 workers' key's.
 
-The decision then prints `decided by: <your key's name> (<its kind>)`, and
+The decision then prints `decided by: <your key's name>, <its kind>`, and
 `--list accepted` or `--list rejected` shows the same line on each row
 (SMD-2608). The `list_supersession_proposals` tool names the decider on a
 `decided by:` line of its own, and `GET /v1/proposals` gives it as each
@@ -4359,7 +4359,7 @@ held for the key when it decided: classify your key and the workers' key first
 registry has not classified", and a kind given later reads "classified after it
 decided". A decision under the workers' key — yours without the prefix, or the
 pass settling a stale row it no longer finds in conflict (067) — reads
-`decided by: <the workers' key's name> (…)` either way; the pass's settle carries a note beginning
+`decided by: <the workers' key's name>, …` either way; the pass's settle carries a note beginning
 `settled by the pass:`. A row decided before migration 114 reads "not
 recorded" unless its decision wrote or cleared a pointer, whose audit row names
 the key. Accepting unattended waits on a judge that can tell conflicts apart
