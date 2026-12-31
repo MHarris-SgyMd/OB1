@@ -2148,6 +2148,19 @@ function selfCheck(): Promise<number> {
       calls.length = 0;
       r = await syncIssue(movedPart, sectioned, [headRow]);
       ok(r.derived?.updated === 1 && /^embed; tags; update d1 content patch\(.*\) vec$/.test(calls.join("; ")), `a section whose text moved is edited on its own row with a fresh vector and tags (${calls.join("; ")})`);
+      // SMD-4503: the section's edit clears what the fresh answer leaves out, as the ticket's does — the old text's person
+      // to [], an earlier alias's type_raw to null — and sends no tag key the row lacks.
+      const sectionPatches: Record<string, unknown>[] = [];
+      const taggedPart: Writer = {
+        ...parts,
+        holderOfIdentity: async () => row("d1", "old section text", { ...part.facets, source: "linear", people: ["Old"], type_raw: "todo" }, null, null),
+        store: { ...recorder.store, updateThought: async (o) => { if (o.id === "d1" && o.content !== undefined && o.metadataPatch) sectionPatches.push(o.metadataPatch); return recorder.store.updateThought(o); } },
+      };
+      r = await syncIssue(taggedPart, sectioned, [headRow]);
+      const sentPart = sectionPatches[0] ?? {};
+      ok(r.derived?.updated === 1 && sectionPatches.length === 1 && JSON.stringify(sentPart.people) === "[]" && "type_raw" in sentPart && sentPart.type_raw === null
+          && !["action_items", "dates_mentioned", "metadata_extraction_failed"].some((k) => k in sentPart),
+        `a section whose text moved, its row holding the old text's person and an earlier alias's type_raw, is edited with people [] and type_raw null; keys the row lacks are not sent (SMD-4503) (${JSON.stringify(sentPart)})`);
       const behind: Writer = { ...parts, holderOfIdentity: async () => row("d1", part.text, { source: "linear", ticket: "SMD-1936" }, null, null) };
       calls.length = 0;
       r = await syncIssue(behind, sectioned, [headRow]);
