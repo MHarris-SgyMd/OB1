@@ -333,7 +333,8 @@ const writeFault = (lead: string, hint?: (msg: string) => string) => (err: unkno
 const WORDS: Record<ToolName, Words> = {
   search: { render: (o) => say.renderSearch(o), fault: readFault() },
   fetch: { render: (o) => say.renderFetch(o), fault: readFault() },
-  search_thoughts: { render: (o, input: Input<"search_thoughts">) => say.renderSearchThoughts(o, input.prefer_current), fault: readFault((input: Input<"search_thoughts">) => say.searchHint(input)) },
+  // The scope the call had (SMD-3185): a hit's counts are counted inside it, and the reply says so.
+  search_thoughts: { render: (o, input: Input<"search_thoughts">) => say.renderSearchThoughts(o, input.prefer_current, say.searchScope(input)), fault: readFault((input: Input<"search_thoughts">) => say.searchHint(input)) },
   search_thoughts_keyword: { render: (o) => say.renderSearchThoughtsKeyword(o), fault: readFault((input: Input<"search_thoughts_keyword">) => say.searchHint(input)) },
   list_thoughts: { render: (o) => say.renderListThoughts(o), fault: readFault() },
   // Work threads (SMD-3306 PR 7a-2a).
