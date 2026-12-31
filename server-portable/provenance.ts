@@ -27,8 +27,9 @@ export type ThoughtProvenance = {
 /**
  * thought_provenance's answer: each standing thought asked about, by id (one that is no standing thought has no key;
  * past the first 1000 in the order asked none, `moreThoughts` counting them: review pass 2),
- * and whether the server's role read upstream entries (thought_upstreams) and acquisitions (thought_audit): a role that
- * cannot read one gets it null for every thought, not a refusal. Null on a read where the brain has no migration 191.
+ * and whether the server's role read the upstream entries (SELECT on thought_upstreams, and on thought_sources and
+ * thought_forgotten, which the marks read) and the acquisitions (thought_audit): a role that cannot read one gets it
+ * null for every thought, not a refusal. Null on a read where the brain has no migration 191.
  */
 export type ProvenanceRead = { upstreamsRead: boolean; acquisitionRead: boolean; moreThoughts: number; thoughts: Record<string, ThoughtProvenance> } | null;
 

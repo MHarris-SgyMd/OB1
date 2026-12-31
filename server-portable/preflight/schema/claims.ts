@@ -709,7 +709,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       const rest = captureFails.length
         ? `${captureFails.join("; ")} (the capture group's grants too: the write privileges row)`
         : short("ob1_superseded_by SELECT") ? "what else fails is the write privileges row's (ob1_superseded_by's SELECT is a grant of the capture group's)" : "nothing else fails";
-      add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${failing.length ? `${fail} naming the table, and ${unwritten}; ${rest}` : "no call of the server's fails, but the role is short of the support group"}`,
+      // Without thought_forgotten, thought_impact answers but gives no upstream entries: 191's marks read it (SMD-3895 PR 3).
+      const impactLoses = short("thought_forgotten SELECT") ? "; thought_impact gives no upstream entries (upstreamsRead false)" : "";
+      add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${failing.length ? `${fail} naming the table, and ${unwritten}${impactLoses}; ${rest}` : "no call of the server's fails, but the role is short of the support group"}`,
           "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
       add("support", "ok", "record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group");
@@ -744,9 +746,16 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("upstreams", "fail", `migration 190's ${missing.join(", ")} missing under 190's signature; capture_thought's and update_thought's upstreams, thought_upstreams and withdraw_upstream call them`,
           ledgerRemedy("190", "Apply db/migrations/190_thought_upstreams.sql."));
     } else if (up.ungranted?.length) {
-      // The two reads lose their entries only where a SELECT they read is missing (review pass 2: said for INSERT alone).
+      // What each missing grant costs (review passes 2 and 3): a SELECT the reads need, the read tool and both reads'
+      // entries; UPDATE, the withdrawal (it locks and closes); any of them, the entries a write sends.
       const readsLose = up.ungranted.some((g) => /^thought_(upstreams|sources) SELECT$/.test(g));
-      add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: thought_upstreams and withdraw_upstream fail naming the table, ${readsLose ? "a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing), and thought_support and thought_impact give no upstream entries (upstreamsRead false)" : "and a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing)"}; nothing else fails`,
+      const withdrawFails = readsLose || up.ungranted.includes("thought_upstreams UPDATE");
+      const tools = [...(readsLose ? ["thought_upstreams"] : []), ...(withdrawFails ? ["withdraw_upstream"] : [])];
+      const parts = [...(tools.length ? [`${tools.join(" and ")} ${tools.length === 1 ? "fails" : "fail"} naming the table`] : []),
+        "a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing)",
+        ...(readsLose ? ["thought_support and thought_impact give no upstream entries (upstreamsRead false)"] : [])];
+      const said = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+      add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: ${said}; nothing else fails`,
           "Grant the support group (SMD-3895): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
       add("upstreams", "ok", "record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them");

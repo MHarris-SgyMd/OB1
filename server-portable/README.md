@@ -3142,8 +3142,9 @@ argument writes it and two tools read it, over REST and MCP alike:
   unavailable, as `thought_upstreams` lists them, the first 20, `moreUpstreams` the
   rest). It is read in the statement that reads `support_of`, one snapshot. Nothing
   counts two sources copied from one report as one: that is SMD-3905's. The MCP text
-  gives a line a source (its acquisition, its entries counted by kind) and names each
-  upstream two or more of them share; the value holds every entry. `upstreamsRead`
+  gives a line a source (its acquisition, its entries counted by kind and by mark; past
+  ten, those with nothing on one line), names each upstream two or more of them share,
+  and each source whose upstream entry is another of them; the value holds every entry. `upstreamsRead`
   false (a role that cannot read `thought_upstreams`, or `thought_sources` and
   `thought_forgotten`): each `upstreams` null;
   `acquisitionRead` false (a role that cannot read `thought_audit`): each

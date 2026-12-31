@@ -339,13 +339,14 @@ export async function run(opts: BackupOptions): Promise<number> {
     const found = new Map<string, string | null>();
     for (const t of BACKUP_TABLES) if (t.optional) found.set(t.name, await companionProblem(opts.sql, t));
     // A filtered table the brain has whose tables the role cannot all read fails the run here, before any lock or file,
-    // naming the whole grant (the maintainer, 2026-12-31: a backup without the table is not whole, and the lock's
-    // refusal names one table a run). The lock below takes its filter's tables too.
+    // naming the whole grant, the role quoted so the line runs as printed (the maintainer, 2026-12-31: a backup without
+    // the table is not whole, and the lock's refusal names one table a run). The lock below takes its filter's tables
+    // too; a grant revoked between this check and the lock is the lock's refusal, naming one table.
     for (const t of BACKUP_TABLES) {
       if (!t.filterReads || found.get(t.name) !== null) continue;
       const all = [t.name, ...t.filterReads];
       const [{ who, unread }] = (await opts.sql.unsafe(
-        `SELECT current_user::text AS who, ARRAY(SELECT x FROM unnest($1::text[]) x WHERE NOT has_table_privilege(x, 'SELECT')) AS unread`, [all])) as { who: string; unread: string[] }[];
+        `SELECT quote_ident(current_user) AS who, ARRAY(SELECT x FROM unnest($1::text[]) x WHERE NOT has_table_privilege(x, 'SELECT')) AS unread`, [all])) as { who: string; unread: string[] }[];
       if (unread.length) throw new Error(`${t.name}: the role ${who} cannot read ${unread.join(", ")}, which exporting it needs — GRANT SELECT ON ${all.join(", ")} TO ${who}; a backup without the table is not whole`);
     }
     const exported = BACKUP_TABLES.filter((t) => !t.optional || found.get(t.name) === null);

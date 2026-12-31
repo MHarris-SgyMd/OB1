@@ -8717,7 +8717,8 @@ under the name is named and passed over), and `thought_upstreams` (190) when
 the brain has it and 191's `ob1_upstream_forgotten_ref`, less every import
 entry naming a source a forget recorded that no source row holds again (the
 filter is in the page query and the count, and the run says how many it left
-out; without 191 the table is passed over, named; the filter runs as the
+out; without 191 (a brain at 190, until its next upgrade) the table is passed
+over, named, exit 0; the filter runs as the
 caller, so the role needs SELECT on `thought_forgotten` and `thought_sources`
 too, locked with the rest, and a role short of any of the three fails the run
 before it writes anything, naming the whole GRANT; an entry in other letter case, of another kind, or naming a source deleted

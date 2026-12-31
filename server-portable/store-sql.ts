@@ -2346,8 +2346,8 @@ export class SqlStore implements ThoughtStore {
       try {
         const rows = await this.sql`
           SELECT s AS r, thought_provenance(ARRAY(
-                   SELECT (e->>'source_id')::uuid FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s->'entries') = 'array' THEN s->'entries' ELSE '[]'::jsonb END) e
-                    WHERE e->>'source_id' ~* ${UUID_SHAPE_SQL})) AS p
+                   SELECT (e->>'source_id')::uuid FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s->'entries') = 'array' THEN s->'entries' ELSE '[]'::jsonb END) WITH ORDINALITY x(e, n)
+                    WHERE e->>'source_id' ~* ${UUID_SHAPE_SQL} ORDER BY n)) AS p
             FROM support_of(${thought}::uuid) s`;
         const read = normaliseSupportOf(rows[0]?.r, "support_of");
         return read.found ? { ...read, provenance: normaliseProvenance(rows[0]?.p, "thought_provenance") } : read;
@@ -2376,8 +2376,8 @@ export class SqlStore implements ThoughtStore {
     try {
       rows = await this.sql`
         SELECT r, thought_provenance(ARRAY(
-                 SELECT (e->>'id')::uuid FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r->'entries') = 'array' THEN r->'entries' ELSE '[]'::jsonb END) e
-                  WHERE e->>'class' = 'thought' AND e->>'id' ~* ${UUID_SHAPE_SQL})) AS p
+                 SELECT (e->>'id')::uuid FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r->'entries') = 'array' THEN r->'entries' ELSE '[]'::jsonb END) WITH ORDINALITY x(e, n)
+                  WHERE e->>'class' = 'thought' AND e->>'id' ~* ${UUID_SHAPE_SQL} ORDER BY n)) AS p
           FROM thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) r`;
     } catch (e) {
       if (!noProvenance(e)) throw e;

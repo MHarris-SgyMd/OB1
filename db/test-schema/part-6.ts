@@ -8736,17 +8736,22 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     const p0 = await prov([a, b, gone, "00000000-0000-4000-8000-000000000173"]);
     await q(`SELECT update_thought($1::uuid, $2::text)`, [a, "[173] a note copied from the report, edited"]);
     const p1 = await prov([a]);
+    // One edit that changes the text and declares: the declaration is of the new text, so no later change (review
+    // pass 3: a `>=` in place of `>` passed).
+    await q(`SELECT update_thought($1::uuid, $2::text, p_event => $3::jsonb)`, [a, "[173] a note copied from the report, rewritten", J_({ acquisition: "reported" })]);
+    const pOne = await prov([a]);
     await q(`SELECT update_thought($1::uuid, p_event => $2::jsonb)`, [a, J_({ acquisition: "observed" })]);
     const p2 = await prov([a]);
     // A metadata edit is no change of text, and nor is a whitespace-only one, which update_thought calls the same text
     // (003's fingerprint; review pass 1): the flag stays false through both.
     await q(`SELECT update_thought($1::uuid, p_metadata_patch => $2::jsonb)`, [a, J_({ topic: "[173]" })]);
-    const ws = (await one<{ r: { same_text: boolean } }>(`SELECT update_thought($1::uuid, $2::text) AS r`, [a, "[173] a note copied from the report,   edited "])).r;
+    const ws = (await one<{ r: { same_text: boolean } }>(`SELECT update_thought($1::uuid, $2::text) AS r`, [a, "[173] a note copied from the report,   rewritten "])).r;
     const p3 = await prov([a]);
     assert(p0.upstreams_read === true && p0.thoughts[a]?.acquisition?.word === "copied" && p0.thoughts[a].acquisition?.text_changed_since === false
         && p0.thoughts[b] !== undefined && p0.thoughts[b].acquisition === null && J_(p0.thoughts[b].upstreams) === "[]" && p0.thoughts[b].more_upstreams === 0
         && !(gone in p0.thoughts) && Object.keys(p0.thoughts).length === 2
         && p1.thoughts[a].acquisition?.word === "copied" && p1.thoughts[a].acquisition?.text_changed_since === true
+        && pOne.thoughts[a].acquisition?.word === "reported" && pOne.thoughts[a].acquisition?.text_changed_since === false
         && p2.thoughts[a].acquisition?.word === "observed" && p2.thoughts[a].acquisition?.text_changed_since === false
         && ws.same_text === true && p3.thoughts[a].acquisition?.word === "observed" && p3.thoughts[a].acquisition?.text_changed_since === false
         && p0.acquisition_read === true,
@@ -8809,6 +8814,11 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     };
     const noSources = await asRole("thoughts, thought_upstreams, thought_forgotten, thought_audit");
     const noAudit = await asRole("thoughts, thought_upstreams, thought_forgotten, thought_sources");
+    // …and one short of thought_forgotten alone: thought_impact (177) answers without it, so must this (review pass 3).
+    const noForgotten = await asRole("thoughts, thought_upstreams, thought_sources, thought_audit");
+    const nf = noForgotten as Prov | string;
+    assert(typeof nf !== "string" && nf.upstreams_read === false && nf.acquisition_read === true && nf.thoughts[b]?.upstreams === null,
+      `a role short of thought_forgotten alone reads the acquisitions and no entries, not refused (${typeof nf === "string" ? nf : J_([nf.upstreams_read, nf.acquisition_read])})`);
     const ns = noSources as Prov | string, na = noAudit as Prov | string;
     assert(typeof ns !== "string" && ns.upstreams_read === false && ns.acquisition_read === true && ns.thoughts[a]?.acquisition?.word === "observed" && ns.thoughts[b]?.upstreams === null
         && typeof na !== "string" && na.upstreams_read === true && na.acquisition_read === false && na.thoughts[a]?.acquisition === null && (na.thoughts[b]?.upstreams?.length ?? 0) === 20,
@@ -8820,10 +8830,13 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     let over: Prov | string = "";
     try { over = await prov([...bulk, bulk[0]]); } catch (e) { over = `${(e as { code?: string }).code ?? "?"} ${(e as Error).message}`; }
     const reordered = await prov([bulk[1000], ...bulk.slice(0, 1000)]);
+    // A repeat at the front is read once, so the 1000 are 1000 thoughts (review pass 3: a repeat at the end hid it).
+    const frontRepeat = await prov([bulk[0], ...bulk]);
     const atCap = await prov(bulk.slice(0, 1000));
     const ov = over as Prov | string;
     assert(bulk.length === 1001 && typeof ov !== "string" && Object.keys(ov.thoughts).length === 1000 && (ov as unknown as { more_thoughts: number }).more_thoughts === 1 && !(bulk[1000] in ov.thoughts)
         && bulk[1000] in reordered.thoughts && !(bulk[999] in reordered.thoughts)
+        && Object.keys(frontRepeat.thoughts).length === 1000 && (frontRepeat as unknown as { more_thoughts: number }).more_thoughts === 1 && bulk[999] in frontRepeat.thoughts
         && Object.keys(atCap.thoughts).length === 1000 && (atCap as unknown as { more_thoughts: number }).more_thoughts === 0,
       `more than 1000 standing thoughts asked reads the first 1000 in the order asked, each once, more_thoughts counting the rest; 1000 read whole (${typeof ov === "string" ? ov.slice(0, 90) : J_({ keys: Object.keys(ov.thoughts).length, more: (ov as unknown as { more_thoughts: number }).more_thoughts })})`);
 

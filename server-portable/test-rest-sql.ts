@@ -10035,7 +10035,7 @@ console.log("\n[55] The derivation read through both doors (SMD-3895 PR 3, migra
     assert(sum2.status === 201 && (sup2.body.entries as unknown[]).length === 3 && Object.keys(p2.thoughts).length === 2
         && p2.thoughts[String(d.body.id)]?.upstreams?.length === 20 && p2.thoughts[String(d.body.id)]?.moreUpstreams === 2
         && (sup2Mcp.text.match(new RegExp(`^- ${a.body.id}: acquisition `, "gm")) ?? []).length === 1 && (sup2Mcp.text.match(new RegExp(`^- ${a.body.id}: summarises`, "gm")) ?? []).length === 2
-        && sup2Mcp.text.includes(`- ${d.body.id}: acquisition reported, declared `) && sup2Mcp.text.includes("; 22 upstream entries (20 url of the first 20; 1 marked gone, forgotten, moved or unavailable)")
+        && sup2Mcp.text.includes(`- ${d.body.id}: acquisition reported, declared `) && sup2Mcp.text.includes("; 22 upstream entries (20 url of the first 20; 1 unavailable)")
         && sup2Mcp.text.includes(`- ${a.body.id}: acquisition copied, declared `) && sup2Mcp.text.includes("; 3 upstream entries (2 url, 1 thought)")
         && !sup2Mcp.text.includes("Shared upstreams"),
       `a source in two sets is said once; one with 22 entries is counted whole, its kinds of the first 20, the value holding 20 and moreUpstreams 2; no upstream shared, none said (${JSON.stringify({ entries: (sup2.body.entries as unknown[]).length, d: [p2.thoughts[String(d.body.id)]?.upstreams?.length, p2.thoughts[String(d.body.id)]?.moreUpstreams] })})`);
@@ -10062,7 +10062,7 @@ console.log("\n[55] The derivation read through both doors (SMD-3895 PR 3, migra
     const unreadBoth = said({ upstreamsRead: false, acquisitionRead: false, moreThoughts: 0, thoughts: { [String(a.body.id)]: { acquisition: null, upstreams: null, moreUpstreams: null } } });
     const noMigration = said(null);
     const noMigrationBare = say.renderThoughtSupport(ok({ ...(bare.body as Record<string, unknown>), provenance: null } as never), String(report.body.id)).content.map((c) => c.text).join("\n");
-    assert(unreadBoth.includes("How the sources were obtained, and where their content came from (upstream entries not read: the server's role lacks the grant on thought_upstreams; acquisitions not read: the server's role cannot read thought_audit):")
+    assert(unreadBoth.includes("How the sources were obtained, and where their content came from (upstream entries not read: the server's role cannot read thought_upstreams, thought_sources or thought_forgotten (preflight's upstreams row says which); acquisitions not read: the server's role cannot read thought_audit):")
         && unreadBoth.includes(`- ${a.body.id}: acquisition not read`) && !unreadBoth.includes("no upstream entry") && !unreadBoth.includes("thought_upstreams (its id")
         && noMigration.includes("How these sources were obtained is not read: this brain has no migration 191 (or not all of it: preflight's derivation read row says which).") && !noMigrationBare.includes("not read: this brain has no migration 191"),
       `a role that cannot read the entries or the acquisitions is told which; a brain without 191 is said once, and not for a thought with no source (${unreadBoth.split("\n").find((l) => l.startsWith("How")) ?? "no line"})`);
@@ -10099,9 +10099,52 @@ console.log("\n[55] The derivation read through both doors (SMD-3895 PR 3, migra
     const acqOnly = said({ upstreamsRead: true, acquisitionRead: false, moreThoughts: 0, thoughts: { [String(a.body.id)]: { acquisition: null, upstreams: [], moreUpstreams: 0 } } });
     assert(typeof na !== "string" && na !== null && na.acquisitionRead === false && na.upstreamsRead === true && na.thoughts[String(a.body.id)]?.acquisition === null
         && naText.includes(`- ${a.body.id}: acquisition not read; 3 upstream entries`) && naText.includes("(acquisitions not read: the server's role cannot read thought_audit):")
-        && upOnly.includes("(upstream entries not read: the server's role lacks the grant on thought_upstreams):") && !upOnly.includes("acquisitions not read") && upOnly.includes(`- ${a.body.id}: no acquisition declared`)
+        && upOnly.includes("(upstream entries not read: the server's role cannot read thought_upstreams, thought_sources or thought_forgotten (preflight's upstreams row says which)):") && !upOnly.includes("acquisitions not read") && upOnly.includes(`- ${a.body.id}: no acquisition declared`)
         && acqOnly.includes("(acquisitions not read: the server's role cannot read thought_audit):") && !acqOnly.includes("upstream entries not read") && acqOnly.includes(`- ${a.body.id}: acquisition not read; no upstream entry`),
       `a role that cannot read thought_audit gets acquisitionRead false through the store's normaliser, each source's acquisition said not read; each unread reason said alone, against its own field (${typeof na === "string" ? na : naText.split("\n").find((l) => l.startsWith("How")) ?? "no line"})`);
+
+    // Review pass 3. A source copied from another source of the same record is said (the maintainer, 2026-12-31): note A
+    // names the report in a thought entry, and this summary rests on both. Past ten sources with neither an acquisition
+    // nor an entry they are counted on one line; a shared upstream names its first ten thoughts; the thoughts past the
+    // first 1000 are said, and not when none are; a count out of shape is no provenance.
+    const sum4 = await rest("POST", "/v1/thoughts", { content: "[55] provenance: a summary of the report and of note A",
+      support: { entries: [{ source_id: report.body.id, relation: "summarises", set: 1 }, { source_id: a.body.id, relation: "summarises", set: 1 }], coverage: "complete" } });
+    keep(sum4.body.id);
+    const sup4Mcp = await mcp("thought_support", { id: sum4.body.id });
+    const bareNotes: string[] = [], sharingNotes: string[] = [];
+    for (let i = 0; i < 11; i++) {
+      bareNotes.push(String((await rest("POST", "/v1/thoughts", { content: `[55] provenance: a bare note ${i}` })).body.id));
+      sharingNotes.push(String((await rest("POST", "/v1/thoughts", { content: `[55] provenance: a note from the common page ${i}`, upstreams: [{ kind: "url", ref: "https://example.com/common" }] })).body.id));
+    }
+    keep(...bareNotes, ...sharingNotes);
+    const many5 = await rest("POST", "/v1/thoughts", { content: "[55] provenance: a summary of eleven bare notes and eleven from one page",
+      support: { entries: [...bareNotes, ...sharingNotes].map((id) => ({ source_id: id, relation: "summarises", set: 1 })), coverage: "complete" } });
+    keep(many5.body.id);
+    const sup5Mcp = await mcp("thought_support", { id: many5.body.id });
+    const moreSaid = said({ upstreamsRead: true, acquisitionRead: true, moreThoughts: 3, thoughts: { [String(a.body.id)]: { acquisition: null, upstreams: [], moreUpstreams: 0 } } });
+    const noneMore = said({ upstreamsRead: true, acquisitionRead: true, moreThoughts: 0, thoughts: { [String(a.body.id)]: { acquisition: null, upstreams: [], moreUpstreams: 0 } } });
+    const badCount = (v: unknown) => { try { normaliseProvenance(v, "thought_provenance"); return "read"; } catch { return "refused"; } };
+    assert(sup4Mcp.text.includes("Copied within these sources — an upstream entry names another of them, so the two are not independent:")
+        && sup4Mcp.text.includes(`- ${a.body.id} names ${report.body.id} as its upstream`)
+        && sup5Mcp.text.includes("- 11 more with no acquisition declared and no upstream entry (each among the entries above)") && !sup5Mcp.text.includes(`- ${bareNotes[0]}: no acquisition declared`)
+        && sup5Mcp.text.includes(`- url "https://example.com/common": named by 11 (${sharingNotes.slice(0, 10).join(", ")}, and 1 more)`)
+        && moreSaid.includes("- and 3 more of these sources, the last listed above, past the first 1000: not read here") && !noneMore.includes("more of these sources")
+        && badCount({ upstreams_read: true, acquisition_read: true, more_thoughts: -1, thoughts: {} }) === "refused" && badCount({ upstreams_read: true, acquisition_read: true, thoughts: {} }) === "refused"
+        && badCount({ upstreams_read: true, acquisition_read: true, more_thoughts: 0, thoughts: {} }) === "read",
+      `a source copied from another of the record's is said; eleven sources with nothing are one line; a shared upstream names its first ten; the thoughts past 1000 said only when there are some; a count out of shape refused (${sup4Mcp.text.split("\n").find((l) => l.startsWith("Copied")) ?? "no copy line"})`);
+
+    // A brain with thought_provenance and not the helper it calls (191 in part): both reads answer, provenance null
+    // (review pass 3: only the read's own rename was held).
+    await sql`ALTER FUNCTION ob1_thought_acquisition(uuid[]) RENAME TO ob1_thought_acquisition_away55`;
+    let partSup: { status: number; body: any } = { status: 0, body: null }, partImp: { status: number; body: any } = { status: 0, body: null };
+    try {
+      partSup = await rest("GET", `/v1/thoughts/${sum.body.id}/support`);
+      partImp = await rest("GET", `/v1/thoughts/${a.body.id}/impact`);
+    } finally {
+      await sql`ALTER FUNCTION ob1_thought_acquisition_away55(uuid[]) RENAME TO ob1_thought_acquisition`;
+    }
+    assert(partSup.status === 200 && partSup.body.provenance === null && partImp.status === 200 && partImp.body.provenance === null,
+      `a brain with thought_provenance but not ob1_thought_acquisition: both reads answer, provenance null (${partSup.status} ${partImp.status})`);
 
     // A brain without thought_provenance (before 191): both reads answer, provenance null, through both doors
     // (review pass 1: the fallback held by nothing). Renamed away and back as the owner.

@@ -40512,6 +40512,17 @@ if (want("50")) {
         assert(short.code === 1 && short.stderr.includes(`backup FAILED — thought_upstreams: the role ${PROBE_ROLE} cannot read thought_forgotten, which exporting it needs — GRANT SELECT ON thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}; a backup without the table is not whole.`)
                && !existsSync(shortDir),
           `…a role short of thought_upstreams' filter: exit 1 before any lock or file, naming the whole grant (exit ${short.code}: ${short.stderr.split("\n")[0]})`);
+        // A role whose name needs quoting is named quoted, so the printed GRANT runs as printed (review pass 3).
+        const QUOTED_ROLE = "OB1-Live-Probe";
+        await sql.unsafe(`DROP ROLE IF EXISTS "${QUOTED_ROLE}"; CREATE ROLE "${QUOTED_ROLE}" LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO "${QUOTED_ROLE}"; GRANT SELECT ON thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities TO "${QUOTED_ROLE}"`);
+        let quoted = { code: -1, stderr: "" } as { code: number; stderr: string };
+        try {
+          quoted = await backup(join(scratch, "denied-quoted"), { DATABASE_URL: URL_.replace(/\/\/[^@]*@/, `//${QUOTED_ROLE}:ob1probe@`) });
+        } finally {
+          await sql.unsafe(`DROP OWNED BY "${QUOTED_ROLE}"; DROP ROLE "${QUOTED_ROLE}"`);
+        }
+        assert(quoted.code === 1 && quoted.stderr.includes(`GRANT SELECT ON thought_upstreams, thought_forgotten, thought_sources TO "${QUOTED_ROLE}";`),
+          `…a role whose name needs quoting is named quoted in the GRANT (exit ${quoted.code}: ${quoted.stderr.split("\n")[0]?.slice(0, 200)})`);
         await sql.unsafe(`GRANT SELECT ON thought_forgotten TO ${PROBE_ROLE}`);
         const granted = await backup(deniedDir, { DATABASE_URL: probeUrl });
         const grantedFiles = await Promise.all(PRESENT.map((t) => held(deniedDir, t.name, date)));

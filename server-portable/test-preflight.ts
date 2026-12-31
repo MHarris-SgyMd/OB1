@@ -4705,18 +4705,29 @@ else {
       // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
       // not written and the two tools failing, the support group the fix.
       // Writes alone missing: the reads keep their entries, so they are not named (SMD-3895 PR 3 review pass 2).
-      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+      // …and the read tool, which needs SELECT alone, not named either (review pass 3); the withdrawal needs UPDATE.
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: withdraw_upstream fails naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
              `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
       // SMD-3895 PR 3 review pass 2: with thought_upstreams' SELECT taken away too, the upstreams row names the two reads'
       // lost entries; and a role that cannot SELECT thought_audit is the derivation read row's warning, the capture group
       // the fix.
-      let noUpSelect: { out: string }, noAuditRun: { out: string };
+      let noUpSelect: { out: string }, noAuditRun: { out: string }, noSourcesRun: { out: string };
       await claims.unsafe("REVOKE SELECT ON thought_upstreams FROM ob1_pf_capture");
       try { noUpSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_upstreams TO ob1_pf_capture"); }
+      // INSERT alone missing (UPDATE granted for the run): the writes alone named, not the withdrawal (review pass 3).
+      let upInsertOnly: { out: string };
+      await claims.unsafe("GRANT UPDATE ON thought_upstreams TO ob1_pf_capture");
+      try { upInsertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON thought_upstreams FROM ob1_pf_capture"); }
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT: a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(upInsertOnly.out),
+             `…and with UPDATE granted, INSERT alone missing names the writes alone (${upInsertOnly.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
+      // thought_sources' SELECT alone, which the marks read: the reads lose their entries too (review pass 3).
+      await claims.unsafe("REVOKE SELECT ON thought_sources FROM ob1_pf_capture");
+      try { noSourcesRun = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_sources TO ob1_pf_capture"); }
       await claims.unsafe("REVOKE SELECT ON thought_audit FROM ob1_pf_capture");
       try { noAuditRun = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_audit TO ob1_pf_capture"); }
       assert(/!  upstreams\s+the server's role holds no thought_upstreams SELECT(, [^\n]*)?: thought_upstreams and withdraw_upstream fail naming the table, a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\), and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(noUpSelect.out)
+             && /!  upstreams\s+the server's role holds no [^\n]*thought_sources SELECT[^\n]*: [^\n]*and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(noSourcesRun.out)
              && /!  derivation read\s+the server's role cannot SELECT thought_audit: thought_support and thought_impact give no acquisition \(acquisitionRead false\)/.test(noAuditRun.out)
              && /Grant the capture group: cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups capture/.test(fix(noAuditRun.out, "derivation read")),
              `…and without thought_upstreams' SELECT the upstreams row names the reads' lost entries; without thought_audit's the derivation read row warns, the capture group the fix (${[noUpSelect, noAuditRun].map((r) => r.out.split("\n").find((l) => /!  (upstreams|derivation read)\s/.test(l))?.trim().slice(0, 160)).join(" | ")})`);
@@ -4731,7 +4742,7 @@ else {
       const noForgottenLine = supportWarning(noForgotten.out);
       // Review pass 2: thought_dependents reads neither the ledger nor the pointers, so it is not named; and the ledger's
       // SELECT is the capture group's too, so "nothing else fails" is not said: every capture and change of text fails first.
-      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
+      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); thought_impact gives no upstream entries \(upstreamsRead false\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
              && /write privileges\s+this connection's role \(ob1_pf_capture\) is missing privileges[^\n]*SELECT on thought_forgotten/.test(noForgotten.out),
              `…and short of thought_forgotten's SELECT too, the warning names thought_support, not thought_dependents, which reads neither, and says every capture and change of text fails first, as the write privileges row does (${noForgottenLine.slice(0, 400)})`);
       // Review pass 3: one read grant at a time, the group's writes held. thought_facets' SELECT names both reads and the

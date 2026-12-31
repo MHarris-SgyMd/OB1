@@ -2928,60 +2928,80 @@ function upstreamEntryLine(e: UpstreamEntry): string {
     + `${e.mark && e.mark !== "unavailable" ? `; ${e.mark === "moved" ? "its source row has moved since (moved)" : `its thought is ${e.mark}`}` : e.mark === "unavailable" ? "; unavailable" : ""}`;
 }
 
-/** The most shared upstreams the text names; the value holds every entry. */
+/** The most lines a list in the provenance text gives (shared upstreams, copies); the value holds every entry. */
 const SHARED_SHOWN = 20;
+/** The most ids a shared upstream's line names. */
+const NAMED_BY_SHOWN = 10;
+/** Past this many listed thoughts with no acquisition and no entry, they are counted on one line, not one each. */
+const BARE_SHOWN = 10;
 
 /**
  * The derivation read's provenance (SMD-3895 PR 3, migration 191), as lines after thought_support's or thought_impact's
- * entries: one line for each thought listed that stands, in the order first listed — its acquisition (the newest
- * declared, and whether its text changed since) and its upstream entries counted by kind, the marked ones said — then
- * each upstream two or more of them name, with who names it (the maintainer, 2026-12-31, review pass 1: one line an
- * entry ran to 1,400 lines at 200 sources). The value holds every entry; thought_upstreams reads a thought's whole.
- * Said once when the brain has no 191 (only where something is listed), or the server's role cannot read the entries
- * or the acquisitions.
+ * entries (the maintainer, 2026-12-31: one line an entry ran to 1,400 lines at 200 sources):
+ * - one line for each thought listed that stands, in the order first listed: its acquisition (the newest declared, and
+ *   whether its text changed since) and its upstream entries counted by kind, the marked ones counted by mark. Past
+ *   ten, those with neither an acquisition nor an entry are counted on one line (review pass 3: 1,000 such lines);
+ * - each upstream two or more of them name, with who names it (the first ten ids);
+ * - each listed thought whose `thought` entry names another listed one: a copy within the record (the maintainer,
+ *   review pass 3), not independent of it.
+ * The value holds every entry; thought_upstreams reads a thought's whole. Said once when the brain has no 191 (only
+ * where something is listed), or the server's role cannot read the entries or the acquisitions.
  */
 function provenanceLines(p: ProvenanceRead | undefined, ids: readonly string[], what: "sources" | "thoughts"): string[] {
   if (p === undefined || ids.length === 0) return [];
   if (p === null) return [`How these ${what} were obtained is not read: this brain has no migration 191 (or not all of it: preflight's derivation read row says which).`];
-  const seen = new Set<string>();
-  const lines: string[] = [];
-  /** Each upstream (kind and ref) the listed thoughts name, with the thoughts naming it, in the order first named. */
-  const named = new Map<string, { kind: string; ref: string; by: string[] }>();
+  const listed: string[] = [];
   for (const raw of ids) {
     const id = raw.toLowerCase();
+    if (p.thoughts[id] && !listed.includes(id)) listed.push(id);
+  }
+  if (!listed.length) return [];
+  const inList = new Set(listed);
+  const lines: string[] = [];
+  const bare: string[] = [];
+  /** Each upstream (kind and ref) the listed thoughts name, with the thoughts naming it, in the order first named. */
+  const named = new Map<string, { kind: string; ref: string; by: string[] }>();
+  /** Each listed thought naming another listed one in a `thought` entry, in the order found. */
+  const copies: { id: string; of: string }[] = [];
+  for (const id of listed) {
     const t = p.thoughts[id];
-    if (!t || seen.has(id)) continue;
-    seen.add(id);
     const a = t.acquisition;
+    const ups = t.upstreams;
+    const total = ups === null ? 0 : ups.length + (t.moreUpstreams ?? 0);
+    if (p.acquisitionRead && a === null && ups !== null && total === 0) { bare.push(id); continue; }
     const acq = !p.acquisitionRead ? "acquisition not read" : a ? `acquisition ${a.word}, declared ${a.declaredAt}${a.textChangedSince ? "; its text changed since, so the word may describe an earlier text" : ""}` : "no acquisition declared";
-    let ups = "";
-    if (t.upstreams !== null) {
-      const total = t.upstreams.length + (t.moreUpstreams ?? 0);
-      const kinds = new Map<string, number>();
-      for (const e of t.upstreams) kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1);
-      const marked = t.upstreams.filter((e) => e.mark !== null).length;
-      ups = total === 0 ? "; no upstream entry"
-        : `; ${counted(total, "upstream entry", "upstream entries")} (${[...kinds].map(([k, n]) => `${n} ${k}`).join(", ")}${t.moreUpstreams ? ` of the first ${t.upstreams.length}` : ""}${marked ? `; ${marked} marked gone, forgotten, moved or unavailable` : ""})`;
-      for (const e of t.upstreams) {
+    let said = "";
+    if (ups !== null) {
+      const kinds = new Map<string, number>(), marks = new Map<string, number>();
+      for (const e of ups) {
+        kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1);
+        if (e.mark !== null) marks.set(e.mark, (marks.get(e.mark) ?? 0) + 1);
         const key = `${e.kind}\u0000${e.ref}`;
         const n = named.get(key) ?? { kind: e.kind, ref: e.ref, by: [] };
         if (!n.by.includes(id)) n.by.push(id);
         named.set(key, n);
+        const of = e.kind === "thought" ? e.ref.toLowerCase() : "";
+        if (of && of !== id && inList.has(of) && !copies.some((c) => c.id === id && c.of === of)) copies.push({ id, of });
       }
+      said = total === 0 ? "; no upstream entry"
+        : `; ${counted(total, "upstream entry", "upstream entries")} (${[...kinds].map(([k, n]) => `${n} ${k}`).join(", ")}${t.moreUpstreams ? ` of the first ${ups.length}` : ""}${marks.size ? `; ${[...marks].map(([m, n]) => `${n} ${m}`).join(", ")}` : ""})`;
     }
-    lines.push(`- ${id}: ${acq}${ups}`);
+    lines.push(`- ${id}: ${acq}${said}`);
   }
-  if (!lines.length) return [];
+  if (bare.length > BARE_SHOWN) lines.push(`- ${bare.length} more with no acquisition declared and no upstream entry (each among the entries above)`);
+  else for (const id of bare) lines.push(`- ${id}: no acquisition declared; no upstream entry`);
+  const list = <T,>(head: string, items: T[], line: (x: T) => string) => (items.length
+    ? [head, ...items.slice(0, SHARED_SHOWN).map(line), ...(items.length > SHARED_SHOWN ? [`- and ${items.length - SHARED_SHOWN} more, in the value's entries`] : [])]
+    : []);
   const shared = [...named.values()].filter((n) => n.by.length > 1);
-  const sharedLines = shared.length
-    ? [`Shared upstreams — named by more than one of these ${what} (among each one's first 20 entries), so not independent of each other:`,
-       ...shared.slice(0, SHARED_SHOWN).map((n) => `- ${n.kind} ${quoted(n.ref, 200)}: named by ${n.by.length} (${n.by.join(", ")})`),
-       ...(shared.length > SHARED_SHOWN ? [`- and ${shared.length - SHARED_SHOWN} more, in the value's entries`] : [])]
-    : [];
-  const unread = [!p.upstreamsRead ? "upstream entries not read: the server's role lacks the grant on thought_upstreams" : null,
+  const sharedLines = list(`Shared upstreams — named by more than one of these ${what} (among each one's first 20 entries), so not independent of each other:`, shared,
+    (n) => `- ${n.kind} ${quoted(n.ref, 200)}: named by ${n.by.length} (${n.by.slice(0, NAMED_BY_SHOWN).join(", ")}${n.by.length > NAMED_BY_SHOWN ? `, and ${n.by.length - NAMED_BY_SHOWN} more` : ""})`);
+  const copyLines = list(`Copied within these ${what} — an upstream entry names another of them, so the two are not independent:`, copies,
+    (c) => `- ${c.id} names ${c.of} as its upstream`);
+  const unread = [!p.upstreamsRead ? "upstream entries not read: the server's role cannot read thought_upstreams, thought_sources or thought_forgotten (preflight's upstreams row says which)" : null,
     !p.acquisitionRead ? "acquisitions not read: the server's role cannot read thought_audit" : null].filter((x) => x !== null);
-  const more = p.moreThoughts ? [`- and ${p.moreThoughts} more of these ${what}, past the first 1000, not read here (thought_upstreams reads one by its id)`] : [];
-  return [`How the ${what} were obtained, and where their content came from${unread.length ? ` (${unread.join("; ")})` : ""}:`, ...lines, ...more, ...sharedLines,
+  const more = p.moreThoughts ? [`- and ${p.moreThoughts} more of these ${what}, the last listed above, past the first 1000: not read here (thought_upstreams reads one by its id)`] : [];
+  return [`How the ${what} were obtained, and where their content came from${unread.length ? ` (${unread.join("; ")})` : ""}:`, ...lines, ...more, ...sharedLines, ...copyLines,
     ...(p.upstreamsRead ? ["Each thought's entries are in the value's provenance, and thought_upstreams (its id as `id`) reads them whole."] : [])];
 }
 
