@@ -640,9 +640,10 @@
  *      one listed or headed; and every check a line's code names, its comments
  *      aside, is its section's, so a renumber that missed a code line fails, as
  *      does a code line the comment scan reads as all comment; a lettered
- *      check whose base is listed with a section of its own (22b, or a
- *      collision's 47a) owns only its own number, where a lettered family
- *      under a base with none (17a–17e) owns its base too;
+ *      check whose base is listed with a section of its own, a header naming
+ *      it alone (22b, or a collision's 47a), owns only its own number, where
+ *      a lettered family under a base with none (17a–17e, 17 headed only in
+ *      the separator it shares with 16) owns its base too;
  *      CROSS_SECTION_MESSAGES names, by section and check, the lines that mean
  *      another check, each entry naming that check's header title as well as
  *      its number, and a stale entry or one whose title no header of its
@@ -12531,9 +12532,10 @@ checkJobTimeouts();
  * parser does, within the limits its docblock gives: a regex right after `<`, say), is its section's
  * — the section's own number, its base, or a sub-check of it — so a renumber that moved the headers and missed a code
  * line fails, even where the old number is still listed because another check took it. A lettered check whose base is
- * listed with a section of its own (22b, 28b, or the newer of two 47s renumbered 47a) is a check of its own and owns
- * only its own number, so a line there naming its base fails, as the line a renumber to a letter missed would; only a
- * lettered family under a base with no section of its own (17a–17e under 17) owns its base (SMD-3717). Some 320 names
+ * listed with a section of its own, a header naming the base alone (22b, 28b, or the newer of two 47s renumbered
+ * 47a), is a check of its own and owns only its own number, so a line there naming its base fails, as the line a
+ * renumber to a letter missed would; only a lettered family under a base with no section of its own owns its base:
+ * 17a–17e, 17 headed only in the `16–17` separator it shares with 16 (SMD-3717). Some 320 names
  * today, all in their own section but the eight pairs CROSS_SECTION_MESSAGES names with why (an entry no line needs
  * fails), and none outside every section. An entry names the check its lines mean by its number and by the slug of
  * its header's title, and fails where no header of that number has that title: a collision's renumber that moved the
@@ -12605,9 +12607,11 @@ function checkNumberProblems(text: string, crossSection: CrossSectionEntry[] = [
   });
   if (!listed.size) return [[1, "no numbered list of checks above ` * Run:` to read the numbers from (SMD-3658)"]];
   const isListed = (n: string) => listed.has(n) || listed.has(checkBase(n));
-  // The headers first: each check's header lines and their titles' slugs, and the section each line sits in.
+  // The headers first: each check's header lines and their titles' slugs, the checks a header names alone, and the
+  // section each line sits in.
   const sites = new Map<string, number[]>();
   const titles = new Map<string, Set<string>>();
+  const headedAlone = new Set<string>();
   const sectionAt: string[][] = [];
   let section: string[] = [];
   lines.forEach((l, i) => {
@@ -12616,6 +12620,7 @@ function checkNumberProblems(text: string, crossSection: CrossSectionEntry[] = [
     const header = separator ?? docblock;
     if (header) {
       section = namedChecks(header[1]);
+      if (section.length === 1) headedAlone.add(section[0]);
       for (const n of section) {
         (sites.get(n) ?? sites.set(n, []).get(n)!).push(i + 1);
         (titles.get(n) ?? titles.set(n, new Set()).get(n)!).add(titleSlug(header[2]));
@@ -12624,10 +12629,11 @@ function checkNumberProblems(text: string, crossSection: CrossSectionEntry[] = [
     sectionAt.push(section);
   });
   const used = new Set<string>();
-  // A lettered check whose base is listed with a section of its own is a check of its own (22b beside 22, or the newer
-  // of two checks 47 renumbered 47a), so it owns only its own number; a lettered family under a base with no section of
-  // its own (17a–17e) owns its base. A line in 17a's section is 17a's, or names 17; one in 22's names 22 or 22b.
-  const ownsOnlyItself = (x: string) => x !== checkBase(x) && listed.has(checkBase(x)) && sites.has(checkBase(x));
+  // A lettered check whose base is listed with a section of its own — a header naming the base alone — is a check of
+  // its own (22b beside 22, or the newer of two checks 47 renumbered 47a), so it owns only its own number. A lettered
+  // family under a base with no section of its own owns its base: 17a–17e, 17 headed only in the separator it shares
+  // with 16 (`16–17`). A line in 17a's section is 17a's, or names 17; one in 22's names 22 or 22b.
+  const ownsOnlyItself = (x: string) => x !== checkBase(x) && listed.has(checkBase(x)) && headedAlone.has(checkBase(x));
   const owns = (section: string[], n: string) => section.some((x) => x === n || (checkBase(x) === n && !ownsOnlyItself(x)) || x === checkBase(n));
   const code = codeOf(lines);
   let blankedRun = false;
@@ -12643,7 +12649,7 @@ function checkNumberProblems(text: string, crossSection: CrossSectionEntry[] = [
       const allowed = crossSection.find(([s, c]) => owns(section, s) && speaks === c);
       if (allowed) { used.add(`${allowed[0]}>${allowed[1]}`); continue; }
       const lettered = section.find((x) => ownsOnlyItself(x) && checkBase(x) === speaks);
-      if (lettered) problems.push([i + 1, `a line in check ${lettered}'s section names check ${speaks}, its base — ${speaks} is listed with a section of its own, so ${lettered} is a check of its own and owns only its own number: a renumber to ${lettered} that missed this line, or a line that means ${speaks} and goes in CROSS_SECTION_MESSAGES, with why (SMD-3717)`]);
+      if (lettered) problems.push([i + 1, `a line in check ${lettered}'s section names check ${speaks}, its base — ${speaks} is listed with a section of its own (a header names it alone), so ${lettered} is a check of its own and owns only its own number: a renumber to ${lettered} that missed this line, or a line that means ${speaks} and goes in CROSS_SECTION_MESSAGES, with why (SMD-3717)`]);
       else problems.push([i + 1, `a line in check ${section.join(" + ")}'s section names check ${speaks} — a renumber that moved the headers and missed this line, a line in the wrong section, or prose that reads as a citation and wants rewording; a line that means the other check goes in CROSS_SECTION_MESSAGES, with why, and a fixture builds its number (\`check \${N}\`) (SMD-3658)`]);
     }
   });
@@ -12700,7 +12706,9 @@ function checkCheckNumbers() {
     ["headers 10 lines apart, one site", `${list("1")}${site(10)}`, []],
     ["each section's lines naming its own check, mid-message too", `${list("1", "2")}${section("1")}${message("1")}fail(SELF, \`check ${1} no longer finds it\`);\n${section("2")}fail(rel, "no file found — check ${2} reads each one");\n`, []],
     ["a line naming a lettered check in its base's section, and its own number in the lettered one's", `${list("22", "22b")}${section("22")}fail(rel, "see check ${"22b"}");\n${section("22b")}fail(rel, "check ${"22b"} said it");\n`, []],
-    ["a line naming its base in a lettered family's section, the base listed with no section of its own", `${list("17")}/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it");\n/**\n * 17b: a part\n */\nfail(rel, "checks ${"17b"} and ${17} said it");\n`, []],
+    ["a line naming its base in a lettered family's section, the base listed with no header at all", `${list("17")}/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it");\n/**\n * 17b: a part\n */\nfail(rel, "checks ${"17b"} and ${17} said it");\n`, []],
+    ["a line naming its base in a lettered family's section, the base headed only in a separator it shares, as 17a–17e under 16–17", `${list("16", "17")}// ── 16–17: both ──\nfunction f() {}\n/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it");\n/**\n * 17b: a part\n */\nfail(rel, "checks ${"17b"} and ${17} said it");\n`, []],
+    ["a line naming its base in a lettered section, the base headed in a shared separator and alone too", `${list("16", "17")}// ── 16–17: both ──\nfunction f() {}\n${section("17")}/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it ← here");\n`, [LETTERED]],
     ["a line naming its base in a lettered check's section, the base listed with a section of its own", `${list("22", "22b")}${section("22")}${section("22b")}fail(rel, "check ${22} said it ← here");\n`, [LETTERED]],
     ["the newer of two checks numbered 47 renumbered 47a, a union merge, one of its messages left at 47", `${list("46", "47", "47a", "48")}${section("46")}${message("46")}${section("47")}${message("47")}${section("47a")}${message("47a")}fail(x, "it is wrong too (check ${47}, SMD-2) ← here");\n${section("48")}`, [LETTERED]],
     ["a line for a lettered check's base a cross-section entry names", `${list("22", "22b")}${section("22")}${section("22b")}${message("22")}`, [], [["22b", "22", "what-it-holds", "the probe's own"]]],
