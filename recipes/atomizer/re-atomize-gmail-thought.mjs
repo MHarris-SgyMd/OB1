@@ -39,7 +39,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomizeText } from "../_shared/atomize-text.mjs";
-import { atomKey, brainFromEnv, gmailOf, notCallable, ownAtom, thoughts, value, wholeNumber, wholeSet } from "./lib/brain.mjs";
+import { atomKey, brainFromEnv, gmailOf, notCallable, ownAtom, thoughts, value, whole, wholeNumber, wholeSet } from "./lib/brain.mjs";
 import { correspondentMentions, loadEnv, recordCorrespondents, selfEmailsOf } from "./lib/entity-resolver.mjs";
 
 /** An atom's client_key, from lib/brain.mjs, where ownAtom reads it for this walk and the audit's. */
@@ -122,6 +122,12 @@ export const splittable = (t, minWords) => {
   const { prefix, body } = parsePrefixAndBody(t.content);
   return Boolean(prefix) && words(body) >= minWords;
 };
+/** splittable, a text the walk gave cut (SMD-3251) counted whole where its shown part is too short to say. */
+export const splittableWhole = async (brain, t, minWords) => {
+  if (splittable(t, minWords)) return true;
+  const read = await whole(brain, t);
+  return read !== null && read !== t && splittable(read, minWords);
+};
 
 /**
  * The targets and the atoms earlier runs captured. One read of the Gmail thoughts and those naming one in
@@ -192,7 +198,7 @@ async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, l
     const earlier = atomsOf.get(t.id);
     if (unknownOf.has(t.id)) { log(unknownSaid(t.id)); out.parked.push(t.id); continue; }
     if (earlier?.length) { if (wholeSet(earlier)) list.push(t); else out.stuck.push(t.id); continue; }
-    if (!splittable(t, minWords)) continue;
+    if (!(await splittableWhole(brain, t, minWords))) continue;
     if (t.metadata?.[KEPT_WHOLE] && !retryKept) { out.kept++; continue; }
     if (fresh < cap) { fresh++; list.push(t); } else out.more++;
   }
@@ -268,7 +274,11 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, prov
     return finish(brain, old, ids, await recordAll(brain, ids, oldGmail, selfEmails, say), say);
   }
 
-  const { prefix, body } = parsePrefixAndBody(old.content);
+  // The whole text, before any of it is split: list_thoughts cuts a long mail to its start (SMD-3251), and what the model
+  // is not given is in no atom when the mail is deleted.
+  const mail = await whole(brain, old);
+  if (mail === null) { say("the mail is gone already (deleted, or another run finished it)"); return { status: "gone" }; }
+  const { prefix, body } = parsePrefixAndBody(mail.content);
   if (!prefix) { say("no [Email ...] prefix: skipped (it cannot be split safely)"); return { status: "skip_no_prefix" }; }
   const bodyWords = words(body);
   if (bodyWords < minWords) { say(`body of ${bodyWords} words: skipped (under ${minWords})`); return { status: "skip_short" }; }
