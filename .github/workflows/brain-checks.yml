@@ -208,6 +208,7 @@ jobs:
       # ../deploy/instance.ts it imports), ../deploy/operator-key.ts (with the
       # ../server-portable/auth.ts it imports),
       # ../deploy/orchestration/workflow-rules.ts (which imports nothing),
+      # ../server-portable/plugin-workflows.ts (which imports nothing),
       # ../server-portable/tools.ts and the
       # session-capture hook's module (recipes/session-capture-hook);
       # none of that needs a package installed, so this job installs only the types,

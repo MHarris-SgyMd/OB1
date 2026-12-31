@@ -24,7 +24,8 @@ import {
   COORDINATE_KEY_ENV, DISPATCH_ANSWER_MAX, DISPATCH_BODY_MAX, DISPATCH_CODES, DISPATCH_HEADER, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_REFUSALS, MIN_STACK_KEY, readDispatchAnswer, readDispatchRequest, stackKeyProblem,
   type DispatchRequest,
 } from "../server-portable/dispatch.ts";
-import { RUN_DEADLINE_MAX_S, RUN_END_PATH } from "../server-portable/run-shapes.ts";
+import { RUN_DEADLINE_MAX_S } from "../server-portable/plugin-workflows.ts";
+import { RUN_END_PATH } from "../server-portable/run-shapes.ts";
 import { CHILDREN, COORDINATOR_OWN, childEnv, coordinate } from "./coordinator.ts";
 import { answerOf, dispatchSettings, endSeen, heldPast, nothingSent, readWorkflows, startDispatch, startableKey, TRIGGER_KEY_ENV, WORKFLOW_FILE_MAX, type Dispatcher, type TriggerEnd } from "./dispatch.ts";
 import { createAssert, type BooleanAssert } from "./test-support.ts";

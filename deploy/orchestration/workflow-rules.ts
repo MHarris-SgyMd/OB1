@@ -172,10 +172,15 @@ const NAME_WHY: Readonly<Record<string, [number, string]>> = {
   $vars: [8, "n8n's own variables: what a workflow holds of a secret is its credentials, each pinned to its host"],
 };
 
+/** What a manifest's declaration of a workflow says here (server-portable/plugin-workflows.ts). */
+type Declared = { deadlineSeconds?: number; idempotent?: boolean };
+
 /** What the manifest says of the declaration a workflow implements, and of the plugin's outside credentials. */
 export type WorkflowFacts = {
   /** The plugin whose directory holds the workflow. */
   plugin: string;
+  /** The workflow's name, as the manifest declares it: its trigger's path is `<plugin>/<name>` (rule 11). Left out where none does. */
+  workflow?: string;
   /** Whether the declaration is idempotent (rule 6). */
   idempotent: boolean;
   /** The declaration's deadline in milliseconds (rule 7). Left out where no declaration gives one, and the execution timeout is then held only to be set. */
@@ -186,10 +191,17 @@ export type WorkflowFacts = {
 
 /**
  * The facts of the declaration that says least: not idempotent, no outside
- * credential, no deadline. What a workflow file is read under until a
- * manifest can name its declaration (the `workflow` kind, SMD-5503).
+ * credential, no deadline, no name.
  */
 export const leastFacts = (plugin: string): WorkflowFacts => ({ plugin, idempotent: false, credentials: [] });
+
+/**
+ * The facts of a declared workflow (SMD-5503). `defaultDeadlineS` is the
+ * deadline of a declaration that names none. No outside credential: a
+ * manifest cannot declare one yet.
+ */
+export const factsOf = (plugin: string, workflow: string, d: Declared, defaultDeadlineS: number): WorkflowFacts =>
+  ({ plugin, workflow, idempotent: d.idempotent === true, deadlineMs: (d.deadlineSeconds ?? defaultDeadlineS) * 1000, credentials: [] });
 
 /** One problem: the rule it breaks (0 for the file's shape), where (a node by its name, `workflow`, `settings`, `connections`, a declared credential, `the declaration`, `the manifest`), and what. */
 export type WorkflowProblem = { rule: number; where: string; what: string };
@@ -507,6 +519,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     if (p.responseData !== undefined && p.responseData !== "firstEntryJson" && p.responseData !== "allEntries") say(11, where, `answers with ${show(p.responseData)}: the answer is the last node's output, as JSON`);
     const prefix = `${facts.plugin}/`;
     if (!isTriggerPathOf(facts.plugin, p.path)) say(11, where, `its path is ${show(p.path)}, not ${show(prefix)} and then parts of lower-case letters, figures and hyphens, joined by \`/\`: a plugin's triggers are under its own name, so none takes another's`);
+    else if (facts.workflow !== undefined && p.path !== `${prefix}${facts.workflow}`) say(11, where, `its path is ${show(p.path)}, not ${show(`${prefix}${facts.workflow}`)}: the coordinator starts a workflow at its plugin's name and its own`);
     if (p.options !== undefined && (!isObject(p.options) || Object.keys(p.options).length > 0)) say(11, where, `sets trigger options (${Object.keys(object(p.options)).join(", ") || show(p.options)}): the trigger takes the handle as JSON and answers the last node's output, with nothing else set`);
     const creds = Object.keys(object(each.credentials));
     if (creds.length !== 1 || creds[0] !== KEY_CREDENTIAL_TYPE) say(11, where, `does not carry one ${KEY_CREDENTIAL_TYPE} credential, the trigger key's`);
@@ -645,6 +658,17 @@ export function workflowFileProblems(text: string, facts: WorkflowFacts): Workfl
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch (e) { return [{ rule: 0, where: "workflow", what: `is not JSON (${(e as Error).message})` }]; }
   return workflowProblems(parsed, facts);
+}
+
+/**
+ * What is wrong with a plugin's workflow file read under its declaration
+ * (SMD-5503), for check 31 and provisioning alike. `d` is undefined for a file
+ * with no sound declaration, which is refused elsewhere: its nodes' retries
+ * are then not judged, since whether they may is what the declaration says.
+ */
+export function pluginFileProblems(text: string, plugin: string, workflow: string, d: Declared | undefined, defaultDeadlineS: number, credentials: WorkflowFacts["credentials"] = []): WorkflowProblem[] {
+  const facts = d ? factsOf(plugin, workflow, d, defaultDeadlineS) : { ...leastFacts(plugin), idempotent: true };
+  return workflowFileProblems(text, { ...facts, credentials });
 }
 
 /** The path a workflow's first Webhook node gives, where it is a string. */
@@ -1117,6 +1141,9 @@ export const PLANTED: Planted[] = [
   { name: "a trigger under another plugin's name", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "professional-crm/add-contact"; }, says: "its path is" },
   { name: "a trigger under a plugin whose name begins with this one's", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example-two/one-thought"; }, says: "its path is" },
   { name: "a trigger whose path has capitals", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/Notes"; }, says: "its path is" },
+  { name: "a declared workflow's trigger at its own name", rules: [], facts: { workflow: "one-thought" } },
+  { name: "a declared workflow's trigger at another's name", rules: [11], facts: { workflow: "another" }, says: "not \"example/another\"" },
+  { name: "a declared workflow's trigger at a part past its name", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/one-thought/two"; }, facts: { workflow: "one-thought" }, says: "at its plugin's name and its own" },
   { name: "a trigger whose path climbs out", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/../other/thing"; }, says: "its path is" },
   { name: "a trigger at its plugin's name and no more", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/"; }, says: "its path is" },
   { name: "a trigger whose path takes a parameter", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/:anything"; }, says: "its path is" },

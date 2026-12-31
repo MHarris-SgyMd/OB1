@@ -15,10 +15,11 @@ import { isClientScope } from "../auth.ts";
 import type { RunClosed, RunEndRecorded, RunEndState, RunOpened, RunStanding, ThoughtStore } from "../store.ts";
 import { boundOf, type Bound, type Declaration } from "./bound.ts";
 import type { LoadedPlugin } from "./plugins.ts";
-import { RUN_DEADLINE_MAX_S, RUN_DIGEST_RE, RUN_END_PATH, RUN_SECRET_RE } from "../run-shapes.ts";
+import { RUN_DEADLINE_MAX_S } from "../plugin-workflows.ts";
+import { RUN_DIGEST_RE, RUN_END_PATH, RUN_SECRET_RE } from "../run-shapes.ts";
 
-// A run's id's, a handle's and a digest's shapes, its deadline's bound and the route its end is reported at are
-// run-shapes.ts's, which imports nothing: the coordinator's dispatch reads them too.
+// A run's id's, a handle's and a digest's shapes and the route its end is reported at are run-shapes.ts's, and its
+// deadline's bound plugin-workflows.ts's. Each imports nothing: the coordinator's dispatch reads them too.
 export { RUN_DEADLINE_MAX_S, RUN_DIGEST_RE, RUN_END_PATH, RUN_SECRET_RE };
 
 /**

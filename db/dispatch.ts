@@ -58,7 +58,8 @@ import {
   COORDINATE_KEY_ENV, DISPATCH_ANSWER_MAX, DISPATCH_BODY_MAX, DISPATCH_HEADER, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT, DISPATCH_REFUSALS, readDispatchRequest, stackKeyProblem,
   type DispatchAnswer, type DispatchRefusal, type DispatchRequest, type RunClass,
 } from "../server-portable/dispatch.ts";
-import { RUN_DEADLINE_MAX_S, RUN_END_PATH } from "../server-portable/run-shapes.ts";
+import { RUN_DEADLINE_MAX_S } from "../server-portable/plugin-workflows.ts";
+import { RUN_END_PATH } from "../server-portable/run-shapes.ts";
 import { PLUGIN_NAME_RE } from "./plugin-logins.mjs";
 
 /** n8n in the stack, on `egress`: its own port, which the trigger answers on beneath `/webhook/`. */
