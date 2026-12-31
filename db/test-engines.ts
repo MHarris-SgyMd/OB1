@@ -513,12 +513,12 @@ const FIRST_REFUSAL: Record<string, string> = {
   ];
   // SMD-4611: each of a run's flags beside each review that takes the pass's place and reads none of them — --list,
   // --parts, --stale — and --limit beside --stale, where the listings refuse it in their own words: a row each, refused
-  // before connecting, in the same words at both doors, which name the flag and the place.
+  // before connecting, in the same words at both doors, which name the flag and the place. --workers is not one: every
+  // run reads it, a listing and --stale too (below).
   const RUN_FLAGS: [string, Record<string, unknown>, string[]][] = [
     ["--follow", { follow: 15 }, ["--follow", "15"]],
     ["--retry-failed", { retryFailed: true }, ["--retry-failed"]],
     ["--dump", { dump: "ob1-no-such-dump.jsonl" }, ["--dump", "ob1-no-such-dump.jsonl"]],
-    ["--workers", { workers: 3 }, ["--workers", "3"]],
     ["--batch", { batch: 2 }, ["--batch", "2"]],
     ["--ttl", { ttl: 1200 }, ["--ttl", "1200"]],
     ["--heartbeat", { heartbeat: 60 }, ["--heartbeat", "60"]],
@@ -665,15 +665,16 @@ const FIRST_REFUSAL: Record<string, string> = {
     .filter(([flag, place, said]) => said !== BESIDE(flag, place)).map(([flag, place, said]) => `${flag} beside ${place} → ${said}`);
   ok(besideWrong.length === 0 && reviewProblem({ list: "pending", limit: 5, follow: 15 })?.startsWith("--limit is the pass's thought cap") === true && reviewProblem({ parts: "all", limit: 5, k: 5 })?.startsWith("--limit is the pass's thought cap") === true,
      `consolidate's reviewProblem refuses each of a run's flags beside --list, --parts and --stale, naming the flag and the place (${RUN_FLAGS.length * PLACES.length + 1} cases; wrong: ${besideWrong.join(" | ").slice(0, 400) || "none"})`);
-  // Admitted: a listing or --stale with none of them, or each absent, null or false; --stale 0, which is none; the
-  // flags with no review; and --min-sim beside --rejudge, which reads it (the candidate rule's floor), with a listing or --stale beside it.
+  // Admitted: a listing or --stale with none of them, or each absent, null or false; --workers, which every run reads
+  // (the pool, and a caller's client held to workers + 1); --stale 0, which is none; the flags with no review; and
+  // --min-sim beside --rejudge, which reads it (the candidate rule's floor), with a listing or --stale beside it.
   const NONE = { follow: undefined, retryFailed: false, dump: undefined, workers: undefined, batch: undefined, ttl: undefined, heartbeat: undefined, timeout: undefined, k: undefined, minSim: undefined, minConfidence: undefined, limit: undefined };
   const NULLS = { follow: null, retryFailed: null, dump: null, workers: null, batch: null, ttl: null, heartbeat: null, timeout: null, k: null, minSim: null, minConfidence: null, limit: null };
-  ok(PLACES.every(([, po]) => reviewProblem(po as never) === null && reviewProblem({ ...po, ...NONE } as never) === null && reviewProblem({ ...po, ...NULLS } as never) === null)
+  ok(PLACES.every(([, po]) => reviewProblem(po as never) === null && reviewProblem({ ...po, ...NONE } as never) === null && reviewProblem({ ...po, ...NULLS } as never) === null && reviewProblem({ ...po, workers: 3 } as never) === null)
       && reviewProblem({ stale: 0, follow: 15, retryFailed: true, k: 5, workers: 3 }) === null && reviewProblem({ follow: 15, retryFailed: true, dump: "v.jsonl", workers: 3, batch: 2, ttl: 1200, heartbeat: 60, timeout: 30, k: 5, minSim: 0.5, minConfidence: 0.5, limit: 5 }) === null
       && reviewProblem({ rejudge: ID, list: "stale", minSim: 0.5 }) === null && reviewProblem({ rejudge: ID, stale: 30, minSim: 0.5 }) === null
       && reviewProblem({ rejudge: ID, list: "stale", k: 5 }) === BESIDE("--k", "--list") && reviewProblem({ accept: ID, parts: "pending", minSim: 0.5 }) === BESIDE("--min-sim", "--parts"),
-     "…and admits a listing or --stale with none of them, or each absent, null or false, --stale 0, the flags with no review, and --min-sim beside --rejudge, which reads it; not another of them there, nor --min-sim beside a decision");
+     "…and admits a listing or --stale with none of them, or each absent, null or false, with --workers, --stale 0, the flags with no review, and --min-sim beside --rejudge, which reads it; not another of them there, nor --min-sim beside a decision");
   // A caller's client: the narrow one, the handles, a keyed run or decision without a URL; never closed.
   let closed = false;
   const stub = (extra: Record<string, unknown> = {}) => Object.assign(() => { throw new Error("stub queried"); }, { options: { max: 3 }, close: async () => { closed = true; }, unsafe: () => { throw new Error("stub queried"); } }, extra);
@@ -719,6 +720,11 @@ const FIRST_REFUSAL: Record<string, string> = {
   // A null after is none, as every other option reads null: each listing reads on to its query.
   const nullAfterParts = await reads({ parts: "pending", after: null }), nullAfterList = await reads({ list: "pending", after: null });
   ok(nullAfterParts === "stub queried" && nullAfterList === "stub queried", `…and reads a null after as none, for --parts and for --list (${nullAfterParts.slice(0, 40)}; ${nullAfterList.slice(0, 40)})`);
+  // SMD-4611, review pass 1: --workers is read beside a listing and --stale too — a caller's client is held to workers
+  // and a spare — so it is admitted there: a caller with a client of max 2 lists by passing one worker.
+  const narrowListings: string[] = [];
+  for (const [, po] of PLACES) narrowListings.push(await reads({ ...po, sql: stub({ options: { max: 2 } }), workers: 1 }));
+  ok(narrowListings.every((r) => r === "stub queried"), `consolidate run() takes --list, --parts and --stale beside workers: 1 on a client of max 2, and reads on (${narrowListings.map((r) => r.slice(0, 40)).join("; ")})`);
   // A decision writes: an aborted signal stops it before anything opens, as it stops a run (review pass 1).
   const decisionAborted = await inProcess({ url: AT, accept: ID, signal: AbortSignal.abort() });
   ok(decisionAborted.code === 130 && decisionAborted.err === "\n  stopped before the decision was written: the caller's signal was aborted\n" && decisionAborted.seen === 0, `…while a decision under an aborted signal returns 130 before connecting, in words that name no pass (exit ${decisionAborted.code}, ${decisionAborted.seen} connection(s))`);

@@ -530,9 +530,10 @@ function numbers(opts: ConsolidateOptions): Numbers | string {
  * beside one: beside a decision the decision was written anyway, and beside
  * --list, --parts or --stale they were dropped without a word (SMD-2405).
  * So are the rest of a run's flags beside --list, --parts or --stale — --limit,
- * --follow, --retry-failed, --dump and the pass's numbers — which none of them
- * reads (SMD-4611): a number is refused only where it was given, so the CLI
- * hands the rules, and run(), only the numbers given.
+ * --follow, --retry-failed, --dump and the pass's numbers but --workers, which
+ * sizes every run's pool — which none of them reads (SMD-4611): a number is
+ * refused only where it was given, so the CLI hands the rules, and run(), only
+ * the numbers given.
  * --list, --parts and --stale do combine with a decision: they only read,
  * after it is written.
  */
@@ -633,12 +634,14 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   // dropped without a word (SMD-2015's kind), as --limit was beside a listing (above, in its own words) and still was
   // beside --stale. None of them is read there: a listing reads its selection, --key and --after, and --stale its days
   // alone (printStale); the numbers are read by the pass, by --status and --dry-run, and --min-sim by a --rejudge
-  // request (the candidate rule's floor), so beside one it is not refused.
+  // request (the candidate rule's floor), so beside one it is not refused. --workers is not among them: every run
+  // reads it, a listing and --stale too — run()'s own pool opens for workers + 1, and a caller's client is held to
+  // that (claim-loop.ts's passRun), so a caller with a narrow client lists by passing a small one (review pass 1).
   const place = list !== undefined ? "--list" : parts !== undefined ? "--parts" : (opts.stale ?? 0) > 0 ? "--stale" : undefined;
   if (place !== undefined) {
     const given: [string, boolean][] = [
       ["--follow", opts.follow != null], ["--retry-failed", opts.retryFailed === true], ["--dump", opts.dump != null],
-      ["--workers", opts.workers != null], ["--batch", opts.batch != null], ["--ttl", opts.ttl != null], ["--heartbeat", opts.heartbeat != null], ["--timeout", opts.timeout != null],
+      ["--batch", opts.batch != null], ["--ttl", opts.ttl != null], ["--heartbeat", opts.heartbeat != null], ["--timeout", opts.timeout != null],
       ["--k", opts.k != null], ["--min-sim", opts.minSim != null && rejudge === undefined], ["--min-confidence", opts.minConfidence != null], ["--limit", opts.limit != null],
     ];
     const dropped = given.find(([, g]) => g)?.[0];
