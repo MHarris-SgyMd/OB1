@@ -1019,8 +1019,12 @@ export const THREAD_HEAD_CHARS = 500;
 export type ThreadWindow = { limit: number } & ({ after?: ListPosition; around?: undefined } | { around: string; before: number; after?: undefined });
 /** A board ticket's own row (its head row), as a member: its ticket and its status as that row records it — the row is rewritten in place, so it keeps its first place. */
 export type ThreadTicket = { issue: string; status: string | null; statusType: string | null };
-/** A thread's member: its place (1 the first), its position (the cursor's), its time, its text's head, and its ticket when it is a board ticket's own row. */
-export type ThreadMember = { id: string; place: number; at: string | null; created_at: string | null; content: string; ticket: ThreadTicket | null };
+/**
+ * A thread's member: its place (1 the first), its position (the cursor's), its time, its text's head, its
+ * `metadata.trust` as stored (SMD-4151: `ingested` for outside text, which the reads mark), and its ticket when it is a
+ * board ticket's own row.
+ */
+export type ThreadMember = { id: string; place: number; at: string | null; created_at: string | null; content: string; trust: string | null; ticket: ThreadTicket | null };
 /** How a linked ticket stands to this thread's: its parent or child, it blocks or is blocked by this one, or they relate. */
 export type ThreadLinkRelation = "parent" | "child" | "blocks" | "blocked_by" | "relates_to";
 export const THREAD_LINK_RELATIONS = ["parent", "child", "blocks", "blocked_by", "relates_to"] as const satisfies readonly ThreadLinkRelation[];
@@ -1028,7 +1032,7 @@ export const THREAD_LINK_RELATIONS = ["parent", "child", "blocks", "blocked_by",
 export type ThreadLink = { key: string; relation: ThreadLinkRelation; total: number };
 /** A thread's page: its key and size, the members picked, and — a ticket's — its linked threads, `linksMore` when more than those shown. */
 export type ThreadPage = { key: string; total: number; members: ThreadMember[]; links: ThreadLink[]; linksMore: boolean };
-export type ThreadNeighbour = Pick<ThreadMember, "id" | "created_at" | "content">;
+export type ThreadNeighbour = Pick<ThreadMember, "id" | "created_at" | "content" | "trust">;
 export type ThreadPlace = { key: string; place: number; total: number; previous: ThreadNeighbour | null; next: ThreadNeighbour | null };
 
 const textOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -1050,7 +1054,7 @@ export function normaliseThreadMember(r: Record<string, unknown>): ThreadMember 
   const issue = r.source === "linear" && r.head === true && raw !== null && /^[A-Z][A-Z0-9]*-[0-9]+$/.test(raw) ? raw : null;
   return {
     id: String(r.id), place: Number(r.place), at: textOrNull(r.at), created_at: isoTimestampOrNull(r.created_at ?? null),
-    content: String(r.content ?? ""),
+    content: String(r.content ?? ""), trust: textOrNull(r.trust),
     ticket: issue === null ? null : { issue, status: textOrNull(r.status), statusType: type !== null && /^[a-z_]{1,20}$/.test(type) ? type : null },
   };
 }
@@ -1159,7 +1163,7 @@ export function pickClaimedNeighbours(paths: readonly ClaimedNeighbour[]): Claim
 /** threadPlaces' row → ThreadPlace: a neighbour only where the row names one. */
 export function normaliseThreadPlace(r: Record<string, unknown>): ThreadPlace {
   const side = (p: "prev" | "next"): ThreadNeighbour | null => r[`${p}_id`] == null ? null
-    : { id: String(r[`${p}_id`]), created_at: isoTimestampOrNull(r[`${p}_created_at`] ?? null), content: String(r[`${p}_content`] ?? "") };
+    : { id: String(r[`${p}_id`]), created_at: isoTimestampOrNull(r[`${p}_created_at`] ?? null), content: String(r[`${p}_content`] ?? ""), trust: textOrNull(r[`${p}_trust`]) };
   return { key: String(r.key), place: Number(r.place), total: Number(r.total), previous: side("prev"), next: side("next") };
 }
 
