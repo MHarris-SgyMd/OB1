@@ -93,6 +93,16 @@ export const MISSING_SAYS: Partial<Record<Which, string>> = {
   "github-app": "optional until the first live publish",
 };
 
+/** `verify`'s line for one key, and whether it fails `verify`: a key it may go without, missing, says why (`MISSING_SAYS`) and fails nothing (SMD-5327 PR 2d review pass 5: built here, so a row reads it). */
+export function keyLine(which: Which, r: { ok: boolean; detail: string }): { text: string; fails: boolean } {
+  const mark = r.ok ? "✓" : r.detail === "missing" ? "·" : "✗";
+  const optionalMissing = OPTIONAL.includes(which) && r.detail === "missing";
+  return { text: `${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? ` (${MISSING_SAYS[which] ?? "optional"})` : ""}`, fails: !r.ok && !optionalMissing };
+}
+
+/** `verify`'s last line where nothing failed. */
+export const VERIFY_READY = "every identity a run needs present and valid (those it may go without as shown), and the probe stamp covers a run from this checkout";
+
 /** A key's file, its shape, and how to describe the shape in a message (never a value). */
 export function spec(which: Which): { file: string; shape: RegExp; label: string } {
   if (which === "anthropic") return { file: ANTHROPIC.file, shape: ANTHROPIC.shape, label: "sk-ant-…" };
@@ -712,6 +722,12 @@ export function selfCheck(): number {
       ok(verifyOne(dir, "linear").ok, "back at 0600 it passes");
       ok(verifyOne(dir, "brain").detail === "missing", "an absent key reads as missing");
       ok(OPTIONAL.every((w) => MISSING_SAYS[w] !== undefined) && (MISSING_SAYS.github ?? "").includes("needed by a rework round") && (MISSING_SAYS.github ?? "").includes("only raises their GitHub rate limit") && !/^optional\b/.test(MISSING_SAYS.github ?? ""), "a missing github.token is said as a rework round's need, and as no first run's or dry run's, never \"optional\" alone (SMD-5327 PR 2d review pass 4)");
+      // The lines verify prints (review pass 5): a missing github.token says why it may be missing and fails nothing; a
+      // missing brain key fails; and the last line says "those it may go without", never "the optional ones".
+      const tokenLine = keyLine("github", verifyOne(dir, "github"));
+      const brainLine = keyLine("brain", verifyOne(dir, "brain"));
+      ok(tokenLine.text === `· github.token: missing (${MISSING_SAYS.github})` && !tokenLine.fails && brainLine.text === "· brain.key: missing" && brainLine.fails && keyLine("github-app", { ok: false, detail: "missing" }).text.endsWith("(optional until the first live publish)"), `verify's key lines: a missing github.token said as a rework round's need, failing nothing; a missing brain key failing (${tokenLine.text})`);
+      ok(VERIFY_READY.includes("those it may go without as shown") && !VERIFY_READY.includes("optional"), "verify's last line says the keys a run may go without, never \"the optional ones\"");
     });
 
     section("the directory check wants 0700 and yours", () => {
@@ -2234,11 +2250,9 @@ if (import.meta.main) {
     console.log(problem ? `✗ dir: ${problem}` : `✓ dir: ${RUNNER_DIR} (0700, yours)`);
     let failed = problem ? 1 : 0;
     for (const which of WHICHES) {
-      const r = verifyOne(RUNNER_DIR, which);
-      const mark = r.ok ? "✓" : r.detail === "missing" ? "·" : "✗";
-      const optionalMissing = OPTIONAL.includes(which) && r.detail === "missing";
-      console.log(`${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? ` (${MISSING_SAYS[which] ?? "optional"})` : ""}`);
-      if (!r.ok && !optionalMissing) failed++;
+      const line = keyLine(which, verifyOne(RUNNER_DIR, which));
+      console.log(line.text);
+      if (line.fails) failed++;
     }
     // The config, and the limits a run and the day are held to (SMD-4963).
     const config = configFinding(RUNNER_DIR, homedir());
@@ -2271,7 +2285,7 @@ if (import.meta.main) {
     const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
     console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);
     if (job.ok === false) failed++;
-    console.log(failed ? `${failed} not ready` : "every identity a run needs present and valid (those it may go without as shown), and the probe stamp covers a run from this checkout");
+    console.log(failed ? `${failed} not ready` : VERIFY_READY);
     process.exit(failed ? 1 : 0);
   }
 

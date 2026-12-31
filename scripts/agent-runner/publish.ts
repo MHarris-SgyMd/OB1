@@ -415,20 +415,20 @@ export function buildPrBody(given: PrBodyInput, scanSecrets: ScanSecrets): strin
   if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets).section);
   const open = lines(input.openFindings);
   if (open.length > 0) sections.push(modelSection("Open review findings", open.join("\n\n"), scanSecrets).section);
-  return underCap(facts, sections, scrub, "The worker's report and words and the review's findings were too large for the PR body; they are kept in the run record.");
+  return underCap(facts, sections, scrub, "The worker's report and words and the review's findings were too large for the PR body; they are kept in the run record.").text;
 }
 
 /**
  * The runner's facts, then the model sections, this host's paths replaced in the whole (`scrub`), within GitHub's cap
  * (BODY_CAP, a comment's as a PR body's): too large, the model sections are dropped whole, never cut mid-fence (which
- * could let the text out), and `omitted` said in their place.
+ * could let the text out), and `omitted` said in their place (`trimmed` true).
  */
-function underCap(facts: string, sections: string[], scrub: (t: string) => string, omitted: string): string {
+function underCap(facts: string, sections: string[], scrub: (t: string) => string, omitted: string): { text: string; trimmed: boolean } {
   // The whole text's replacing is after the build and before the cap's measure: a placeholder can be longer than its path.
   const full = scrub(`${facts}\n\n${sections.join("\n\n")}\n`);
-  if (full.length <= BODY_CAP) return full;
+  if (full.length <= BODY_CAP) return { text: full, trimmed: false };
   const trimmed = scrub(`${facts}\n\n### Model output omitted\n\n_${omitted}_\n`);
-  return trimmed.length <= BODY_CAP ? trimmed : `${cap(trimmed, BODY_CAP - 64)}\n`;
+  return { text: trimmed.length <= BODY_CAP ? trimmed : `${cap(trimmed, BODY_CAP - 64)}\n`, trimmed: true };
 }
 
 /** What a rework round's comment on its PR is built from (`buildRoundComment`): the runner's facts, and the round's model text as run.ts handed it to the push. */
@@ -455,9 +455,10 @@ export type RoundCommentInput = HostWords & {
  * head it pushed, in the runner's words; then the review's answer to each feedback item, the open findings and the
  * worker's report, each a model section as the PR body's are (`modelSection`: masked, capped, scanned, fenced, or
  * withheld where the scanner flags it), this host's paths replaced as the PR body's are, and the whole within GitHub's
- * cap (`underCap`). `withheld` names each section the scanner withheld, so the person posting it is told.
+ * cap (`underCap`). `withheld` names each section the scanner withheld, and `trimmed` says the model sections were
+ * dropped for the cap, so the person posting it is told (review pass 5).
  */
-export function buildRoundComment(input: RoundCommentInput, scanSecrets: ScanSecrets): { text: string; withheld: string[] } {
+export function buildRoundComment(input: RoundCommentInput, scanSecrets: ScanSecrets): { text: string; withheld: string[]; trimmed: boolean } {
   const p = (t: string): string => scrubHost(t, input.hostPaths);
   const state = (i: RoundPushable["items"][number]): string => (i.addressed ? "addressed" : i.answered ? "open" : "unanswered");
   const answers = [
@@ -470,8 +471,8 @@ export function buildRoundComment(input: RoundCommentInput, scanSecrets: ScanSec
   if (hasWords(input.workerReport)) parts.push(["Worker report", scrubBody(input.workerReport, input)]);
   const made = parts.map(([heading, text]) => ({ heading, ...modelSection(heading, text, scanSecrets) }));
   const facts = `**Agent runner — rework round ${input.n} on ${input.ticket}: pushed ${input.head} to this PR, #${input.pr}.**`;
-  const text = underCap(facts, made.map((m) => m.section), p, "The review's answers, the open findings and the worker's report were too large for a comment; the round's sessions are kept in its run directory.");
-  return { text, withheld: made.filter((m) => m.withheld).map((m) => m.heading) };
+  const capped = underCap(facts, made.map((m) => m.section), p, "The review's answers, the open findings and the worker's report were too large for a comment; the round's sessions are kept in its run directory.");
+  return { text: capped.text, withheld: made.filter((m) => m.withheld).map((m) => m.heading), trimmed: capped.trimmed };
 }
 
 /** The short, computed comment the runner posts on the ticket with the PR link — no model text. */

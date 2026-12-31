@@ -11,17 +11,17 @@
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gql } from "../../db/linear-api.ts";
-import { claimsDir, writeToken } from "./claims.ts";
+import { claimsDir, tokenFile, writeToken } from "./claims.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
 import { START_FLAGS } from "./dry-run.ts";
 import { DEFAULT_LIMITS } from "./gates.ts";
 import { APP_KEY_FILE, appClient } from "./github.ts";
 import { heldAfterStepZero, lockBareRepo, main, roundPlanLines, roundSessions, runRework, sessionPaths, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
-import { liveRound, roundClient, roundCommentFile, roundTakeOf, roundTodo, roundWiring, type RoundClient, type RoundEnv, type RoundTake } from "./live-round.ts";
+import { HIDE_PR_COMMENT, liveRound, roundClient, roundCommentFile, roundTakeOf, roundTodo, roundWiring, type LiveRoundResult, type RoundClient, type RoundEnv, type RoundTake } from "./live-round.ts";
 import type { InstallRun } from "./packages.ts";
 import type { RoundLabels } from "./precheck.ts";
 import { listRuns, readRecord, recordFile, runDir, runsDir, startRecord, updateRecord } from "./record.ts";
@@ -37,7 +37,7 @@ import { suitePath } from "./suites.ts";
 /** A round's run directory, as a to-do names it (roundTodo). */
 const RDIR = "/runner/state/runs/2026-12-22T10-00-01-000Z";
 /** What a round that began owes before another is run (live-round.ts `labelOffFirst`, review pass 4). */
-const LABEL_OFF = "Take agent-rework off SMD-9 before running another round: left on, the next run takes a second round on the same feedback, counted too";
+const LABEL_OFF = "Take agent-rework off SMD-9 before running another round: left on, the next run takes a second round on the same feedback, counted too, which can use up limits.reworkRounds";
 /** The runner's brain key file, as live-run.ts names it to roundWiring (a to-do names it). */
 const KEY_AT = "/runner/dir/brain.key";
 /** When the round read its PR: a day after agent-rework's add. */
@@ -553,7 +553,7 @@ export async function selfCheck(): Promise<number> {
       // worker's report and the review's answer, and posted then hidden, so the next round never takes it as feedback.
       const text = existsSync(where.comment) ? readFileSync(where.comment, "utf8") : "";
       ok(where.comment === roundCommentFile(runDir(w.state, ownRun)) && existsSync(where.comment) && (statSync(where.comment).mode & 0o777) === 0o600 && text.includes(WORKED) && text.includes("R1 (addressed)") && text.includes(`pushed ${head}`), `the runner wrote the round's comment, 0600, in its run directory: the head pushed, the review's answer to R1 and the worker's report (${text.slice(0, 160)})`);
-      ok(todoLine.includes(`post the text of ${where.comment} as a comment on PR #12`) && todoLine.includes("then hide that comment on GitHub") && todoLine.includes("mapFeedback"), "the to-do says to post that file's text on the PR, then hide the comment, naming why a hidden one is no round's feedback");
+      ok(todoLine.includes(`post the text of ${where.comment} as a comment on PR #12`) && todoLine.includes("then hide that PR comment on GitHub") && todoLine.includes("mapFeedback"), "the to-do says to post that file's text on the PR, then hide the comment, naming why a hidden one is no round's feedback");
       // The comment walked through the next round's read (rework-reads.ts mapFeedback, rework.ts feedbackFor): posted under
       // the maintainer's login after round 1's add and hidden, it is no feedback; left showing, it is the next round's.
       const posted = (hidden: boolean) => mapFeedback(gqlAnswer({ comments: [gqlComment("Rename the helper."), gqlComment(text, { createdAt: "2026-12-22T11:00:00Z", isMinimized: hidden })] }));
@@ -603,12 +603,16 @@ export async function selfCheck(): Promise<number> {
       ok(plain.r.end?.kind === "pushed" && plain.text.includes(WORKED) && plain.mode === 0o600, `a round that pushed: the comment's file written, owner-only (0600), with the worker's report (${plain.r.end?.kind}; mode ${plain.mode.toString(8)})`);
       ok(!plain.text.includes(TOKEN) && plain.text.includes("wc_…"), "the worker's report masked as the PR body's is: the claim token never written");
       ok(!plain.text.includes(DISCARDED) && plain.r.ran.round?.workerReport?.startsWith(WORKED), "the report is the one run() kept for the work pushed (RoundResult.workerReport), never the stream's last result event");
-      ok(plain.r.todo[1]?.includes(`post the text of ${plain.file} as a comment on PR #12`) && plain.r.todo[1].includes("then hide that comment"), "and the to-do says to post that file's text, then hide it");
+      ok(plain.r.todo[1]?.includes(`post the text of ${plain.file} as a comment on PR #12`) && plain.r.todo[1].includes("then hide that PR comment"), "and the to-do says to post that file's text, then hide it");
       // The review's answers are never gated (the gate scans the worker's report, its commits and their messages): a
       // secret in one is the comment's scan's to withhold.
       const secret = await commented(WORKED, (t) => (t.includes("PLANTED-SECRET") ? ["a planted secret"] : []), "the PLANTED-SECRET is in this answer");
       ok(secret.r.end?.kind === "pushed" && secret.text !== "" && !secret.text.includes("PLANTED-SECRET") && secret.text.includes("Withheld: the secret scanner flagged this text") && secret.text.includes(WORKED), `an answer the round's scanner flags: its section withheld in the file, none of its text written, the rest shown (${secret.r.end?.kind}: ${secret.text.slice(0, 200)})`);
       ok(secret.r.todo[1]?.includes(`the secret scanner withheld its section(s) "The review's answers to the feedback"`), `and the to-do says the scanner withheld it (${secret.r.todo[1]?.slice(0, 200)})`);
+      // Too large for a comment (a long report and a long answer past the last item): the file holds the facts and says
+      // the model sections were omitted, and the to-do says so, never a withheld section "in their place" (review pass 5).
+      const big = await commented(`${WORKED} ${"r".repeat(40_000)}`, () => [], "s".repeat(40_000));
+      ok(big.r.end?.kind === "pushed" && big.text.includes("### Model output omitted") && !big.text.includes("r".repeat(100)) && big.r.todo[1]?.includes("its model sections were too large for a comment") && !big.r.todo[1].includes("in their place"), `a comment over GitHub's cap: the file's model sections omitted, and the to-do says so (review pass 5; ${big.r.end?.kind}: ${big.r.todo[1]?.slice(0, 200)})`);
     });
 
     await section("live-run.ts's --rework exits, through main (review pass 1)", async () => {
@@ -690,7 +694,56 @@ export async function selfCheck(): Promise<number> {
       let tier = "stable";
       const brainGone = await drive({ tier: () => tier, onFeedback: (n) => { if (n === 2) tier = "canary"; } });
       ok(brainGone.out.includes("rework round 1 on SMD-9: step8End, outcome env-failure, push not tried, label kept."), `a round ended marked step8End: its line says the label is kept (W16; ${brainGone.out.split("\n").filter((l) => l.startsWith("live-run: rework round 1")).join(" ").slice(0, 200)})`);
+      const goneRun = listRuns(brainGone.w.state).runs.find((x) => x !== PUBLISHED) ?? "";
+      ok(goneRun !== "" && existsSync(runDir(brainGone.w.state, goneRun)) && !existsSync(roundCommentFile(runDir(brainGone.w.state, goneRun))), `and no comment file in its run directory: a round that didn't push leaves none (review pass 5; ${goneRun})`);
       ok(brainGone.code === 0 && branchAt(brainGone.w.gh) === brainGone.w.startHead && readRecord(brainGone.w.pubDir).rounds?.at(-1)?.step8End === true && !brainGone.sent.slice(brainGone.sent.lastIndexOf(`POST ${GRAPHQL_URL}`)).some((s) => s.includes("/renew")), `the brain no longer stable at the renewal: the round ends marked step8End, not renewed and not pushed, exit 0 (${brainGone.code}: ${brainGone.out.split("\n").filter((l) => l.startsWith("live-run: rework round 1")).join(" ").slice(0, 200)})`);
+    });
+
+    await section("the round's comment that can't be written, and an end that writes none (keepRoundComment, review pass 5)", async () => {
+      const TOKEN = `wc_${"fedcba9876543210".repeat(4)}`;
+      /** A round through liveRound, `before` run at step 8 (stood in) with the round's own run directory; a rejection caught, so a row reads it. */
+      const roundOf = async (before: (dir: string, w: World) => void, scan: (t: string) => string[] = () => []) => {
+        const w = fx.fresh();
+        const env = envOf(w);
+        const step8 = async () => {
+          before(runDir(w.state, listRuns(w.state).runs.find((x) => x !== PUBLISHED) ?? ""), w);
+          return { ok: true as const };
+        };
+        const wired = roundWiring(env, takeOf(w), { brainKeyFile: KEY_AT, run: firstOf(w, depsOf(w, [], { scanSecrets: scan })), client: roundClient(env), step8, sleep: async () => {} });
+        const lock = lockBareRepo(w.bare);
+        if (!wired.ok || !lock.ok) throw new Error("no wiring or no lock");
+        let r: LiveRoundResult | null = null;
+        let threw = "";
+        try {
+          r = await liveRound(wired.wired, lock);
+        } catch (e) {
+          threw = String((e as Error)?.message ?? e);
+        } finally {
+          lock.release();
+        }
+        return { w, r: r?.kind === "ran" ? r : null, threw };
+      };
+      // A link at the comment's path (record.ts `writeNoFollow`): never followed, the file it points at untouched.
+      const target = join(fixture, "comment-link-target.txt");
+      writeFileSync(target, "KEEP\n");
+      const linked = await roundOf((dir) => symlinkSync(target, roundCommentFile(dir)));
+      const lt = linked.r?.todo[1] ?? "";
+      ok(linked.threw === "" && linked.r?.end?.kind === "pushed" && readFileSync(target, "utf8") === "KEEP\n" && lstatSync(roundCommentFile(linked.r.ran.dir)).isSymbolicLink() && lt.includes("the round's comment wasn't written (") && !lt.includes("post the text of"), `a link at the comment's path: not followed, the file it names untouched, and the to-do says the comment wasn't written (${linked.threw || lt.slice(0, 200)})`);
+      // A comment that can't be built, the round's scanner throwing on the review's answers with a token in its words.
+      const masked = await roundOf(() => {}, (t) => {
+        if (t.includes("R1 (")) throw new Error(`the scanner died near ${TOKEN}`);
+        return [];
+      });
+      const mt = masked.r?.todo[1] ?? "";
+      ok(masked.threw === "" && masked.r?.end?.kind === "pushed" && mt.includes("the round's comment wasn't written (the scanner died near wc_") && !mt.includes(TOKEN) && !existsSync(roundCommentFile(masked.r.ran.dir)), `why the comment wasn't written is masked: no token in the to-do (${masked.threw || mt.slice(0, 200)})`);
+      // The claim lost at the push (its token gone): nothing by hand, and no comment's file.
+      const lost = await roundOf((_dir, w) => rmSync(tokenFile(claimsDir(w.runnerDir), CLAIM)));
+      ok(lost.threw === "" && lost.r?.end?.kind === "handed-over" && lost.r.end.claimLost && !existsSync(roundCommentFile(lost.r.ran.dir)) && lost.r.todo[0]?.startsWith("nothing: the claim is no longer the runner's"), `a claim lost: no comment's file written, nothing by hand (${lost.threw || lost.r?.end?.kind})`);
+      // Through main: the comment's path a directory, so its write fails after the push landed. The round ran: exit 0,
+      // never "the rework round threw", and the to-do says the comment wasn't written (keepRoundComment never throws).
+      const dirAt = await drive({ onFeedback: (n, w) => { if (n === 2) mkdirSync(roundCommentFile(runDir(w.state, listRuns(w.state).runs.find((x) => x !== PUBLISHED) ?? ""))); } });
+      const dl = dirAt.out.split("\n").find((l) => l.startsWith("by hand until SMD-5328:")) ?? "";
+      ok(dirAt.code === 0 && branchAt(dirAt.w.gh) !== dirAt.w.startHead && !dirAt.err.includes("the rework round threw") && !dirAt.err.includes("Take agent-rework off") && dl.includes("the round's comment wasn't written (") && dl.includes(HIDE_PR_COMMENT), `the comment's write failing after the push: exit 0, pushed, no throw, the to-do saying so (${dirAt.code}: ${dirAt.err.slice(0, 160)}${dl.slice(0, 200)})`);
     });
 
     await section("--help names --rework and says its step 0 is a publishing tick's (call 6, review pass 2)", async () => {
@@ -834,10 +887,32 @@ export async function selfCheck(): Promise<number> {
       ok(writing.every((t) => names(whereOf(t))), `each to-do asking for a write ends saying where to read what it needs: the round's run directory, its streams as model text never scanned, the claim's token file and the runner's brain key file (review passes 3 and 4; ${whereOf(writing[0] ?? []).slice(0, 160)})`);
       // The pushed round's comment is the runner's file, posted then hidden (review pass 4, call 7).
       const FILE = `${RDIR}/round-comment.md`;
-      const posted = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: true, file: FILE, withheld: [] })[1] ?? "";
-      ok(posted.includes(`post the text of ${FILE} as a comment on PR #12, a conversation comment and not a review, then hide that comment on GitHub`) && posted.includes("no round takes it as your feedback") && !posted.includes("withheld"), `a pushed round: post the runner's file on the PR, then hide it (${posted.slice(0, 200)})`);
-      const scanned = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: true, file: FILE, withheld: ["Worker report"] })[1] ?? "";
-      ok(scanned.includes('the secret scanner withheld its section(s) "Worker report"') && scanned.includes("then hide that comment"), `a section the scanner withheld is said (${scanned.slice(0, 200)})`);
+      const posted = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: true, file: FILE, withheld: [], trimmed: false })[1] ?? "";
+      ok(posted.includes(`post the text of ${FILE} as a comment on PR #12, a conversation comment and not a review, then hide that PR comment on GitHub`) && posted.includes("no round takes it as your feedback") && !posted.includes("withheld"), `a pushed round: post the runner's file on the PR, then hide it (${posted.slice(0, 200)})`);
+      const scanned = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: true, file: FILE, withheld: ["Worker report"], trimmed: false })[1] ?? "";
+      ok(scanned.includes('the secret scanner withheld its section(s) "Worker report": the file says so in their place') && scanned.includes("then hide that PR comment"), `a section the scanner withheld is said (${scanned.slice(0, 200)})`);
+      // A comment over GitHub's cap holds the facts and a line saying the model sections were omitted: nothing is in a
+      // withheld section's place, and the to-do says so (review pass 5).
+      const trimmed = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: true, file: FILE, withheld: ["Worker report"], trimmed: true })[1] ?? "";
+      const trimmedClean = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: true, file: FILE, withheld: [], trimmed: true })[1] ?? "";
+      ok(trimmed.includes("its model sections were too large for a comment, so the file holds the runner's facts and a line saying they were omitted, none of their text") && trimmed.includes('the secret scanner had flagged its section(s) "Worker report"') && !trimmed.includes("in their place") && trimmedClean.includes("too large for a comment") && !trimmedClean.includes("secret scanner") && trimmed.includes("then hide that PR comment"), `a comment the cap trimmed: said as the facts and a line saying the model sections were omitted, never a withheld section "in their place" (review pass 5; ${trimmed.slice(0, 260)})`);
+      // Every to-do that asks for a comment on the PR says to hide it (review pass 5): a round that ended short (at the push
+      // or before it) or was handed over leaves the next round's window where it was, so its comment would be feedback.
+      const asksPr = (t: string): boolean => /(?:comment on SMD-9 and on PR #12|comment on PR #12|as a comment on PR #12)/.test(t);
+      const prAsks = {
+        short: roundTodo(wired.wired, 1, end("short", { outcome: "work-failure" }), "work-failure", RDIR),
+        beforePush: roundTodo(wired.wired, 1, null, "work-failure", RDIR),
+        handedOver: roundTodo(wired.wired, 1, end("handed-over", { outcome: "handed-over" }), "handed-over", RDIR),
+        noFile: roundTodo(wired.wired, 1, end("pushed"), "published", RDIR),
+        unwritten: roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: false, why: "EISDIR" }),
+        posted: roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: true, file: FILE, withheld: [], trimmed: false }),
+      };
+      const unhidden = Object.entries(prAsks).filter(([, t]) => !t.some(asksPr) || !t.filter(asksPr).every((x) => x.includes(HIDE_PR_COMMENT))).map(([k]) => k);
+      ok(unhidden.length === 0, `each to-do asking for a comment on the PR (short, before the push, handed over, a pushed round's with no file, one unwritten and one written) says to hide it (review pass 5; not: ${unhidden.join(", ")})`);
+      ok(prAsks.short[1]?.endsWith(`how round 1 ended, in the runner's words above; ${HIDE_PR_COMMENT}`) && prAsks.beforePush[1]?.endsWith(HIDE_PR_COMMENT), "a round that ended short, at the push or before it: its comment on the PR, then hide it (review pass 5)");
+      ok(prAsks.handedOver[2]?.endsWith(`why round 1 was handed over; ${HIDE_PR_COMMENT}`), "a round handed over: its comment on the PR, then hide it (review pass 5)");
+      ok(HIDE_PR_COMMENT.startsWith("then hide that PR comment on GitHub (its ··· menu, Hide, any reason, then Hide comment; hiding needs write access to the repository)"), "the to-do says how to hide it: the comment's ··· menu, Hide, any reason, Hide comment, with write access (review pass 5)");
+      ok((prAsks.noFile[1] ?? "").includes("the round's comment wasn't written (no file was made): comment on PR #12 how the round ended in the runner's words above alone"), `a pushed round handed no comment: said as no file made, the runner's words alone (review pass 5; ${(prAsks.noFile[1] ?? "").slice(0, 160)})`);
       const unwritten = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: false, why: "ENOSPC: no space left on device" })[1] ?? "";
       ok(unwritten.includes("the round's comment wasn't written (ENOSPC: no space left on device)") && unwritten.includes("nothing of the sessions'") && !unwritten.includes("post the text of"), `a comment the runner couldn't write: the runner's words alone (${unwritten.slice(0, 200)})`);
       const nothing = [roundTodo(wired.wired, 1, null, "env-failure", RDIR), roundTodo(wired.wired, 1, end("handed-over", { claimLost: true, outcome: "handed-over" }), "handed-over", RDIR)];

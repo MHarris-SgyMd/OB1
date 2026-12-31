@@ -19,7 +19,8 @@
  *     3 and 4). A round that pushed has its PR comment written by the runner, masked and scanned as the PR body is, to
  *     an owner-only file in its run directory (`keepRoundComment`), for the person to post and then hide, so no round
  *     takes it as the maintainer's feedback (review pass 4, the maintainer's call 7 of "Decided by the maintainer,
- *     2026-12-30 (PR 2d)").
+ *     2026-12-30 (PR 2d)"); every other comment a to-do asks for on the PR is hidden the same way (`HIDE_PR_COMMENT`,
+ *     review pass 5).
  *
  * A throw in `run()` or `roundPush` (a record unwritable, a full disk) is never caught here: nothing more is written,
  * `live-run.ts` exits 1, and step 0 settles the round at its next tick, as one that died at its step, counted toward
@@ -156,15 +157,24 @@ export function roundWiring(env: RoundEnv, take: RoundTake, seams: RoundSeams): 
 /** How a round run by hand went: refused (the lock not held), or ran, `run()`'s result, the push's end where it was pushed, and what a person does by hand. */
 export type LiveRoundResult = { kind: "refused"; message: string } | { kind: "ran"; ran: RunResult; end: RoundPushEnd | null; todo: string[] };
 
-/** The label, comment and stamp a round that ends short, or no-ops, owes: off, why, waiting on the maintainer. */
+/**
+ * What every to-do that asks for a comment on the PR says after it (review passes 4 and 5): hide it once posted, since
+ * rework-reads.ts `mapFeedback` drops a PR comment GitHub marks minimized (`isMinimized`) before any round's feedback is
+ * read (rework.ts `feedbackFor`, and `takenFeedbackChanged` at the push), and one left showing under the maintainer's
+ * login is the next round's feedback: a round that pushed starts the next window at its add, but one that ended short
+ * or was handed over leaves the window where it was, so its comment falls inside the next.
+ */
+export const HIDE_PR_COMMENT = "then hide that PR comment on GitHub (its ··· menu, Hide, any reason, then Hide comment; hiding needs write access to the repository), so no round takes it as your feedback: a hidden PR comment is never a round's feedback (rework-reads.ts mapFeedback drops one GitHub marks minimized), and one left showing under your login is the next round's";
+
+/** The label, comment and stamp a round that ends short, or no-ops, owes: off, why (the PR's comment hidden), waiting on the maintainer. */
 const shortTodo = (w: RoundWired, n: number): string[] => [
   `take agent-rework off ${w.ticket} (and nothing else)`,
-  `comment on ${w.ticket} and on PR #${w.pr} how round ${n} ended, in the runner's words above`,
+  `comment on ${w.ticket} and on PR #${w.pr} how round ${n} ended, in the runner's words above; ${HIDE_PR_COMMENT}`,
   `stamp the claim ${w.claimId} waiting on the maintainer, with the note "rework round ${n} on draft PR #${w.pr}"`,
 ];
 
-/** The round's PR comment as the runner wrote it (`keepRoundComment`): its file and the sections the scanner withheld, or why it couldn't be written. */
-export type RoundComment = { ok: true; file: string; withheld: string[] } | { ok: false; why: string };
+/** The round's PR comment as the runner wrote it (`keepRoundComment`): its file, the sections the scanner withheld and whether the cap dropped the model sections, or why it couldn't be written. */
+export type RoundComment = { ok: true; file: string; withheld: string[]; trimmed: boolean } | { ok: false; why: string };
 
 /** Where a round keeps its PR comment, in its run directory, until SMD-5328 has the App post it. */
 export const roundCommentFile = (dir: string): string => join(dir, "round-comment.md");
@@ -186,7 +196,7 @@ export function keepRoundComment(w: RoundWired, dir: string, round: RoundResult 
     const built = buildRoundComment({ ticket: w.ticket, pr: w.pr, n: round.n, head: p.head, items: p.items, stray: p.stray, openFindings: p.openFindings, workerReport: round.workerReport, hostPaths: [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths], hostUser: deps.hostUser, hostNames: deps.hostNames }, deps.scanSecrets);
     const file = roundCommentFile(dir);
     writeNoFollow(file, built.text);
-    return { ok: true, file, withheld: built.withheld };
+    return { ok: true, file, withheld: built.withheld, trimmed: built.trimmed };
   } catch (e) {
     return { ok: false, why: oneLine(maskTokens(String((e as Error)?.message ?? e)), 200) };
   }
@@ -234,7 +244,7 @@ function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome
       return [
         `release the claim ${w.claimId}, saying why`,
         `relabel ${w.ticket} for a person: agent-rework and agent-ready off, agent-handed-back on, its state left as it is`,
-        `comment on ${w.ticket} and on PR #${w.pr} why round ${n} was handed over`,
+        `comment on ${w.ticket} and on PR #${w.pr} why round ${n} was handed over; ${HIDE_PR_COMMENT}`,
       ];
     case "closed":
       return [`release the claim ${w.claimId}, saying why, and leave ${w.ticket} as the person left it`];
@@ -247,14 +257,18 @@ function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome
  * The pushed round's PR comment, by hand (review pass 4, the maintainer's call 7): the runner's file posted as a
  * conversation comment, never a review, then hidden on GitHub, since rework-reads.ts `mapFeedback` drops a PR comment
  * GitHub marks minimized (`isMinimized`) before any round's feedback is read (rework.ts `feedbackFor`, and
- * `takenFeedbackChanged` at the push), and one left showing under the maintainer's login is the next round's feedback.
- * A comment the runner couldn't write: the runner's words above alone, nothing of the sessions'.
+ * `takenFeedbackChanged` at the push), and one left showing under the maintainer's login is the next round's feedback
+ * (`HIDE_PR_COMMENT`). A comment the runner couldn't write: the runner's words above alone, nothing of the sessions'. A
+ * comment over GitHub's cap holds the runner's facts and a line saying the model sections were omitted, nothing in a
+ * withheld section's place (review pass 5).
  */
 function postComment(w: RoundWired, comment: RoundComment | null): string {
-  const hide = "then hide that comment on GitHub (its ··· menu, Hide, any reason), so no round takes it as your feedback: a hidden PR comment is never a round's feedback (rework-reads.ts mapFeedback drops one GitHub marks minimized), and one left showing under your login is the next round's";
-  if (comment === null || !comment.ok) return `the round's comment wasn't written (${comment === null ? "no file was made" : comment.why}): comment on PR #${w.pr} how the round ended in the runner's words above alone, nothing of the sessions', and ${hide}`;
-  const withheld = comment.withheld.length ? ` (the secret scanner withheld its section(s) ${comment.withheld.map((h) => `"${h}"`).join(", ")}: the file says so in their place, and holds none of their text)` : "";
-  return `post the text of ${comment.file} as a comment on PR #${w.pr}, a conversation comment and not a review${withheld}, ${hide}`;
+  if (comment === null || !comment.ok) return `the round's comment wasn't written (${comment === null ? "no file was made" : comment.why}): comment on PR #${w.pr} how the round ended in the runner's words above alone, nothing of the sessions', and ${HIDE_PR_COMMENT}`;
+  const named = comment.withheld.map((h) => `"${h}"`).join(", ");
+  const said = comment.trimmed
+    ? ` (its model sections were too large for a comment, so the file holds the runner's facts and a line saying they were omitted, none of their text${named ? `; the secret scanner had flagged its section(s) ${named}` : ""})`
+    : named ? ` (the secret scanner withheld its section(s) ${named}: the file says so in their place, and holds none of their text)` : "";
+  return `post the text of ${comment.file} as a comment on PR #${w.pr}, a conversation comment and not a review${said}, ${HIDE_PR_COMMENT}`;
 }
 
 /**
