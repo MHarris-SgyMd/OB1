@@ -7663,15 +7663,19 @@ console.log("\n[26] A provider call, a store operation and a job's body under sp
   try {
     assert(started, "the suite's SDK is started as a server's is");
     const LOCAL = { OB1_LLM_LOCAL: "1", OB1_CHAT_LOCAL: "1" };
-    const cfg = resolveEmbedConfig({ ...LOCAL, OB1_LLM_BASE_URL: `http://user:${PLANTED}@127.0.0.1:${provider.port}/v1`, OB1_LLM_TIMEOUT: "0.3" });
+    const base = `http://user:${PLANTED}@127.0.0.1:${provider.port}/v1`;
+    // The 0.3 s deadline is slow-model's alone, the stub that never answers. A call meant to answer waits the default, and
+    // a throw from one is caught, so a slow runner fails a row here rather than ending the suite before its report (SMD-3265).
+    const cfg = resolveEmbedConfig({ ...LOCAL, OB1_LLM_BASE_URL: base, OB1_LLM_TIMEOUT: "0.3" });
+    const answering = resolveEmbedConfig({ ...LOCAL, OB1_LLM_BASE_URL: base });
     const nowhere = resolveEmbedConfig({ ...LOCAL, OB1_LLM_BASE_URL: "http://127.0.0.1:1/v1" });
     const SUBJ = { kind: "capture" as const };
-    const chat = (model: string, at = cfg) => providerCall(at, "/chat/completions", { model, messages: [{ role: "user", content: PLANTED }] }, SUBJ);
+    const chat = (model: string, at = answering) => providerCall(at, "/chat/completions", { model, messages: [{ role: "user", content: PLANTED }] }, SUBJ);
     const ends: string[] = [];
     await withToolSpan("capture_thought", async () => {
-      await providerCall(cfg, "/embeddings", { model: "embed-model", input: PLANTED }, SUBJ);
-      await chat("chat-model");
-      for (const model of ["refused-model", "garbled-model", "slow-model", `bad model ${PLANTED}`]) ends.push(await chat(model).then(() => "answered", (e: Error) => e.name));
+      await providerCall(answering, "/embeddings", { model: "embed-model", input: PLANTED }, SUBJ).catch(() => {});
+      await chat("chat-model").catch(() => {});
+      for (const model of ["refused-model", "garbled-model", "slow-model", `bad model ${PLANTED}`]) ends.push(await chat(model, model === "slow-model" ? cfg : answering).then(() => "answered", (e: Error) => e.name));
       ends.push(await chat("chat-model", nowhere).then(() => "answered", (e: Error) => e.name));
     });
     const tool = named("execute_tool capture_thought");
@@ -7712,8 +7716,8 @@ console.log("\n[26] A provider call, a store operation and a job's body under sp
     assert(JSON.stringify(bounded) === JSON.stringify([["a".repeat(128), 80], ["?", provider.port]]), `a base with no port is the scheme's, 80; a model's name of 129 characters is \`?\` (${JSON.stringify(bounded).slice(0, 120)})`);
     // A token count past a safe integer is none: an export holding 1e308 as an int64 is refused whole (review pass 3).
     spans.reset();
-    await chat("huge-tokens");
-    await chat("negative-tokens");
+    await chat("huge-tokens").catch(() => {});
+    await chat("negative-tokens").catch(() => {});
     const huge = attrs(named("chat huge-tokens"));
     const negative = attrs(named("chat negative-tokens"));
     assert(!("gen_ai.usage.input_tokens" in huge) && !("gen_ai.usage.output_tokens" in huge) && huge["ob1.outcome"] === "ok"

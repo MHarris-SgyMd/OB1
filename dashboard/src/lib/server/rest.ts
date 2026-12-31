@@ -47,6 +47,22 @@ export async function read<K extends CallableOperation>(event: RequestEvent, ses
 	return bodyOf(name, await answered(event, name, () => rest().call(name, input, { ...credential, signal: event.request.signal })));
 }
 
+/** What `readOrRefused` hands a page: the body, or the refusal it says itself, with its code and the core's facts. */
+export type ReadOrRefused = { ok: true; body: unknown } | { ok: false; code: string; facts: Record<string, unknown> };
+
+/**
+ * A read whose refusals named in `codes` the page says itself (SMD-3303: the proposals page's REFUSED_CURSOR, said
+ * above its filters with the way to its first page, not as the error page): a 400 with one of those codes is handed
+ * back, its code and its facts; any other answer is read's — the body, the page's error, or /signin.
+ */
+export async function readOrRefused<K extends CallableOperation>(event: RequestEvent, session: Session, name: K, input: InputOf<K>, codes: readonly string[]): Promise<ReadOrRefused> {
+	const credential = await credentialOf(event, session);
+	const answer = await answered(event, name, () => rest().call(name, input, { ...credential, signal: event.request.signal }));
+	const code = codeOf(answer.body);
+	if (!answer.ok && answer.status === 400 && code !== undefined && codes.includes(code)) return { ok: false, code, facts: answer.body as Record<string, unknown> };
+	return { ok: true, body: bodyOf(name, answer) };
+}
+
 /**
  * The longest one write may take: a capture embeds its text and extracts its metadata, and an edit re-embeds, so a
  * page's 30 s ended some while the core went on to save (SMD-3322 PR 2 review pass 1). Not longer than 90 s: a

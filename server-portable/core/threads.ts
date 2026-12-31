@@ -19,9 +19,14 @@ import { subjectRepoValid } from "../subject-repo.ts";
 import { parseThreadCursor, threadCursor } from "./list-cursor.ts";
 import type { Input } from "./schemas.ts";
 import { readFailedLine } from "../sqlstate.ts";
+import type { Trust } from "./filter.ts";
+import { trustWord } from "./relations.ts";
 
-/** A member as the thread read shows it: its id, title, time and place, the thought superseding it, and a ticket row's ticket. */
-export type ThreadMemberShown = { id: string; title: string; created_at: string | null; place: number; supersededBy: string | null; ticket: ThreadTicket | null };
+/**
+ * A member as the thread read shows it: its id, title, trust (`ingested` for outside text, whose title the text marks:
+ * SMD-4151), time and place, the thought superseding it, and a ticket row's ticket.
+ */
+export type ThreadMemberShown = { id: string; title: string; trust: Trust | null; created_at: string | null; place: number; supersededBy: string | null; ticket: ThreadTicket | null };
 /**
  * One thread as the read shows it: its key and size, the thought's place in it (an `id` read's, else null), the page
  * of members, whether members come before the page (`earlier`), the cursor past it (null at the thread's end), and a
@@ -73,7 +78,7 @@ export function threadKey(raw: string): string | null {
   return subjectKeyValid(k) ? k : null;
 }
 
-/** The pages as the read shows them: each member's title and the thought superseding it (one read for all), the cursors, and an id read's place (`placeOf`, the thought's id). */
+/** The pages as the read shows them: each member's title, its trust held to the ladder, and the thought superseding it (one read for all), the cursors, and an id read's place (`placeOf`, the thought's id). */
 async function shown(store: Pick<ThoughtStore, "supersededAmong">, pages: readonly ThreadPage[], placeOf: string | null): Promise<ThreadShown[]> {
   const superseded = await store.supersededAmong([...new Set(pages.flatMap((p) => p.members.map((m) => m.id)))]);
   return pages.map((p) => {
@@ -82,7 +87,7 @@ async function shown(store: Pick<ThoughtStore, "supersededAmong">, pages: readon
       // An id read's place is its member's on this page — one read, so it agrees with the page it heads (review pass 2:
       // threadPlaces' place, read first, could disagree with a page a write landed before); null when it left.
       key: p.key, total: p.total, place: placeOf === null ? null : (p.members.find((m) => m.id === placeOf)?.place ?? null),
-      members: p.members.map((m) => ({ id: m.id, title: thoughtTitle(m.content, m.created_at), created_at: m.created_at, place: m.place, supersededBy: superseded[m.id] ?? null, ticket: m.ticket })),
+      members: p.members.map((m) => ({ id: m.id, title: thoughtTitle(m.content, m.created_at), trust: trustWord(m.trust), created_at: m.created_at, place: m.place, supersededBy: superseded[m.id] ?? null, ticket: m.ticket })),
       // An empty page of a thread that holds members has all of them before it (review pass 1): a cursor whose members
       // after it left between pages, or the thought an id read was around leaving its thread between the two reads.
       earlier: p.members.length === 0 ? p.total > 0 : p.members[0].place > 1,
@@ -141,8 +146,11 @@ export async function thread(ctx: Ctx, _principal: Principal, { key, id, after, 
   return ok({ id: thought, threads: await shown(store, pages, thought) });
 }
 
-/** A neighbour as fetch names it: its id and title, and the thought superseding it. */
-export type ThreadNeighbourShown = { id: string; title: string; supersededBy: string | null };
+/**
+ * A neighbour as fetch names it: its id and title, its trust (`ingested` for outside text, whose title MCP's fetch
+ * marks, as a related thought's: SMD-4151), and the thought superseding it.
+ */
+export type ThreadNeighbourShown = { id: string; title: string; trust: Trust | null; supersededBy: string | null };
 /** A thread a fetched thought stands in: its key, the thought's place and the thread's size, the member it continues and the one continuing it. */
 export type FetchedThread = { key: string; place: number; total: number; continues: ThreadNeighbourShown | null; continuedBy: ThreadNeighbourShown | null };
 
@@ -163,7 +171,7 @@ export async function fetchedThreads(store: Pick<ThoughtStore, "threadPlaces" | 
   const sides = places.flatMap((p) => [p.previous, p.next]).filter((n) => n !== null);
   const superseded = await store.supersededAmong([...new Set(sides.map((n) => n.id))]);
   const side = (n: (typeof sides)[number] | null): ThreadNeighbourShown | null =>
-    n === null ? null : { id: n.id, title: thoughtTitle(n.content, n.created_at), supersededBy: superseded[n.id] ?? null };
+    n === null ? null : { id: n.id, title: thoughtTitle(n.content, n.created_at), trust: trustWord(n.trust), supersededBy: superseded[n.id] ?? null };
   return places.map((p) => ({ key: p.key, place: p.place, total: p.total, continues: side(p.previous), continuedBy: side(p.next) }));
 }
 
