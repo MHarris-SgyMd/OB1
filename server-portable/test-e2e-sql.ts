@@ -1646,6 +1646,18 @@ console.log("\n[10c] Who wrote it, over MCP: a hit says By: <key> (kind) from th
   assert(/\nID: [0-9a-f-]{36}\nVersion: fingerprint [0-9a-fA-F]{64}, [^\n]*\n(⚠[^\n]*\n)?Captured: [^\n]*\nType: [^\n]*\nBy: /.test(both), "…on its own line under Type:, so the ID: line is still the id alone and [8]'s reach through it holds");
   const onlyOp = await call("search_thoughts", { query: "theta schedule", limit: 10, threshold: -1, said_by: "operator" });
   assert(/operator typed/.test(onlyOp) && !/agent concluded/.test(onlyOp) && /^Found 1 thought/.test(onlyOp), `said_by: operator returns the operator's row and not the agent's (${onlyOp.split("\n")[0]})`);
+  // SMD-3185: a filtered search with hits counts its literals inside its scope, so a literal only the agent's row holds
+  // counts 0 under said_by: operator. Said as held by none within said_by, not absent; unscoped, both literals are held,
+  // and a literal no thought holds is still said absent.
+  const twoQuoted = '"operator typed" "agent concluded" schedule';
+  const scopedHead = (await call("search_thoughts", { query: twoQuoted, limit: 10, threshold: -1, said_by: "operator" })).split("\n")[0];
+  assert(/^Found 1 thought/.test(scopedHead) && /Searched exactly for: [^.]*agent concluded/.test(scopedHead) && /None within this search's said_by contains: agent concluded\./.test(scopedHead) && !/No thought contains/.test(scopedHead),
+    `a filtered search with hits: the literal held only outside said_by is said held by none within it, not absent (${scopedHead})`);
+  const unscopedHead = (await call("search_thoughts", { query: twoQuoted, limit: 10, threshold: -1 })).split("\n")[0];
+  const absentHead = (await call("search_thoughts", { query: '"operator typed" "nobody wrote 3185" schedule', limit: 10, threshold: -1 })).split("\n")[0];
+  assert(/Searched exactly for: [^.]*agent concluded/.test(unscopedHead) && !/No thought contains|None within/.test(unscopedHead)
+      && /No thought contains: nobody wrote 3185\./.test(absentHead) && !/None within/.test(absentHead),
+    `…the same query unscoped: both literals held, and a literal no thought holds still said absent (${unscopedHead} | ${absentHead})`);
   const onlyBot = await call("search_thoughts_keyword", { query: "theta", actor: "bot-key" });
   assert(/agent concluded/.test(onlyBot) && !/operator typed/.test(onlyBot) && /\nBy: bot-key \(agent\) · trust agent\n/.test(onlyBot), "actor: bot-key on the keyword arm returns that key's row, with its By: line");
   const listed = await call("list_thoughts", { limit: 20, said_by: "agent" });
