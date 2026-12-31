@@ -148,11 +148,11 @@ grant select, insert, update, delete on table public.your_table to your_role;
 
 **Plugins** additionally require (curated: discuss with maintainers first):
 - A manifest in `index.ts` built with `server-portable/plugin-sdk.ts`, imported and listed in `plugins/registry.ts`, its `name` the directory's
-- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, the core operations it calls (`calls`, each within its scope), and a handler that reaches the brain's thoughts through `ctx.call`, within those calls, and its own tables through `ctx.db` alone
+- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, the core operations it calls (`calls`, each within its scope), and a handler that reaches the brain's thoughts through `ctx.call`, within those calls, and its own tables through `ctx.db` alone; or, in place of the handler, one of its n8n workflows
 - Its tables, if any, as `migrations/NNN_name.sql`, which the migrator runs as the plugin's own role in its own schema
 - A README saying how to turn it on (`OB1_PLUGINS`) and what each operation answers
 - Tests over the REST core with the plugin enabled, as `server-portable/test-plugins.ts` and `test-plugins-sql.ts` drive the example
-- Check 31 of `scripts/check-consistency.ts` passing (an accident guard, not a sandbox: review is the control): no core table, no other schema, no role, session or transaction change in its SQL; no import but the SDK and its own files; no global past `ctx` (`fetch`, `process`, `Bun` and their kin); and any n8n workflow it ships (`workflows/*.json`) keeps the rules in `plugins/README.md`'s "A plugin's workflows"
+- Check 31 of `scripts/check-consistency.ts` passing (an accident guard, not a sandbox: review is the control): no core table, no other schema, no role, session or transaction change in its SQL; no import but the SDK, its own `.ts` files and its `workflows.json`; no global past `ctx` (`fetch`, `process`, `Bun` and their kin); and any n8n workflow it ships (`workflows/*.json`) is declared in its `workflows.json` and keeps the rules in `plugins/README.md`'s "A plugin's workflows"
 - Check 41 passing: its SQL names the columns it reads from its own tables and functions, never `*` or `RETURNING *`, so a server left running across a migration that adds a column keeps working (SMD-3302)
 
 **Primitives** additionally require:
