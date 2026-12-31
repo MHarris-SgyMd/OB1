@@ -529,10 +529,14 @@ function numbers(opts: ConsolidateOptions): Numbers | string {
  * place, so --status and --dry-run, which report on the pass, are refused
  * beside one: beside a decision the decision was written anyway, and beside
  * --list, --parts or --stale they were dropped without a word (SMD-2405).
+ * So are the rest of a run's flags beside --list, --parts or --stale — --limit,
+ * --follow, --retry-failed, --dump and the pass's numbers — which none of them
+ * reads (SMD-4611): a number is refused only where it was given, so the CLI
+ * hands the rules, and run(), only the numbers given.
  * --list, --parts and --stale do combine with a decision: they only read,
  * after it is written.
  */
-export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun" | "follow" | "retryFailed" | "dump">): string | null {
+export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun" | "follow" | "retryFailed" | "dump" | "workers" | "batch" | "ttl" | "heartbeat" | "timeout" | "k" | "minSim" | "minConfidence">): string | null {
   const { list, accept, reject, direction, note } = { list: opts.list ?? undefined, accept: opts.accept ?? undefined, reject: opts.reject ?? undefined, direction: opts.direction ?? undefined, note: opts.note ?? undefined };
   if (list !== undefined && !LIST_STATUSES.includes(list)) return `--list takes ${LIST_STATUSES.slice(0, -1).join(", ")} or ${LIST_STATUSES.at(-1)} (or nothing, for pending).`;
   // SMD-4446 PR 3a: the settled parts' listing, a listing of its own. Beside --list, one --key and one --after
@@ -625,6 +629,21 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   // since SMD-3248, the pending by pass.
   if (opts.limit != null && list !== undefined) return "--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status (--status counts each status, and the pending by pass).";
   if (opts.limit != null && parts !== undefined) return "--limit is the pass's thought cap and goes with a run; --parts prints up to 50 of a status, and a capped page prints the line that lists the next (--status counts the parts by status).";
+  // SMD-4611: the rest of a run's flags beside a listing or --stale, which take the pass's place. Each was taken and
+  // dropped without a word (SMD-2015's kind), as --limit was beside a listing (above, in its own words) and still was
+  // beside --stale. None of them is read there: a listing reads its selection, --key and --after, and --stale its days
+  // alone (printStale); the numbers are read by the pass, by --status and --dry-run, and --min-sim by a --rejudge
+  // request (the candidate rule's floor), so beside one it is not refused.
+  const place = list !== undefined ? "--list" : parts !== undefined ? "--parts" : (opts.stale ?? 0) > 0 ? "--stale" : undefined;
+  if (place !== undefined) {
+    const given: [string, boolean][] = [
+      ["--follow", opts.follow != null], ["--retry-failed", opts.retryFailed === true], ["--dump", opts.dump != null],
+      ["--workers", opts.workers != null], ["--batch", opts.batch != null], ["--ttl", opts.ttl != null], ["--heartbeat", opts.heartbeat != null], ["--timeout", opts.timeout != null],
+      ["--k", opts.k != null], ["--min-sim", opts.minSim != null && rejudge === undefined], ["--min-confidence", opts.minConfidence != null], ["--limit", opts.limit != null],
+    ];
+    const dropped = given.find(([, g]) => g)?.[0];
+    if (dropped !== undefined) return `${dropped} goes with a run of the pass, and ${place} takes the pass's place, so ${dropped} would be dropped without a word; pass one.`;
+  }
   // Read only by the decision: beside anything else it would be dropped without a word (SMD-2015's kind).
   if (note !== undefined && !accept && !reject && partFlag === undefined) return "--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision.";
   // 067: the marker is the pass's own — a person's note beginning with it would
@@ -2906,13 +2925,18 @@ if (import.meta.main) {
   const stale = cli.has("stale") ? cli.int("stale", { absent: 0, bare: 90, min: 1, max: MAX_STALE_DAYS }) : undefined;
   const list = cli.has("list") ? (cli.value("list") ?? "pending") : undefined;
   const parts = cli.has("parts") ? (cli.value("parts") ?? "pending") : undefined;
+  // SMD-4611: the numbers as given, one not given undefined, as --heartbeat, --limit and --follow already were: run()
+  // reads it as the same default (numbers()), and the rules refuse a number beside a listing or --stale only where it
+  // was given, at both doors (handed the defaults, run() would refuse every listing).
+  const given = <T>(flag: "workers" | "batch" | "ttl" | "timeout" | "k" | "min-sim" | "min-confidence", v: T): T | undefined => (cli.has(flag) ? v : undefined);
+  const numbersGiven = { workers: given("workers", workers), batch: given("batch", batch), ttl: given("ttl", ttl), heartbeat, timeout: given("timeout", timeout), k: given("k", k), minSim: given("min-sim", minSim), minConfidence: given("min-confidence", minConfidence) };
   // The review flags' rules before the client, where the script refused them:
   // a URL Bun's client rejects then still meets a bad --list word first, as on
   // main (review pass 3). run() refuses through the same function.
   const review = reviewProblem({ list, parts, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), rejudge: cli.value("rejudge"), acceptPart: cli.value("accept-part"), rejectPart: cli.value("reject-part"), was: cli.value("was"), wasAt: cli.value("was-at"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run"),
     // Review pass 2: the pass's flags that a part's decision refuses. run() asks the rules with every option, so
     // without these the script named one refusal for a command with two problems and the run another.
-    follow, retryFailed: cli.has("retry-failed"), dump: cli.value("dump") });
+    follow, retryFailed: cli.has("retry-failed"), dump: cli.value("dump"), ...numbersGiven });
   if (review !== null) {
     console.error(review);
     process.exit(2);
@@ -2921,7 +2945,7 @@ if (import.meta.main) {
   // and the signal handlers from the pass's start until run() settles.
   await passDoor(url, workers, (sql, onPass) =>
     run({
-      sql, url, workers, batch, ttl, heartbeat, timeout, k, minSim, minConfidence, limit, follow, stale,
+      sql, url, ...numbersGiven, limit, follow, stale,
       dump: cli.value("dump"),
       list,
       parts,
