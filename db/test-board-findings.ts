@@ -72,6 +72,13 @@ const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Findi
   const older = findingLine({ ...p, verdict: "older_supersedes_newer" });
   const undirected = findingLine({ ...p, verdict: "conflict_undirected" });
   ok(older.startsWith("- **SMD-1 outdates SMD-2**") && /conflict\*\* \(which outdates which is undecided\)/.test(undirected) && undirected.includes("--direction newer|older"), "the other direction; an undirected conflict needs --direction");
+  // SMD-4826: the side that stands is read from the replies' one table of verdicts, and a verdict outside the store's
+  // three (a brain ahead of its server) is said to be one this server does not know, where the else branch read it
+  // as the conflict with no direction and asked for --direction.
+  const unknown = ["sideways", "constructor", "__proto__", ""].map((verdict) => findingLine({ ...p, verdict }));
+  ok(unknown.every((l) => l.startsWith("- **SMD-2 and SMD-1**, judged with a verdict this server does not know (confidence 0.83): `SMD-2 replaces")
+      && l.includes("`cd db && bun consolidate.ts --accept 11111111-1111-1111-1111-111111111111`, or `--reject 11111111-1111-1111-1111-111111111111`.") && !/conflict|--direction|outdates/.test(l)),
+    `a verdict this server does not know is said to be one, with no direction and no conflict (${unknown[0]})`);
   const long = findingLine({ ...p, reason: "x".repeat(1000) });
   ok(long.length < 700 && long.includes("…"), "a long reason is cut");
   ok(findingLine({ ...p, reason: null }).includes("(confidence 0.83). A pending"), "no reason, no quote");

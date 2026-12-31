@@ -66,10 +66,11 @@ export const PART_GROUP_UNKNOWN = 'settled';
 /** A part's own statuses, and a whole-thought proposal's: the filter's words less `all`, which test-server [40] holds to the core's. */
 const ROW_STATUSES: readonly string[] = PART_STATUSES.filter((s) => s !== 'all');
 /**
- * A whole-thought proposal's verdict in the listing's words (render.ts's wholeVerdictWords), and what the page says of
- * one it does not know, as the listing says it of its server. Since PR 3a-2's review pass 5: the third wording was the
- * else branch, there and here, so any other word read as the conflict with no direction. Exported for the GUI's
- * smoke, which reads the planted proposal's verdict here (review pass 7: it typed the first of the three).
+ * A whole-thought proposal's verdict in the listing's words (render.ts's PROPOSAL_VERDICT_SAID, the server's one table,
+ * which test-server [40c] holds this copy to since SMD-4826), and what the page says of one it does not know, as the
+ * listing says it of its server. Since PR 3a-2's review pass 5: the third wording was the else branch, there and here,
+ * so any other word read as the conflict with no direction. Exported for the GUI's smoke, which reads the planted
+ * proposal's verdict here (review pass 7: it typed the first of the three).
  */
 export const PART_VERDICT_WORDS: Record<string, string> = {
 	newer_supersedes_older: 'the newer thought supersedes the older',

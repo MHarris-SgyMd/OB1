@@ -1052,26 +1052,43 @@ export function headShown(head: string, more: boolean): string {
   return `${ownMarks(cut)}${cut !== t || more ? "…" : ""}`;
 }
 
-// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here. The typecheck
-// reaches this table and no further (review pass 6: this read as if it held every wording). The proposals' listing
-// below, db/consolidate.ts --list and db/board-findings.ts each word a verdict by an else-chain of their own, where
-// a word they do not know still reads as the conflict with no direction: one table for them all is SMD-4826.
-const WHOLE_VERDICT_WORDS: Record<(typeof PROPOSAL_VERDICT_WORDS)[number], string> = {
-  newer_supersedes_older: "the newer thought supersedes the older",
-  older_supersedes_newer: "the older thought supersedes the newer",
-  conflict_undirected: "one is out of date, which not stated",
+/**
+ * A whole-thought proposal's verdict in words, one table for every place on the server's side that says one
+ * (SMD-4826): for each of the store's three verdicts, the side it has stand (none for the conflict with no direction)
+ * and its words inside a sentence, in lower case. Keyed by the store's list, so a verdict added there fails the
+ * typecheck here, and only here, until it is worded. The settled parts' WHOLE line says these words; the proposals'
+ * listing and db/consolidate.ts --list say them with the side in capitals (proposalVerdictWords), the listing adding
+ * what an accept of the third needs; db/board-findings.ts names the side that stands by its ticket. The GUI's table
+ * (dashboard/src/lib/parts.ts) holds a copy of the words, which test-server [40c] holds to this one.
+ *
+ * Until SMD-4826 the three other places each worded a verdict by an else-chain of their own, so a word they did not
+ * know read there as the conflict with no direction, where the parts' line (SMD-4446 PR 3a-2, review pass 5) said it
+ * was a verdict this server does not know.
+ */
+export const PROPOSAL_VERDICT_SAID: Record<(typeof PROPOSAL_VERDICT_WORDS)[number], { stands: "newer" | "older" | null; words: string }> = {
+  newer_supersedes_older: { stands: "newer", words: "the newer thought supersedes the older" },
+  older_supersedes_newer: { stands: "older", words: "the older thought supersedes the newer" },
+  conflict_undirected: { stands: null, words: "one is out of date, which not stated" },
+};
+/** What each of those places says of a verdict outside the store's three: a brain ahead of its server can hold one. */
+export const VERDICT_UNKNOWN_WORDS = "a verdict this server does not know";
+/**
+ * A verdict's row of the table, or null for any word outside the three. The word is taken by the value's own picker
+ * (PR 3a-2's review pass 6: asked as a key of the table, a list of one known word read as that word in the text and
+ * as no verdict in the value), so `constructor` or a list is no verdict here either.
+ */
+export const proposalVerdictSaid = (v: unknown): (typeof PROPOSAL_VERDICT_SAID)[keyof typeof PROPOSAL_VERDICT_SAID] | null => {
+  const known = oneOf(PROPOSAL_VERDICT_WORDS, v);
+  return known === null ? null : PROPOSAL_VERDICT_SAID[known];
 };
 /**
- * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
- * listing names the side in capitals, and adds what an accept of the third needs). One this server does not know is
- * said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch, so any other word read as
- * the conflict with no direction, beside a null verdict in the value). The word is taken by the value's own picker
- * (review pass 6: asked as a key of the table, a list of one known word read as that word here and as no verdict in
- * the value).
+ * A verdict in the table's words, inside a sentence, or VERDICT_UNKNOWN_WORDS. With `capitals`, the side that stands
+ * in capitals (the NEWER thought), as the proposals' listing and --list name it; the words are otherwise the table's.
  */
-const wholeVerdictWords = (v: unknown): string => {
-  const known = oneOf(PROPOSAL_VERDICT_WORDS, v);
-  return known === null ? "a verdict this server does not know" : WHOLE_VERDICT_WORDS[known];
+export const proposalVerdictWords = (v: unknown, capitals = false): string => {
+  const said = proposalVerdictSaid(v);
+  if (said === null) return VERDICT_UNKNOWN_WORDS;
+  return capitals && said.stands ? said.words.replace(`the ${said.stands} thought`, `the ${said.stands.toUpperCase()} thought`) : said.words;
 };
 
 /**
@@ -1164,7 +1181,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
   const settleNote = w?.byPass && typeof w.note === "string" ? ownMarks(snipText(w.note, PROPOSAL_TEXT_MAX)) : "";
   const wholeSays = !w ? ""
     : w.byPass ? "rejected by the pass's own settle, which no reviewer decided"
-    : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${wholeVerdictWords(w.verdict)})`}`;
+    : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${proposalVerdictWords(w.verdict)})`}`;
   return [
     // The status on one line and cut, and the group's words by the words' own keys (review pass 2 of PR 3a-2, which
     // hands this block a value off the wire: a status holding a line break started a line of its own, and a group
@@ -2254,10 +2271,10 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
     // Thought content and the judge's reason are untrusted text; snipText
     // is the one cleaner every reply quotes a thought through.
     const snip = (c: string) => snipText(c, 200);
-    const phrase = (v: string) =>
-      v === "newer_supersedes_older" ? "the NEWER thought supersedes the older"
-      : v === "older_supersedes_newer" ? "the OLDER thought supersedes the newer"
-      : "one is out of date, which not stated — accepting needs --direction newer or older";
+    // The verdict in the one table's words, the side in capitals (SMD-4826: an else-chain read any word it did not
+    // know as the conflict with no direction); the conflict adds what its accept needs.
+    const phrase = (v: unknown) =>
+      `${proposalVerdictWords(v, true)}${proposalVerdictSaid(v)?.stands === null ? " — accepting needs --direction newer or older" : ""}`;
     // SMD-2707: each side under its text — the ID line first, as before, then
     // who wrote it (094) and what supersedes it. An ingested side's notice
     // goes before its text (SMD-1724's rule), the text then behind a label
