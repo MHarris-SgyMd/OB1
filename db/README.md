@@ -7368,7 +7368,9 @@ left as it is. Run `chmod 600` on it, or name a file not there yet, then
 run again. The mode is read through a link. A file not there yet, and one
 that is no regular file (`/dev/null`, a terminal), are taken as before.
 `--status` and `--dry-run` are refused alike, so they show what the run
-would meet. The sleep scheduler's `--dump-dir` (`OB1_SLEEP_DUMP_DIR`) is the
+would meet. A run that takes the pass's place (`--list`, `--accept`,
+`--reject`, `--stale`) appends nothing and drops `--dump`, so it is not
+refused for one. The sleep scheduler's `--dump-dir` (`OB1_SLEEP_DUMP_DIR`) is the
 same rule on its consolidation key's file, checked at the scheduler's start
 (SMD-4521).
 

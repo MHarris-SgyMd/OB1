@@ -665,7 +665,8 @@ function shellWord(path: string): string {
  * it to 600). Its mode is read through a link, as the append writes through one. Taken as before: a path with nothing
  * there yet, which the first append creates 0600; one that is no regular file (a terminal, /dev/null, a pipe), which
  * keeps nothing; and one whose mode cannot be read, whose first append meets the same error it always did. The run's
- * own `refusal` asks it, after the review flags' rules (which refuse --dump beside a review that would drop it).
+ * own `refusal` asks it, after the review flags' rules, for a run of the pass and its --status and --dry-run; a run
+ * that takes the pass's place appends nothing and is not asked.
  */
 export function dumpFileProblem(dump: string | null | undefined): string | null {
   if (dump == null) return null;
@@ -717,9 +718,11 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
     // The review flags' rule, then check's: check is a follower run's start,
     // its probe included (SMD-2752).
     refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null)
-      // Then a --dump file with a group or other bit (SMD-4521): refused before the client, whatever the run asks,
-      // so a --status or a --dry-run says what the run would meet; the sleep scheduler's check hands it the dump too.
-      ?? dumpFileProblem(opts.dump),
+      // Then a --dump file with a group or other bit (SMD-4521): refused before the client for a run of the pass, and
+      // for a --status or a --dry-run of one, which say what the run would meet; the sleep scheduler's check hands it
+      // the dump too. Not for a run that takes the pass's place (a listing, a proposal's decision, --stale): it
+      // appends nothing, and drops --dump as it always did (review pass 1).
+      ?? (reviewing(settled) ? null : dumpFileProblem(opts.dump)),
     writes,
     // A --rejudge request resolves no key (it records nobody), so a caller's client with no URL beside a key is not
     // refused for it (review pass 2 of SMD-4446 PR 4); it still writes, and stops under an aborted signal.

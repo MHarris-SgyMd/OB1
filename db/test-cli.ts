@@ -339,6 +339,12 @@ const entries = sources.filter((f) => {
       const takenFor = ([["600", owners], ["not there yet", fresh], ["/dev/null", "/dev/null"]] as const).map(([word, path]) => ({ word, r: run("consolidate.ts", "--url", DEAD, "--dump", path) }));
       ok(takenFor.every(({ r }) => r.out.includes("  job:") && !r.err.includes("is a file already there")) && readFileSync(owners, "utf8") === TEXT && modeOf(owners) === "600" && !existsSync(fresh),
         `consolidate.ts takes a --dump file at 600, one not there yet and /dev/null as before: each run goes on to its banner, no file is made or changed (${takenFor.map(({ word, r }) => `${word}: exit ${r.code}, ${r.out.includes("  job:") ? "banner" : "no banner"}; ${r.err.split("\n")[0].slice(0, 80)}`).join(" | ")})`);
+      // A run that takes the pass's place appends nothing and drops --dump, as it always did: a 644 file beside it is
+      // not refused for the dump, and is left as it was (review pass 1).
+      const beside = at("beside-a-review.jsonl", 0o644);
+      const reviews = ([["--list"], ["--accept", "00000000-0000-4000-8000-000000000001"], ["--stale"]] as const).map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, ...f, "--dump", beside) }));
+      ok(reviews.every(({ r }) => !r.err.includes("is a file already there")) && readFileSync(beside, "utf8") === TEXT && modeOf(beside) === "644",
+        `…and a run that takes the pass's place, --list, --accept or --stale, is not refused for a --dump file at 644 beside it, which it never appends to (${reviews.map(({ flag, r }) => `${flag}: exit ${r.code}; ${r.err.split("\n").find((l) => l.trim())?.slice(0, 80) ?? ""}`).join(" | ")})`);
     } finally {
       rmSync(dumps, { recursive: true, force: true });
     }
