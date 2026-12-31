@@ -28,9 +28,14 @@ const inLib = (code: string): string =>
 	code.replace(/(from\s*|import\s*\(\s*)(['"])\$lib\/([^'"]+)\2/g, (_m, lead: string, _q: string, rest: string) =>
 		`${lead}${JSON.stringify(rest === 'server/rest' ? CORE : join(LIB, /\.[a-z]+$/.test(rest) ? rest : `${rest}.ts`))}`);
 type BuildOptions = Record<string, unknown>;
-const compileAsBuilt = async (source: string, filename: string): Promise<string> => {
+/**
+ * A component compiled with the options the build gives it (svelte.config.js): for the server, as this module loads a
+ * page, or for the browser, as test-approvals-page.ts reads a page's filter menus (SMD-4612). One function, so the two
+ * cannot be compiled differently.
+ */
+export const compileAsBuilt = async (source: string, filename: string, generate: 'server' | 'client' = 'server'): Promise<string> => {
 	const ask = (svelteConfig as { vitePlugin?: { dynamicCompileOptions?: (data: { filename: string; code: string; compileOptions: BuildOptions }) => unknown } }).vitePlugin?.dynamicCompileOptions;
-	const options: BuildOptions = { generate: 'server', dev: false, ...((await ask?.({ filename, code: '', compileOptions: {} })) as BuildOptions | undefined ?? {}), filename };
+	const options: BuildOptions = { generate, dev: false, ...((await ask?.({ filename, code: '', compileOptions: {} })) as BuildOptions | undefined ?? {}), filename };
 	return compile(source, options as never).js.code;
 };
 Bun.plugin({

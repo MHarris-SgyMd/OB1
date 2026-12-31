@@ -26,15 +26,17 @@
 
 	<form method="GET" action="{base}/search" class="bg-bg-card border border-white/10 rounded-xl p-5 grid gap-3 sm:grid-cols-[1fr_auto_auto_auto] items-end text-sm" data-testid="search-form">
 		<label class="flex flex-col gap-1">Query<input name="q" value={data.form.query} class="field" maxlength="1000" autocomplete="off" /></label>
+		<!-- Each menu's value on the select, not `selected` on an option: a choice the visitor made is kept by the browser
+		     over a changed attribute, so after Back the menu named another choice than the hits (SMD-4612). -->
 		<label class="flex flex-col gap-1">By
-			<select name="mode" class="field">
-				<option value="meaning" selected={data.form.mode === 'meaning'}>meaning</option>
-				<option value="text" selected={data.form.mode === 'text'}>exact text</option>
+			<select name="mode" class="field" value={data.form.mode}>
+				<option value="meaning">meaning</option>
+				<option value="text">exact text</option>
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">Results
-			<select name="limit" class="field">
-				{#each sizes as n (n)}<option value={n} selected={data.form.limit === n}>{n}</option>{/each}
+			<select name="limit" class="field" value={data.form.limit}>
+				{#each sizes as n (n)}<option value={n}>{n}</option>{/each}
 			</select>
 		</label>
 		<button type="submit" class="button">Search</button>

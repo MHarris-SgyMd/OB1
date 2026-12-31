@@ -28,7 +28,7 @@ import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
 import type { EmbeddedChunk } from "./embed.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
-import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
+import { listedReviewer, reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartsQuery, type PartStatus } from "./part-listing.ts";
 import { reviewPart, type PartReviewResult } from "./part-review.ts";
 import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
@@ -40,7 +40,6 @@ import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { normaliseImpact, type ImpactRead } from "./impact.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { normaliseUpstreamsRead, normaliseUpstreamsWrite, normaliseWithdrawUpstream, type UpstreamInput, type UpstreamsRead, type UpstreamsWrite, type WithdrawUpstreamAnswer } from "./upstreams.ts";
-import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
 import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, msUp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, writeEventOf, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normalisePendingMarks, type PendingMarks, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
@@ -2828,18 +2827,10 @@ export class SqlStore implements ThoughtStore {
     const proposals = withWriters(rows, writers, read).map(normaliseProposal);
     const decided = proposals.filter((p) => p.status === "accepted" || p.status === "rejected").map((p) => p.id);
     const reviewers = await reviewersOf(this.sql, decided);
-    // A decided row that records none (a raw call, or a decision before 114 that wrote no pointer) reads null, as an
-    // undecided one does: `reviewer` null is "none recorded" to a client (review pass 1 of PR 2).
+    // Each row's reviewer as a listing gives it (listedReviewer), read as db/consolidate.ts --list reads it (SMD-4825):
+    // none recorded, or a name that shows nothing with no agent, reads null; the agent's id stays out.
     if (reviewers !== "no-114") {
-      for (const p of proposals) {
-        const r = reviewers.get(p.id);
-        // A name that shows nothing is none, as the reply reads it (pass 2: an empty one; SMD-4446 PR 3a-1's review
-        // pass 6: any that shows nothing, by the question the reply's nameShown asks, one-line.ts's, so the value
-        // names nobody exactly where the text does, and gives no name where the text prints none, as the settled
-        // parts' row does). The agent's id stays out (pass 3, ListedReviewer).
-        const name = r && r.name !== null && visibleIn(r.name) ? r.name : null;
-        p.reviewer = r && (name !== null || r.agentId) ? { name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
-      }
+      for (const p of proposals) p.reviewer = listedReviewer(reviewers.get(p.id));
     }
     return { proposals, next, remaining, reviewersRead: reviewers !== "no-114" };
   }

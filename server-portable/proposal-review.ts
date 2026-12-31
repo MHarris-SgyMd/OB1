@@ -17,7 +17,8 @@
 // as it can just after it.
 
 import type { SQL } from "bun";
-import type { ProposalWriter } from "./store.ts";
+import { visibleIn } from "./one-line.ts";
+import type { ListedReviewer, ProposalWriter } from "./store.ts";
 import { standingFlags, type StandingFlag } from "./standing.ts";
 
 /**
@@ -42,6 +43,21 @@ export async function reviewersOf(q: SQL, ids: string[]): Promise<Map<string, Re
                           FROM supersession_proposals WHERE id = ANY(${q.array(ids, "UUID")}::uuid[])`) as
     { id: string; reviewed_by: string | null; agent: string | null; reviewed_by_kind: string | null; kind_now: string | null }[];
   return new Map(rows.map((r) => [r.id, { name: r.reviewed_by, agentId: r.agent, kind: r.reviewed_by_kind, kindNow: r.kind_now }]));
+}
+
+/**
+ * A decided row's reviewer as a listing gives it, read by both listings of the proposals: the store's (the tool's,
+ * REST's) and db/consolidate.ts --list (SMD-4825: the CLI printed its own sentence from the raw row, so one row read
+ * as two reviewers). A row that records none (a raw call, or a decision before 114 that wrote no pointer) reads
+ * null, as an undecided one does: `reviewer` null is "none recorded" to a client (SMD-3338 PR 2, review pass 1). A
+ * name that shows nothing is none, as the reply reads it (pass 2: an empty one; SMD-4446 PR 3a-1's review pass 6:
+ * any that shows nothing, by the question the reply's nameShown asks, one-line.ts's, so the value names nobody
+ * exactly where the text does, and gives no name where the text prints none, as the settled parts' row does). The
+ * agent's id stays out (pass 3, ListedReviewer).
+ */
+export function listedReviewer(r: Reviewer | undefined): ListedReviewer | null {
+  const name = r && r.name !== null && visibleIn(r.name) ? r.name : null;
+  return r && (name !== null || r.agentId) ? { name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
 }
 
 /**

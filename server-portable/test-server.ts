@@ -13134,6 +13134,32 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && decider({ reviewed_by: lateName, reviewed_by_agent: false })?.name === lateName && decidedBy({ reviewed_by: lateName, reviewed_by_agent: false }) === `   decided by: ${cutOf(lateName)}, no agent id recorded`
       && [...cleanedLine(longUnseen)].length > 80 && nameShown(longUnseen) === "" && decider({ reviewed_by: longUnseen, reviewed_by_agent: false }) === null && decidedBy({ reviewed_by: longUnseen, reviewed_by_agent: false }) === NOBODY,
     `a name is asked whole and printed cut: one that shows a letter past its 80th character is a reviewer to the row and to the line, and one of ${[...cleanedLine(longUnseen)].length} unseen characters is nobody to both`);
+  // SMD-4825. db/consolidate.ts --list and a proposal's decision printed who decided by a sentence of their own,
+  // db/consolidate-review.ts's reviewerText, older than the replies': "op-key (operator)" where --parts and the tool
+  // said "op-key, operator", and of a name with no agent "run with no key, or a key that did not resolve". --list
+  // prints the replies' sentence now, of the row as the tool's listing reads it (proposal-review.ts's
+  // listedReviewer), so --list and --parts say one reviewer in the same words, and the CLI writes no sentence of its own.
+  const { listedReviewer } = await import("./proposal-review.ts");
+  const { NO_AGENT_CAUSE } = await import("./render.ts");
+  const AGENT_ID = "00000000-0000-4000-8000-0000000048a5";
+  const rowBy = (name: string | null, agentId: string | null, kind: string | null, kindNow: string | null = null) => ({ name, agentId, kind, kindNow });
+  /** --list's line, as db/consolidate-review.ts's printList writes it of what reviewersOf read, at the parts' indent. */
+  const listLine = (r: ReturnType<typeof rowBy> | undefined) => `   decided by: ${reviewerText(listedReviewer(r))}`;
+  const cliSource = await Bun.file(new URL("../db/consolidate-review.ts", import.meta.url)).text();
+  assert(listLine(rowBy("op-key", AGENT_ID, "operator")) === "   decided by: op-key, operator"
+      && listLine(rowBy("op-key", AGENT_ID, "operator")) === decidedBy({ reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind: "operator" })
+      && listLine(rowBy("op-key", AGENT_ID, null, "operator")) === "   decided by: op-key, operator — classified after it decided"
+      && listLine(rowBy("op-key", AGENT_ID, null, "operator")) === decidedBy({ reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind_now: "operator" })
+      && listLine(rowBy(null, AGENT_ID, "agent")) === "   decided by: an agent with no name, agent"
+      && listLine(rowBy(null, AGENT_ID, "agent")) === decidedBy({ reviewed_by: null, reviewed_by_agent: true, reviewed_by_kind: "agent" })
+      && listLine(rowBy("op-key", null, null)) === `   decided by: op-key, no agent id recorded (${NO_AGENT_CAUSE})`
+      && NO_AGENT_CAUSE === "run with no key — the CLI's or a worker's — or a key that did not resolve"
+      && listLine(undefined) === `   decided by: ${NOBODY_SAID} (a raw call), or it was made before migration 114 and wrote no pointer`
+      && UNSEEN_NAMES.every((n) => listedReviewer(rowBy(n, null, null)) === null) && listedReviewer(rowBy(null, null, null)) === null
+      && JSON.stringify(listedReviewer(rowBy(" op-key ", AGENT_ID, "agent"))) === JSON.stringify({ name: " op-key ", agentRecorded: true, kind: "agent", kindNow: null })
+      && !/reviewerText\s*=|function reviewerText|reviewerText as /.test(cliSource) && !cliSource.includes("run with no key, or a key")
+      && cliSource.includes("reviewerText(listedReviewer(reviewers.get(p.id)))") && cliSource.includes("(${NO_AGENT_CAUSE})"),
+    `--list says who decided in the replies' sentence, of the row as the tool's listing reads it, so --list and --parts say one reviewer in the same words (${listLine(rowBy("op-key", AGENT_ID, "operator")).trim()}); a row naming nobody, or a name that shows nothing with no agent, reads as none recorded; and db/consolidate-review.ts writes no sentence of its own`);
   // Review pass 7. The validity read's review line is a fifth reader of who decided: 154 hands it a proposal's
   // reviewed_by, and a verification's actor, as a name. It asked whether the raw name was empty and printed the
   // cleaned one, the replies' rule before review pass 4, so a proposal decided under a name that shows nothing read
