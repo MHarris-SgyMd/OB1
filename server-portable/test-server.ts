@@ -14119,6 +14119,12 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     // Review pass 7. The part's own id is asked to be an id, and was held as a text: the one fixture for it is a
     // number, so a reading that took any text there passed every suite.
     ["a part whose own id is a text that is no id", [{ ...part0, id: "not-a-uuid" }], 0], ["a part whose own id is in capitals", [{ ...part0, id: P.toUpperCase() }], 0],
+    // SMD-4854: the validity reply's rows for its review pass 7, here too, as the two replies read a part and a list
+    // by one guard: an id of hex and hyphens of another length (a guard that took any length passed every shape
+    // above, each of which holds a character no id has), and a null before a part (each list above with a null ends
+    // in it, so a reading that asked the last element alone passed).
+    ["a part whose own id of hex and hyphens is too short", [{ ...part0, id: P.slice(0, 23) }], 0], ["a showing thought's id of hex and hyphens that is too long", [{ ...part0, by: { ...part0.by, id: `${N}-cccc` } }], 0],
+    ["a null, then a part", [null, part0], 0],
     // Review pass 5. A count of null, which is how JSON carries a count that was no number: the line read it as
     // none more and printed, while the note and the value read it as no count. And an id asked to be an id: a text
     // was enough, so one holding a line break began lines of its own in the reply, and an empty one printed
@@ -14151,7 +14157,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // `noKeyLine`, above), and a count that is not given as none more.
   const { settledMore: _countless, ...noCount } = { ...hitO, settled: [part0] };
   const countless = linesOf(searched([noCount])).find((l) => l.includes("Settled in part")) ?? "";
-  assert(offSaid.length === 0 && offShapes.length === 34 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}`),
+  assert(offSaid.length === 0 && offShapes.length === 37 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}`),
     `a \`settled\` that is no list of parts, whose count is no count, or that names a thought by what is no id, is not read, on each of the four pages: no line, the note for a form this server does not read, once, null in the value, and the page answers; a part with no count given reads as none more (${offSaid.join("; ") || `${offShapes.length} shapes, each said not read`})`);
   // Review pass 7: and what a part may be without. Its time of acceptance, the capture time of the thought that shows
   // it and that thought's trust are each a text or none, and no row gave a page a part with one of them at none.
