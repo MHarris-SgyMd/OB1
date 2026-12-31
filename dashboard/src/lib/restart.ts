@@ -5,12 +5,17 @@
 //
 // Pure: no session and no environment. `base` is the GUI's own (`$app/paths`), given by the caller.
 
-import { browseFirstOf, METADATA_KEY, readBrowse, type BrowseQuery } from './browse';
+import { METADATA_KEY } from '../../../server-portable/core/filter.ts';
+import { browseFirstOf, readBrowse, type BrowseQuery } from './browse';
 import { newestOf, readChanges } from './change-feed';
 import { firstPageOf, readParts } from './parts';
 import { readQueryLog, recentOf } from './query-log';
 
-/** Browse's address with its metadata key where the core's rule takes it, and without one it refuses. */
+/**
+ * Browse's address with its metadata key where the core's rule takes it, and without one it refuses: the rule the
+ * core's schema holds `has_metadata` to, imported, not copied (SMD-5527 review pass 1). Not applied to what browse
+ * sends, which the core decides.
+ */
 const takenKey = (q: BrowseQuery): BrowseQuery => (q.has_metadata === undefined || METADATA_KEY.test(q.has_metadata) ? q : { ...q, has_metadata: undefined });
 
 /**

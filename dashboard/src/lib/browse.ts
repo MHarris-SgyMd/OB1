@@ -57,13 +57,6 @@ export type BrowseQuery = {
 export const FILTER_KEYS = ['type', 'topic', 'person', 'actor', 'said_by', 'min_trust', 'days', 'has_metadata'] as const;
 
 /**
- * The core's rule for a metadata key (server-portable/core/schemas.ts, list_thoughts' `has_metadata`): 1–64 printable
- * ASCII characters, no space. Not applied to what is sent (the core applies it, and its refusal is the page's words);
- * read by the way back from a refusal, which leaves out a key the core would refuse again (restart.ts).
- */
-export const METADATA_KEY = /^[!-~]{1,64}$/;
-
-/**
  * A free-text filter: trimmed, cut at TEXT_MAX, and without NUL, which no
  * Postgres text holds (the core's 500 for one is SMD-2534); empty is unset.
  */

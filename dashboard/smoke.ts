@@ -654,16 +654,19 @@ let searchWord = "";
   assert(refusedFiltered.status === 400 && wayBack(refusedFiltered.html) === "/dashboard/thoughts?topic=x&limit=50",
     `…from a filtered list, the first page of the same filters and size (${refusedFiltered.status}, ${wayBack(refusedFiltered.html) || "no link"})`);
   // A metadata key no thought holds lists none, the key kept in its field; one the core refuses (a space, 65 characters,
-  // not ASCII) is the core's 400 in words, its way back the first page of the other filters without it (SMD-5527).
+  // not ASCII, a NUL) is the core's 400 in words, its way back the first page of the other filters without it (SMD-5527).
+  // The NUL is sent as given, as the others are: the schema's rule refuses it before any query, so it is a 400, never
+  // the 500 a NUL in a text filter would meet (SMD-2534), and a key with one dropped would list another key's thoughts.
   const unheld = await get("/thoughts?has_metadata=smd-5527.held-by-none");
   assert(unheld.status === 200 && listedIds(unheld.html, "browse").length === 0 && unheld.html.includes("No thought matches these filters.")
       && /name="has_metadata" value="smd-5527.held-by-none"/.test(unheld.html) && linkOf(unheld.html, "clear") === "/thoughts",
     `browse by a metadata key no thought holds lists none, the key in its field and Clear filters offered (${unheld.status}, ${listedIds(unheld.html, "browse").length} listed)`);
   const badKeys: { status: number; html: string }[] = [];
-  for (const k of ["a%20b", "k".repeat(65), "%C3%A9"]) badKeys.push(await get(`/thoughts?topic=x&has_metadata=${k}&limit=50`));
+  for (const k of ["a%20b", "k".repeat(65), "%C3%A9", "gm%00ail"]) badKeys.push(await get(`/thoughts?topic=x&has_metadata=${k}&limit=50`));
   assert(badKeys.every((r) => r.status === 400 && r.html.includes("That metadata key is not one the brain takes") && wayBack(r.html) === "/dashboard/thoughts?topic=x&limit=50"),
     `…and by one the core refuses is a 400 in words, the way back keeping the other filters without the key (${badKeys.map((r) => `${r.status} ${wayBack(r.html) || "no link"}`).join(", ")})`);
-  // NUL, which no Postgres text holds, never reaches the core from a filter or a query: dropped, not a 500 (review pass 1).
+  // NUL, which no Postgres text holds, never reaches the core from a text filter or a query: dropped, not a 500 (review
+  // pass 1). A metadata key is the one filter that sends it, for the schema's refusal, held above (SMD-5527).
   const [nulFilter, nulQuery] = [await get("/thoughts?type=%00"), await get("/search?q=a%00b&mode=text")];
   assert(nulFilter.status === 200 && nulQuery.status === 200, `a NUL in a browse filter or a search query is dropped, not the core's 500 (${nulFilter.status}, ${nulQuery.status})`);
   // Clear filters keeps the order and the size, and drops the filters alone (review pass 1).
