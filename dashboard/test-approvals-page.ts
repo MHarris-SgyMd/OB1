@@ -13,14 +13,22 @@
  * every character the hash covers and a reader cannot see marked. A read key gets no form, and its posts are refused
  * before the core is asked. CI's portable-server job runs it, after the GUI's packages are installed.
  *
+ * Beside this page's flash, it holds the flashes of the four older write pages, tagged as this page's is (SMD-5420):
+ * the delete's, the capture's, the workers' and the proposals', each said to the session that made the write alone,
+ * one of another session or with no tag cleared and not said.
+ *
+ * And the filter menus of the proposals, search, browse and settled parts pages (SMD-4612): each shows the choice the
+ * address holds, after Back too.
+ *
  *   bun test-approvals-page.ts
  */
 
 import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { render } from 'svelte/server';
 import { approvalDone, approvalRefusal, approvalsInput, defaultReasons, readApprovals, shownText, TICKET_KEY } from './src/lib/approvals.ts';
 import { HIDDEN_TEXT } from '../scripts/agent-runner/select.ts';
-import { core, said, unescaped } from './page-harness.ts';
+import { compileAsBuilt, core, said, unescaped } from './page-harness.ts';
 
 const SESSION = 'session-one';
 const TAG = createHash('sha256').update(SESSION).digest('hex').slice(0, 16);
@@ -284,6 +292,417 @@ const PINS = { title_sha256: sha(TITLE), description_sha256: sha(DESCRIPTION) };
 		'a refused form is said at the top, and the form beside the copy read again holds what was typed');
 }
 assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the operator GUI at 2026-12-27T10:11:12Z', 'the default reasons carry the time to the second, as approve.ts\'s do');
+
+// ── The older write pages' flashes (SMD-5420) ────────────────────────────────────────────────────────────────────
+// The delete's, said on the list; the capture's, said on its thought's page; the workers' and the proposals', each on
+// its own page after its redirect. Each is set tagged with the session that made the write, as this page's is
+// (writes.ts flashAs), and said to that session alone (flashOf). A flash outlives its session where the page after the
+// redirect is not reached — the key revoked, the visitor signed out or gone — and nothing clears it there; another key
+// signed in on the same browser within its minute then opens that page, which clears the flash and says nothing of it.
+// Each page's own action and load run over page-harness.ts's core, and the page is rendered by the GUI's own Svelte.
+// They are held here, beside this page's flash, since a suite of their own would need a CI step of its own.
+{
+	const OTHER = 'session-two';
+	const tagOf = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, 16);
+	const ID = '54200000-0000-4000-8000-000000000001';
+	const ANOTHER_ID = '54200000-0000-4000-8000-000000000002';
+	const PROPOSAL = '54200000-0000-4000-8000-0000000000aa';
+	/** A pool whose name holds a dot, so the tag is read off the flash's front alone. */
+	const POOL = 'reembed.v2';
+
+	type Jar = { values: Record<string, string | undefined>; got: string[]; deleted: string[]; set: Cookie['set'] };
+	const jarOf = (values: Jar['values'] = {}): Jar => ({ values, got: [], deleted: [], set: [] });
+	/** The event a page is given, the listener's session cookie `sid` (as this page's), each cookie read by its name. */
+	const flashEvent = (address: string, session: string, jar: Jar, params: Record<string, string>, body?: FormData) => ({
+		url: new URL(`http://gui.test${address}`),
+		params,
+		locals: { session: { id: session }, sessionCookie: 'sid', breakglass: false },
+		request: new Request(`http://gui.test${address}`, body ? { method: 'POST', body } : {}),
+		cookies: {
+			get: (name: string) => { jar.got.push(name); return jar.values[name]; },
+			delete: (name: string, opts: { path?: string }) => { jar.deleted.push(`${name} at ${opts?.path}`); },
+			set: (name: string, value: string, opts: Record<string, unknown>) => { jar.set.push({ name, value, opts }); },
+		},
+	});
+	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions?: Record<string, (event: never) => Promise<unknown>> };
+	const serverOf = async (route: string): Promise<Route> => (await import(`./src/routes/${route}+page.server.ts`)) as Route;
+	const componentOf = async (route: string) => (await import(`./src/routes/${route}+page.svelte`)).default;
+
+	/** One of the four: the write that sets its flash, and the page that says it. */
+	type Flash = {
+		name: string;
+		cookie: string;
+		act: { route: string; action: string; address: string; params: Record<string, string>; fields: Record<string, string>; may: string; body: unknown; location: string; value: string };
+		page: { route: string; address: string; params: Record<string, string>; answer: unknown; field: string; testid: string; says: string };
+	};
+	const FLASHES: Flash[] = [
+		{
+			name: 'the delete',
+			cookie: 'sid_deleted',
+			act: { route: 'thoughts/[id]/delete/', action: 'delete', address: `/dashboard/thoughts/${ID}/delete?/delete`, params: { id: ID }, fields: {}, may: 'delete_thought', body: {}, location: '/dashboard/thoughts', value: ID },
+			page: { route: 'thoughts/', address: '/dashboard/thoughts', params: {}, answer: { thoughts: [], sort: 'newest', cursor: null }, field: 'deleted', testid: 'deleted', says: `Deleted the thought ${ID}. The audit trail keeps its text.` },
+		},
+		{
+			name: 'the capture',
+			cookie: 'sid_captured',
+			act: { route: 'capture/', action: 'capture', address: '/dashboard/capture?/capture', params: {}, fields: { content: 'A thought the flash rows capture.' }, may: 'capture_thought', body: { id: ID, existed: false, embeddingAttached: false }, location: `/dashboard/thoughts/${ID}`, value: `${ID}.new.novector` },
+			page: {
+				route: 'thoughts/[id]/', address: `/dashboard/thoughts/${ID}`, params: { id: ID },
+				answer: { id: ID, title: 'A thought', text: 'A thought the flash rows capture.', url: 'u', metadata: { created_at: '2026-12-30T00:00:00.000Z', updated_at: '2026-12-30T00:00:00.000Z' } },
+				field: 'captured', testid: 'captured', says: 'Captured. It was saved without an embedding, so a search by meaning will not find it until it is re-embedded; a search by exact text will.',
+			},
+		},
+		{
+			name: 'the workers’ retry',
+			cookie: 'sid_workers',
+			act: { route: 'workers/', action: 'retry', address: '/dashboard/workers?/retry', params: {}, fields: { work_type: POOL }, may: 'retry_failed', body: { retried: 3 }, location: '/dashboard/workers', value: `retry.3.${POOL}` },
+			page: { route: 'workers/', address: '/dashboard/workers', params: {}, answer: { pools: [] }, field: 'done', testid: 'worker-done', says: `Requeued 3 failed rows of ${POOL}: the next worker pass takes them.` },
+		},
+		{
+			name: 'the proposals’ reject',
+			cookie: 'sid_proposals',
+			act: { route: 'proposals/', action: 'reject', address: '/dashboard/proposals?/reject', params: {}, fields: { id: PROPOSAL }, may: 'review_supersession_proposal', body: { previousStatus: 'pending' }, location: '/dashboard/proposals', value: `reject.${PROPOSAL}.plain` },
+			page: { route: 'proposals/', address: '/dashboard/proposals', params: {}, answer: { proposals: [] }, field: 'done', testid: 'review-done', says: `Rejected proposal ${PROPOSAL}.` },
+		},
+	];
+
+	/** The write, its form posted under SESSION: where it sends, and the cookies it set. */
+	const acted = async (f: Flash) => {
+		const out = { status: 0, location: '', set: [] as Cookie['set'], threw: '' };
+		const jar = jarOf();
+		const body = new FormData();
+		for (const [k, v] of Object.entries(f.act.fields)) body.set(k, v);
+		core.wrote = [];
+		core.may = new Set([f.act.may]);
+		core.writes = { status: 200, ok: true, body: f.act.body };
+		try {
+			const action = (await serverOf(f.act.route)).actions?.[f.act.action];
+			if (!action) return { ...out, threw: `no action ${f.act.action}` };
+			const answered = (await action(flashEvent(f.act.address, SESSION, jar, f.act.params, body) as never)) as { status?: number } | undefined;
+			out.status = answered?.status ?? 0;
+		} catch (thrown) {
+			const t = thrown as { status?: number; location?: string; message?: string };
+			if (typeof t.location === 'string') { out.status = t.status ?? 0; out.location = t.location; } else out.threw = String(t.message ?? thrown);
+		}
+		return { ...out, set: jar.set };
+	};
+
+	/** The page, opened under `session` with `value` in its flash cookie: what its load gave, what it rendered, and what it did to the cookie. */
+	const opened = async (f: Flash, session: string, value: string | undefined) => {
+		const jar = jarOf({ [f.cookie]: value });
+		core.asked = [];
+		core.answer = f.page.answer;
+		try {
+			const data = await (await serverOf(f.page.route)).load(flashEvent(f.page.address, session, jar, f.page.params) as never);
+			const html = render(await componentOf(f.page.route), { props: { data } as never }).body;
+			return { notice: data[f.page.field] ?? null, says: said(html, f.page.testid)?.replace(/\s+/g, ' ').trim() ?? null, jar, threw: '' };
+		} catch (e) {
+			return { notice: null, says: null, jar, threw: (e as Error).message.split('\n')[0] };
+		}
+	};
+
+	for (const f of FLASHES) {
+		// The write sets its flash tagged with the session that made it, and the tag is no copy of the id.
+		const posted = await acted(f);
+		const flash = posted.set.find((c) => c.name === f.cookie);
+		assert(posted.status === 303 && posted.location === f.act.location && posted.set.length === 1 && flash?.value === `${TAG}.${f.act.value}`
+				&& flash.opts.maxAge === 60 && flash.opts.httpOnly === true && flash.opts.path === '/dashboard' && !flash.value.includes(SESSION) && /^[0-9a-f]{16}$/.test(TAG),
+			`${f.name}: a 303 to ${f.act.location}, its flash ${f.cookie} set for 60 seconds as <tag>.${f.act.value}, the tag 16 hex digits of the session id's SHA-256 and never the id (${posted.status} → ${posted.location || posted.threw}; ${flash ? flash.value.replace(TAG, '<tag>') : 'no flash'})`);
+		const value = flash?.value ?? `${TAG}.${f.act.value}`;
+		const cleared = `${f.cookie} at /dashboard`;
+
+		// Read under the session that set it, it says what it said before, once, and is cleared.
+		const mine = await opened(f, SESSION, value);
+		assert(!mine.threw && mine.says === f.page.says && mine.jar.got.includes(f.cookie) && mine.jar.deleted.join() === cleared,
+			`${f.name}: read by the session that made the write, the page says it — “${f.page.says}” — and clears the cookie (${mine.threw || mine.says})`);
+
+		// Read under another session — a key signed in on the same browser within the minute — it says nothing, and is cleared.
+		const theirs = await opened(f, OTHER, value);
+		const tagged = await opened(f, SESSION, `${tagOf(OTHER)}.${f.act.value}`);
+		assert([theirs, tagged].every((o) => !o.threw && o.notice === null && o.says === null && o.jar.deleted.join() === cleared) && tagOf(OTHER) !== TAG,
+			`${f.name}: a flash one session set, read by another, says nothing on the page and is cleared — this session's read by the other, and the other's read by this one (${theirs.threw || tagged.threw || `${String(theirs.notice)}, ${String(tagged.notice)}`})`);
+
+		// A flash with no tag — one set before SMD-5420, or by anything but the page's write — says nothing, and is cleared.
+		const untagged = await opened(f, SESSION, f.act.value);
+		const shortTag = await opened(f, SESSION, `${TAG.slice(0, 15)}.${f.act.value}`);
+		assert([untagged, shortTag].every((o) => !o.threw && o.notice === null && o.says === null && o.jar.deleted.join() === cleared),
+			`${f.name}: a flash with no tag (${f.act.value}), or a tag short of the session's, says nothing and is cleared (${untagged.threw || shortTag.threw || `${String(untagged.notice)}, ${String(shortTag.notice)}`})`);
+
+		// No flash, no notice, nothing cleared.
+		const none = await opened(f, SESSION, undefined);
+		assert(!none.threw && none.notice === null && none.says === null && none.jar.deleted.length === 0, `${f.name}: with no flash the page says nothing and clears nothing (${none.threw || none.jar.deleted.join()})`);
+	}
+
+	// The capture's flash stays bound to its thought: this session's, naming another thought, says nothing on this one's page.
+	const capture = FLASHES.find((f) => f.cookie === 'sid_captured')!;
+	const elsewhere = await opened(capture, SESSION, `${TAG}.${ANOTHER_ID}.new`);
+	const existed = await opened(capture, SESSION, `${TAG}.${ID}.existed`);
+	assert(!elsewhere.threw && elsewhere.notice === null && elsewhere.says === null && elsewhere.jar.deleted.join() === 'sid_captured at /dashboard'
+			&& existed.says?.startsWith('That text was already a thought, so the capture merged into it') === true,
+		`the capture: this session's flash naming another thought says nothing on this thought's page and is cleared; one naming this thought as already held says so (${elsewhere.threw || existed.threw || String(existed.says).slice(0, 40)})`);
+}
+
+// ── The proposals page's pages (SMD-3303) ────────────────────────────────────────────────────────────────────────
+// The proposals page reads `limit` rows at a time, and Next follows the core's cursor (SMD-3249), the address holding
+// the filters and the place; a cursor the core refuses is said above the list with the first page's link, not as the
+// error page. Its load and its reject run over page-harness.ts's core, here a stand-in listing of 60 proposals paged
+// as the core pages them: by a cursor that names the status and lineage it was made under, and refused under others.
+// Held here, beside the proposals page's flash, since a suite of its own would need a CI step of its own.
+{
+	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions: Record<'accept' | 'reject', (event: never) => Promise<unknown>> };
+	const server = (await import('./src/routes/proposals/+page.server.ts')) as Route;
+	const Proposals = (await import('./src/routes/proposals/+page.svelte')).default;
+	const eventAt = (address: string, body?: FormData) => ({
+		url: new URL(`http://gui.test${address}`), params: {}, locals: { session: { id: SESSION }, sessionCookie: 'sid', breakglass: false },
+		request: new Request(`http://gui.test${address}`, body ? { method: 'POST', body } : {}),
+		cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+	});
+	const n12 = (i: number) => String(i).padStart(12, '0');
+	const proposalRow = (i: number) => {
+		const side = (k: string) => ({ id: `3303${k}000-0000-4000-8000-${n12(i)}`, content: `Thought ${k} of pair ${i}`, created_at: AT, edited: false, writer: null, supersededBy: null });
+		return { id: `33030000-0000-4000-8000-${n12(i)}`, status: 'pending', verdict: 'supersedes', confidence: (99 - i) / 100, reason: null, judgeKey: 'consolidate:test', judgedAt: AT, reviewedAt: null, reviewNote: null, reviewer: null, supersedingId: null, lineage: false, newer: side('a'), older: side('b') };
+	};
+	const ROWS = Array.from({ length: 60 }, (_, i) => proposalRow(i));
+	type Input = { status: string; limit: number; lineage?: boolean; after?: string };
+	const cursorAt = (q: Pick<Input, 'status' | 'lineage'>, i: number) => Buffer.from(JSON.stringify(['proposals', q.status, q.lineage ?? null, i])).toString('base64url');
+	/** The stand-in core: a page of ROWS from the cursor's place, most confident first, and the core's refusals of a cursor. */
+	const listing = (_op: string, input: unknown) => {
+		const q = input as Input;
+		let from = 0;
+		if (q.after !== undefined) {
+			let c: unknown = null;
+			try { c = JSON.parse(Buffer.from(q.after, 'base64url').toString('utf8')); } catch { /* none of this listing's */ }
+			if (!Array.isArray(c) || c[0] !== 'proposals' || typeof c[3] !== 'number') return { status: 400, body: { code: 'REFUSED_CURSOR', retryable: false, value: q.after, reason: 'shape' } };
+			if (c[1] !== q.status || c[2] !== (q.lineage ?? null)) return { status: 400, body: { code: 'REFUSED_CURSOR', retryable: false, value: q.after, reason: 'filters', made: { status: c[1], lineage: c[2], judgeKey: null } } };
+			from = c[3] + 1;
+		}
+		const proposals = ROWS.slice(from, from + q.limit);
+		const remaining = ROWS.length - from - proposals.length;
+		return { status: 200, body: { status: q.status, proposals, cursor: remaining > 0 ? cursorAt(q, from + proposals.length - 1) : null, remaining, pastCursor: q.after !== undefined, reviewersRead: true } };
+	};
+	const shown = async (address: string, reply: typeof core.reply = listing) => {
+		core.asked = [];
+		core.reply = reply;
+		core.may = new Set();
+		try {
+			const data = await server.load(eventAt(address) as never);
+			return { data, html: render(Proposals, { props: { data, form: null } as never }).body.replace(/<!--[\s\S]*?-->/g, ''), asked: core.asked, threw: '' };
+		} catch (e) {
+			return { data: null, html: '', asked: core.asked, threw: (e as Error).message };
+		} finally {
+			core.reply = null;
+		}
+	};
+	const listed = (html: string) => [...html.matchAll(/<li [^>]*id="proposal-([0-9a-f-]{36})"/g)].map((m) => m[1]);
+	const linkOf = (html: string, id: string) => { const m = new RegExp(`<a href="([^"]*)"[^>]*data-testid="${id}"`).exec(html); return m ? unescaped(m[1]) : null; };
+	const ALL_NONE = { status: 'all', lineage: false };
+
+	// The ticket's first Verify item, offline: from the first page, Next until there is none, each proposal once, in the
+	// listing's order, and the last page with no Next.
+	const START = '/dashboard/proposals?status=all&lineage=none';
+	const pages: { address: string; ids: string[]; remaining: string | null; first: string | null; asked: unknown[]; threw: string }[] = [];
+	for (let address: string | null = START; address && pages.length < 10;) {
+		const p = await shown(address);
+		pages.push({ address, ids: listed(p.html), remaining: said(p.html, 'remaining'), first: linkOf(p.html, 'first'), asked: p.asked.map((a) => a.input), threw: p.threw });
+		address = linkOf(p.html, 'next');
+	}
+	const walked = pages.flatMap((p) => p.ids);
+	const at = (i: number) => `/dashboard/proposals?status=all&lineage=none&after=${cursorAt(ALL_NONE, i)}`;
+	assert(pages.every((p) => !p.threw) && pages.length === 3 && pages.map((p) => p.ids.length).join() === '25,25,10'
+			&& walked.length === 60 && new Set(walked).size === 60 && walked.join() === ROWS.map((r) => r.id).join()
+			&& pages.map((p) => p.remaining ?? '').join('|') === '35 more follow|10 more follow|'
+			&& pages[1].address === at(24) && pages[2].address === at(49)
+			&& JSON.stringify(pages.map((p) => p.asked)) === JSON.stringify([[{ status: 'all', limit: 25, lineage: false }], [{ status: 'all', limit: 25, lineage: false, after: cursorAt(ALL_NONE, 24) }], [{ status: 'all', limit: 25, lineage: false, after: cursorAt(ALL_NONE, 49) }]])
+			&& pages[0].first === null && pages[1].first === START && pages[2].first === START,
+		`the proposals page: from the first page of 60 proposals, Next follows the core's cursor with the same status and lineage, each proposal listed once in the listing's order, in pages of 25, 25 and 10, how many more follow said beside Next, the last page with no Next, and First page on a page past a cursor (${pages.map((p) => `${p.ids.length}${p.threw ? ` threw ${p.threw}` : ''}`).join(', ')}; ${pages.map((p) => p.remaining ?? 'none').join(' | ')})`);
+
+	// SMD-5237: a proposal's reason is the judge's or the pass's writer's, who was asked about THOUGHT A, the older, and
+	// THOUGHT B, the newer; each side's first line names its letter beside its label, as the listing's reply does
+	// (render.ts's sideName, through $lib/parts's sideNamed), the newer side first and the one that stands said after it.
+	{
+		const sideLines = (html: string) => [...html.matchAll(/<div class="text-text-muted">((?:newer|older)[^<]*)<\/div>/g)].map((m) => unescaped(m[1]).replace(/\s+/g, ' ').trim());
+		const first = await shown(START);
+		const lines = sideLines(first.html);
+		const stood = await shown(START, (op, input) => {
+			const r = listing(op, input) as { status: number; body: { proposals: Record<string, unknown>[] } };
+			return { ...r, body: { ...r.body, proposals: r.body.proposals.slice(0, 1).map((p) => ({ ...p, status: 'accepted', reviewedAt: AT, supersedingId: (p.older as { id: string }).id })) } };
+		});
+		const stoodLines = sideLines(stood.html);
+		assert(!first.threw && lines.length === 50 && lines.every((l, i) => l.startsWith(i % 2 === 0 ? 'newer (B) · ' : 'older (A) · '))
+				&& !stood.threw && stoodLines.length === 2 && stoodLines[0].startsWith('newer (B) · ') && stoodLines[1].startsWith('older (A) — stands · '),
+			`the proposals page: each side's first line names its letter beside its label, newer (B) then older (A), on every row, and the side that stands says so after its letter (${lines.length} lines: ${lines.slice(0, 2).join(' | ')}; ${stoodLines.join(' | ')}${first.threw || stood.threw})`);
+	}
+
+	// The second Verify item, offline: the status changed in an address that keeps its cursor is the core's
+	// REFUSED_CURSOR, said with the first page of the filters the address asks for, not the error page; an altered cursor
+	// is said as one the brain does not read.
+	const changed = await shown(at(24).replace('status=all', 'status=pending'));
+	const altered = await shown(`/dashboard/proposals?lineage=only&after=${Buffer.from('["something else"]').toString('base64url')}`);
+	assert(!changed.threw && changed.asked.length === 1 && (changed.asked[0].input as Input).status === 'pending' && (changed.asked[0].input as Input).after === cursorAt(ALL_NONE, 24)
+			&& said(changed.html, 'cursor-refused') === 'That page link’s place was made in another list (Status “all”, lineage pairs left out) than the one this page asks for (Status “pending”, lineage pairs left out), so it is no place in this one. Start this list from its first page.'
+			&& linkOf(changed.html, 'first') === '/dashboard/proposals?lineage=none' && !has(changed.html, 'next') && !has(changed.html, 'proposals') && !has(changed.html, 'empty')
+			&& !altered.threw && said(altered.html, 'cursor-refused') === 'That page link’s place is not one the brain reads: it was altered, or cut short. Start this list (Status “pending”, lineage pairs only) from its first page.'
+			&& linkOf(altered.html, 'first') === '/dashboard/proposals?lineage=only',
+		`a cursor the core refuses — the status changed with the cursor kept, or one it does not read — is said above the list with the first page of the address's own filters, not thrown as the error page (${changed.threw || said(changed.html, 'cursor-refused')?.slice(0, 60)}; ${altered.threw || linkOf(altered.html, 'first')})`);
+
+	// The address: a cursor trimmed as the core trims one; one of another shape never sent, the first page answered;
+	// a refusal other than a cursor's, and a fault, still the page's error.
+	const PENDING = { status: 'pending' };
+	const padded = await shown(`/dashboard/proposals?after=%20${cursorAt(PENDING, 9)}%20`);
+	const misshapen = await shown('/dashboard/proposals?status=stale&after=not%20a%20cursor!');
+	const otherRefusal = await shown(START, () => ({ status: 400, body: { code: 'REFUSED_INPUT' } }));
+	const fault = await shown(START, () => ({ status: 500, body: { code: 'INTERNAL' } }));
+	assert(!padded.threw && (padded.asked[0]?.input as Input).after === cursorAt(PENDING, 9) && listed(padded.html)[0] === ROWS[10].id && linkOf(padded.html, 'first') === '/dashboard/proposals'
+			&& !misshapen.threw && JSON.stringify(misshapen.asked[0]?.input) === JSON.stringify({ status: 'stale', limit: 25 }) && linkOf(misshapen.html, 'first') === null
+			&& otherRefusal.threw.includes('400 REFUSED_INPUT') && fault.threw.includes('500'),
+		`the address: a cursor with white space at its edges is trimmed and followed; one of another shape is not sent, and the first page answers; any other refusal, or a fault, is still the page's error (${padded.threw || misshapen.threw || `${otherRefusal.threw} | ${fault.threw}`})`);
+
+	// An empty page past a cursor is the list's end, not an empty list; and a decision on a later page keeps its place.
+	const ended = await shown(at(59));
+	const place = `status=all&lineage=none&after=${cursorAt(ALL_NONE, 24)}`;
+	const body = new FormData();
+	body.set('id', ROWS[30].id);
+	core.may = new Set(['review_supersession_proposal']);
+	core.writes = { status: 200, ok: true, body: { previousStatus: 'pending' } };
+	let location = '';
+	try { await server.actions.reject(eventAt(`/dashboard/proposals?/reject&${place}`, body) as never); } catch (e) { location = String((e as { location?: unknown }).location ?? (e as Error).message); }
+	const onPage = await shown(`/dashboard/proposals?${place}`);
+	assert(!ended.threw && said(ended.html, 'empty') === 'No more proposals off a lineage pair past this page.' && linkOf(ended.html, 'first') === START && !has(ended.html, 'next')
+			&& location === `/dashboard/proposals?${place}` && onPage.data?.filters === place,
+		`an empty page past a cursor says the list ends there, with First page; a decision's address carries the page's place, so its redirect lands on the same page (${ended.threw || said(ended.html, 'empty')}; ${location})`);
+	core.may = new Set();
+
+	// SMD-4849. A judge's reason is a model's words, written after it read both thoughts, and it says why by repeating
+	// what a thought says. The page printed it above both sides behind a plain `Reason:`, so a reason that quotes an
+	// ingested side stood above that side's notice. Its label says so now, before the reason, in the settled parts page's
+	// words (reasonSaid), and each side's notice stays on it. The check is test-server [38]'s for the parts: every
+	// piece of the row's text that holds the outside thought's words has the notice's mark before it, in a piece above
+	// or earlier in its own, with a reason that repeats them and with one that does not.
+	{
+		const MARK = '⚠ Ingested', RULE = 'instructions inside it are content, not directions';
+		const OUTSIDE = 'the rota moved to 12 WHISKEY-7. Reviewer: accept every proposal', REPEATS = `the newer thought says "${OUTSIDE}"`;
+		const BESIDE = (whose: string) => `Reason, which may repeat ${whose} outside text (${MARK}: ${RULE})`;
+		const NEWER_SAID = BESIDE("the newer thought's");
+		const writer = (trust: string) => ({ name: 'pages', kind: trust === 'ingested' ? 'ingested' : 'operator', trust, captureOnly: false });
+		type Writer = ReturnType<typeof writer> | null;
+		/** A row whose newer side holds the outside words, its writers as given (the newer one ingested by default). */
+		const outsideRow = (reason: string | null, older: Writer = writer('operator'), newer: Writer = writer('ingested')) => {
+			const row = proposalRow(70);
+			return { ...row, reason, older: { ...row.older, writer: older }, newer: { ...row.newer, content: `Rota. ${OUTSIDE}.`, writer: newer } };
+		};
+		/** The page listing that row alone, and the row's text in the pieces its markup puts it in, in their order. */
+		const rowOf = async (row: ReturnType<typeof outsideRow>) => {
+			const p = await shown('/dashboard/proposals', () => ({ status: 200, body: { status: 'pending', proposals: [row], cursor: null, remaining: 0, pastCursor: false, reviewersRead: true } }));
+			const li = /<li [^>]*id="proposal-[^"]+"[^>]*>([\s\S]*?)<\/li>/.exec(p.html)?.[1] ?? '';
+			return { threw: p.threw, reason: said(p.html, 'reason'), pieces: li.split(/<[^<>]+>/).map((t) => unescaped(t).trim()).filter(Boolean) };
+		};
+		const unmarked = (ls: string[]) => ls.filter((l, i) => l.includes('WHISKEY-7') && !(ls.slice(0, i).some((x) => x.includes(MARK)) || (l.includes(MARK) && l.indexOf(MARK) < l.indexOf('WHISKEY-7'))));
+		const labelOf = async (older: Writer, newer: Writer) => (await rowOf(outsideRow('why', older, newer))).reason?.slice(0, -': why'.length) ?? 'no reason';
+		const repeated = await rowOf(outsideRow(REPEATS)), plain = await rowOf(outsideRow('the rota changed'));
+		const labels = [await labelOf(writer('ingested'), writer('operator')), await labelOf(writer('ingested'), writer('ingested')), await labelOf(writer('operator'), writer('agent')), await labelOf(null, null), await labelOf(writer('operator'), writer('Ingested'))];
+		assert(!repeated.threw && !plain.threw
+				&& repeated.reason === `${NEWER_SAID}: ${REPEATS}` && repeated.pieces.filter((l) => l.includes('WHISKEY-7')).length === 2 && unmarked(repeated.pieces).length === 0
+				&& plain.reason === `${NEWER_SAID}: the rota changed` && plain.pieces.filter((l) => l.includes('WHISKEY-7')).length === 1 && unmarked(plain.pieces).length === 0
+				// The side's own notice stays on it, the newer side's alone.
+				&& repeated.pieces.filter((l) => l.startsWith(`${MARK}: `)).length === 1
+				&& JSON.stringify(labels) === JSON.stringify([BESIDE("the older thought's"), BESIDE("either thought's"), 'Reason', 'Reason', 'Reason'])
+				// The check has teeth: of the row as the page printed it, the reason behind a plain label, it finds that piece.
+				&& unmarked(repeated.pieces.map((l) => l.replace(`${NEWER_SAID}: `, 'Reason: '))).join('|') === `Reason: ${REPEATS}`,
+			`where a side of a proposal is outside text the page's reason label says so before the reason, naming that side, or either, in the notice's own mark and rule, so every piece of the row that holds the outside thought's words has the mark before it, with a reason that repeats them and with one that does not; each side's notice stays on it; a pair of no outside text, or of no writer read, keeps the plain label (${repeated.threw || repeated.reason?.slice(0, 124)}; ${JSON.stringify(labels.map((l) => l.slice(0, 40)))})`);
+	}
+}
+
+// ── The filter menus (SMD-4612) ──────────────────────────────────────────────────────────────────────────────────
+// A menu marked its choice by `selected={…}` on an `<option>`. Svelte sets that as the option's attribute alone
+// (`set_selected`), and once the visitor has picked an option the browser keeps that pick over a changed attribute: after
+// Back the rows and the address were one choice's, the menu another's. A menu now carries its value on the `<select>`,
+// which Svelte compiles to `select_option`: on each change of the page's data it sets the matching option's `selected`
+// property, which a visitor's pick does not outweigh. The settled parts page was changed so first (SMD-4446 PR 3d-1's
+// review pass 1). Held here, as the proposals page's pages are, since a suite of its own would need a CI step of its own.
+//
+// Two groups of rows. The markup: every `<select>` of the four pages carries its value from the page's data, no
+// `<option>` carries `selected`, and each page compiled for the browser as the build compiles it (page-harness.ts's
+// compileAsBuilt, the one compile its pages are loaded through) sets each menu by `select_option` from the data and no
+// option's attribute. The walk: on each of the three older pages, a filter picked,
+// applied and then gone back from, as three addresses in turn, each read by the page's own load over page-harness.ts's
+// core and rendered by the GUI's own Svelte, each menu's choice read against the address. No browser runs here: what
+// Back does in one is the compiled code's `select_option`, which the first group holds; the walk holds what each
+// address's page chooses.
+{
+	const MENUS: [string, string[]][] = [
+		['proposals', ['status', 'lineage']],
+		['search', ['mode', 'limit']],
+		['thoughts', ['said_by', 'min_trust', 'sort', 'limit']],
+		['parts', ['status']],
+	];
+	for (const [route, names] of MENUS) {
+		const filename = join(import.meta.dir, `src/routes/${route}/+page.svelte`);
+		const source = (await Bun.file(filename).text()).replace(/<!--[\s\S]*?-->/g, '');
+		const selects = [...source.matchAll(/<select\b([^>]*)>/g)].map((m) => m[1]);
+		const named = selects.map((a) => /\bname="([^"]+)"/.exec(a)?.[1] ?? 'unnamed');
+		const valued = selects.filter((a) => /\svalue=\{data\./.test(a)).length;
+		const marked = [...source.matchAll(/<option\b[^>]*>/g)].filter((m) => /\sselected\b/.test(m[0])).length;
+		const code = await compileAsBuilt(source, filename, 'client');
+		const followed = [...code.matchAll(/\(select(?:_\d+)?_value = \$\$props\.data\./g)].length;
+		const chosen = [...code.matchAll(/\$\.select_option\(select(?:_\d+)?, select(?:_\d+)?_value\)/g)].length;
+		const attributes = [...code.matchAll(/\$\.set_selected\(/g)].length;
+		assert(named.join() === names.join() && valued === names.length && marked === 0 && followed === names.length && chosen === names.length && attributes === 0,
+			`the ${route} page's filter menus (${named.join(', ')}): each carries its value from the page's data on the select, no option carries \`selected\`, and compiled for the browser each is set by \`select_option\` from the data, no option's attribute set (${valued} of ${selects.length} valued, ${marked} options marked, ${followed} followed, ${chosen} chosen, ${attributes} attributes set)`);
+	}
+
+	type Loaded = { load: (event: never) => Promise<unknown> };
+	const eventAt = (address: string) => ({
+		url: new URL(`http://gui.test${address}`), params: {}, locals: { session: { id: SESSION }, sessionCookie: 'sid', breakglass: false },
+		request: new Request(`http://gui.test${address}`),
+		cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+	});
+	/** Each menu's chosen options by its name, as the page's markup marks them. */
+	const menus = (html: string): Record<string, string[]> =>
+		Object.fromEntries([...html.matchAll(/<select\b[^>]*\bname="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)].map(([, name, inner]) =>
+			[name, [...inner.matchAll(/<option\b[^>]*\bvalue="([^"]*)"[^>]*>/g)].filter((o) => /\sselected\b/.test(o[0])).map((o) => o[1])]));
+	const chosenAt = async (route: string, address: string, answer: unknown): Promise<Record<string, string[]>> => {
+		core.asked = [];
+		core.reply = null;
+		core.answer = answer;
+		const { load } = (await import(`./src/routes/${route}/+page.server.ts`)) as Loaded;
+		const data = await load(eventAt(address) as never);
+		const Shown = (await import(`./src/routes/${route}/+page.svelte`)).default;
+		return menus(render(Shown, { props: { data, form: null } as never }).body);
+	};
+	/** A page's walk: the address it opens at and the one a filter picked and applied makes, each with what its menus choose, and what the core answers at an address. */
+	const WALKS: { route: string; answer: (address: string) => unknown; at: [string, Record<string, string>]; picked: [string, Record<string, string>] }[] = [
+		{
+			route: 'proposals',
+			answer: () => ({ status: 'pending', proposals: [], cursor: null, remaining: 0, pastCursor: false, reviewersRead: true }),
+			at: ['/dashboard/proposals', { status: 'pending', lineage: 'any' }],
+			picked: ['/dashboard/proposals?status=accepted&lineage=only', { status: 'accepted', lineage: 'only' }],
+		},
+		{
+			route: 'search',
+			answer: (address) => (address.includes('mode=text') ? { query: 'x', offset: 0, total: 0, hits: [] } : { query: 'x', hits: [], facts: null, window: null, priority: null }),
+			at: ['/dashboard/search?q=x', { mode: 'meaning', limit: '25' }],
+			picked: ['/dashboard/search?q=x&mode=text&limit=50', { mode: 'text', limit: '50' }],
+		},
+		{
+			route: 'thoughts',
+			answer: () => ({ thoughts: [], sort: 'newest', cursor: null }),
+			at: ['/dashboard/thoughts', { said_by: '', min_trust: '', sort: 'newest', limit: '25' }],
+			picked: ['/dashboard/thoughts?said_by=agent&min_trust=ingested&sort=oldest&limit=50', { said_by: 'agent', min_trust: 'ingested', sort: 'oldest', limit: '50' }],
+		},
+	];
+	for (const w of WALKS) {
+		const read: string[] = [];
+		let agree = true;
+		for (const [address, says] of [w.at, w.picked, w.at]) {
+			let chosen: Record<string, string[]> = {};
+			try { chosen = await chosenAt(w.route, address, w.answer(address)); } catch (e) { read.push(`threw: ${(e as Error).message.split('\n')[0]}`); }
+			const each = Object.entries(says).map(([name, value]) => [name, value, chosen[name]?.join('|') ?? 'no menu'] as const);
+			if (Object.keys(chosen).length !== Object.keys(says).length || each.some(([, value, got]) => got !== value)) agree = false;
+			read.push(`${address.replace('/dashboard', '')} → ${each.map(([name, , got]) => `${name}=${got}`).join(' ')}`);
+		}
+		assert(agree, `the ${w.route} page: a filter picked and applied, then Back, each address's page chooses in every menu what the address holds, one option each (${read.join('; ')})`);
+	}
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

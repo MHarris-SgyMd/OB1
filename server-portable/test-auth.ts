@@ -199,7 +199,8 @@ console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-
     const others = Object.entries(notes).filter(([s, re]) => s !== scope && re.test(r.out)).map(([s]) => s);
     assert(r.code === 0 && line !== null && notes[scope].test(r.out) && others.length === 0,
       `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, no other scope's (exit ${r.code}${others.length ? `; also ${others.join(", ")}` : ""})`);
-    if (scope === "coordinate") assert(/Do not list it yet: a release before this one fails its preflight/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} gives its line for once runs are built and says not to list it yet, since an older release would not start with it; never "Add this line"`);
+    if (scope === "coordinate") assert(/Do not list it yet: no stack needs it, and a release before the run and\n  coordinate scopes fails its preflight/.test(r.out) && /once the coordinator dispatches runs/.test(r.out) && /The REST core reads it at that report alone \(SMD-5501\)/.test(r.out) && !/Nothing reads it yet/.test(r.out) && !/Add this line/.test(r.out),
+      `keygen --scope ${scope} gives its line for once the coordinator dispatches runs, says where the REST core reads it, and says not to list it yet, since no stack needs it and a release before the scopes would not start with it; never "Add this line"`);
     // A run key is listed for a plugin whose workflows provisioning loads, and for no other (SMD-5501, SMD-5502).
     else if (scope === "run") assert(/List it only for a plugin whose n8n workflows provisioning loads/.test(r.out) && /OB1_RUN_KEYS as <plugin>=<key>/.test(r.out) && /take the line out before\s+rolling back/.test(r.out) && !/Add this line|Do not list it yet|once runs are built|Nothing reads it yet/.test(r.out), `keygen --scope run says when its line is listed, where its key goes, and to take the line out before a rollback past the scope; never "Add this line", nor that nothing reads it`);
     else assert(/Add this line to MCP_ACCESS_KEYS/.test(r.out), `keygen --scope ${scope} says to add its line`);
@@ -490,6 +491,44 @@ console.log("\n[14] One reader of the key forms for both servers: KEY_HEADERS, b
   assert(headerKeys(empty).length === 0 && presentedKeys(empty).length === 0, `empty headers and an empty ?key= are no key (${JSON.stringify([headerKeys(empty), presentedKeys(empty)])})`);
   const same = at({ "x-brain-key": "k", "x-access-key": "k", authorization: "Bearer k" }, "http://h/mcp?key=k");
   assert(headerKeys(same).join() === "k" && presentedKeys(same).join() === "k", `one key in every form is read once (${JSON.stringify([headerKeys(same), presentedKeys(same)])})`);
+}
+
+console.log("\n[15] The suites' MCP client: an answer holding no MCP message throws naming its status, its URL and its body, not Bun's JSON parse error (SMD-5361)");
+{
+  // A stack broken under a suite answers as this stub does: a 500, as the REST core did when a suite replaced
+  // MCP_ACCESS_KEYS after the server loaded and so lost the forwarder's key (SMD-4327 review pass 2), an empty body, or
+  // an SSE line that is not JSON. Each read as "JSON Parse error: Unexpected EOF" at a line of test-support.ts, and
+  // nothing more. The key rides in the URL, which the error prints without its query string.
+  const answers: Record<string, [number, string]> = {
+    "/text": [500, "Internal Server Error"],
+    "/empty": [500, ""],
+    "/nothing": [200, ""],
+    "/garbled": [200, 'event: message\ndata: {"jsonrpc": "2.0", "id"\n\n'],
+  };
+  const LONG = `<html>${"x".repeat(5000)}</html>`;
+  const broken = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => {
+    const path = new URL(req.url).pathname;
+    const [status, body]: [number, string] = path === "/long" ? [502, LONG] : (answers[path] ?? [404, "no such path"]);
+    return new Response(body, { status });
+  } });
+  const client = mcpClient(`http://127.0.0.1:${broken.port}`, READ_KEY);
+  /** What a request threw: its message, or "no throw". */
+  const thrown = async (go: () => Promise<unknown>): Promise<string> => {
+    try { await go(); return "no throw"; } catch (e) { return String((e as Error)?.message ?? e); }
+  };
+  for (const [path, [status, body]] of Object.entries(answers)) {
+    const got = await thrown(() => client.rpc("tools/list", {}, { path, via: "query" }));
+    assert(got.includes(`HTTP ${status} from POST ${client.base}${path},`) && got.endsWith(`body ${JSON.stringify(body)}`),
+      `HTTP ${status} with ${body ? `the body ${JSON.stringify(body.slice(0, 30))}` : "an empty body"} throws naming the status, the URL and the body (${got})`);
+    assert(!got.includes(READ_KEY) && !got.includes("key="), `…and neither the key the URL carried nor its query string (${path})`);
+  }
+  const long = await thrown(() => client.rpc("tools/list", {}, { path: "/long", via: "query" }));
+  assert(long.includes(`HTTP 502 from POST ${client.base}/long, body "<html>xxx`) && long.length < 1000 && !long.includes("</html>"),
+    `a long body is quoted by its start alone (${long.length} characters: ${long.slice(0, 120)})`);
+  const called = await thrown(() => client.call("search_thoughts", { query: "anything" }, { path: "/text", via: "query" }));
+  assert(called.startsWith("no MCP message in the answer to tools/call: HTTP 500 from POST") && !called.includes(READ_KEY),
+    `call(), through result(), throws the same, naming tools/call (${called})`);
+  broken.stop(true);
 }
 
 server.stop();

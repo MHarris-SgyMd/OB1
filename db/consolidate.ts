@@ -36,6 +36,7 @@
  *   bun db/consolidate.ts --url … --dry-run               # what a run would do; writes nothing
  *   bun db/consolidate.ts --url … --retry-failed          # failed rows back into the pool first
  *   bun db/consolidate.ts --url … --dump verdicts.jsonl   # also append every verdict, for evals/eval-consolidate.ts
+ *                                                         # a file already there must be the owner's alone: one with a group or other bit is refused (SMD-4521)
  *   bun db/consolidate.ts --url … --list [pending|accepted|rejected|stale|lineage|all]   # the queue, with both thoughts; lineage: the unreviewed rows standing on a lineage pair (070)
  *                                                                                         # each side's writer, and WRITER on a capture-only key's or lower-trust side to stand (094)
  *   bun db/consolidate.ts --url … --list relations   # the judged relations standing (084): related, evolves, duplicate (a distinct, 102, is counted by --status, not listed)
@@ -280,7 +281,7 @@
  */
 
 import type { SQL } from "bun";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, statSync } from "node:fs";
 import { ProviderError, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
@@ -410,7 +411,7 @@ export interface ConsolidateOptions {
   limit?: number;
   follow?: number;
   stale?: number;
-  /** --dump <file>: append every verdict as JSONL (below). */
+  /** --dump <file>: append every verdict as JSONL (below); a file already there with a group or other bit is refused (dumpFileProblem). */
   dump?: string;
   list?: string;
   /** --parts [status]: the settled parts in one status, or all, oldest judged first (163, SMD-4446 PR 3a). A listing of its own: not beside --list. */
@@ -529,10 +530,15 @@ function numbers(opts: ConsolidateOptions): Numbers | string {
  * place, so --status and --dry-run, which report on the pass, are refused
  * beside one: beside a decision the decision was written anyway, and beside
  * --list, --parts or --stale they were dropped without a word (SMD-2405).
+ * So are the rest of a run's flags beside --list, --parts or --stale — --limit,
+ * --follow, --retry-failed, --dump and the pass's numbers but --workers, which
+ * sizes every run's pool — which none of them reads (SMD-4611): a number is
+ * refused only where it was given, so the CLI hands the rules, and run(), only
+ * the numbers given.
  * --list, --parts and --stale do combine with a decision: they only read,
  * after it is written.
  */
-export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun" | "follow" | "retryFailed" | "dump">): string | null {
+export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun" | "follow" | "retryFailed" | "dump" | "workers" | "batch" | "ttl" | "heartbeat" | "timeout" | "k" | "minSim" | "minConfidence">): string | null {
   const { list, accept, reject, direction, note } = { list: opts.list ?? undefined, accept: opts.accept ?? undefined, reject: opts.reject ?? undefined, direction: opts.direction ?? undefined, note: opts.note ?? undefined };
   if (list !== undefined && !LIST_STATUSES.includes(list)) return `--list takes ${LIST_STATUSES.slice(0, -1).join(", ")} or ${LIST_STATUSES.at(-1)} (or nothing, for pending).`;
   // SMD-4446 PR 3a: the settled parts' listing, a listing of its own. Beside --list, one --key and one --after
@@ -625,6 +631,23 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   // since SMD-3248, the pending by pass.
   if (opts.limit != null && list !== undefined) return "--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status (--status counts each status, and the pending by pass).";
   if (opts.limit != null && parts !== undefined) return "--limit is the pass's thought cap and goes with a run; --parts prints up to 50 of a status, and a capped page prints the line that lists the next (--status counts the parts by status).";
+  // SMD-4611: the rest of a run's flags beside a listing or --stale, which take the pass's place. Each was taken and
+  // dropped without a word (SMD-2015's kind), as --limit was beside a listing (above, in its own words) and still was
+  // beside --stale. None of them is read there: a listing reads its selection, --key and --after, and --stale its days
+  // alone (printStale); the numbers are read by the pass, by --status and --dry-run, and --min-sim by a --rejudge
+  // request (the candidate rule's floor), so beside one it is not refused. --workers is not among them: every run
+  // reads it, a listing and --stale too — run()'s own pool opens for workers + 1, and a caller's client is held to
+  // that (claim-loop.ts's passRun), so a caller with a narrow client lists by passing a small one (review pass 1).
+  const place = list !== undefined ? "--list" : parts !== undefined ? "--parts" : (opts.stale ?? 0) > 0 ? "--stale" : undefined;
+  if (place !== undefined) {
+    const given: [string, boolean][] = [
+      ["--follow", opts.follow != null], ["--retry-failed", opts.retryFailed === true], ["--dump", opts.dump != null],
+      ["--batch", opts.batch != null], ["--ttl", opts.ttl != null], ["--heartbeat", opts.heartbeat != null], ["--timeout", opts.timeout != null],
+      ["--k", opts.k != null], ["--min-sim", opts.minSim != null && rejudge === undefined], ["--min-confidence", opts.minConfidence != null], ["--limit", opts.limit != null],
+    ];
+    const dropped = given.find(([, g]) => g)?.[0];
+    if (dropped !== undefined) return `${dropped} goes with a run of the pass, and ${place} takes the pass's place, so ${dropped} would be dropped without a word; pass one.`;
+  }
   // Read only by the decision: beside anything else it would be dropped without a word (SMD-2015's kind).
   if (note !== undefined && !accept && !reject && partFlag === undefined) return "--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision.";
   // 067: the marker is the pass's own — a person's note beginning with it would
@@ -646,6 +669,39 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
  */
 export function takesThePassPlace(opts: Pick<ConsolidateOptions, "list" | "parts" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart">, staleDays: number): boolean {
   return opts.list != null || opts.parts != null || opts.accept != null || opts.reject != null || opts.rejudge != null || opts.acceptPart != null || opts.rejectPart != null || staleDays > 0;
+}
+
+/** A path as one shell word for a command a refusal gives: as it is where that is safe, else single-quoted; one that begins with a dash behind `./`. */
+function shellWord(path: string): string {
+  const word = path.startsWith("-") ? `./${path}` : path;
+  return /^[A-Za-z0-9_./@%+=:,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Why --dump's file may not take the brain's text, or null (SMD-4521). The pass appends each verdict at the file's own
+ * mode: the 0600 it asks for is the mode only of a file its first append creates (SMD-3203's rule). A file already
+ * there at 644 kept 644 and took the judge's reasons and quotes, and since decide version 6 every settled part the
+ * writer named and what of an answer was not read as one (SMD-4446): review pass 1 of its PR 2a measured it, 2 of 2.
+ * So a file there with any group or other bit is refused at the run's start, before the client is opened or anything
+ * claimed, naming the file, its mode and the fix; the file is left as it is (the maintainer's choice; declined: setting
+ * it to 600). Its mode is read through a link, as the append writes through one. Taken as before: a path with nothing
+ * there yet, which the first append creates 0600; one that is no regular file (a terminal, /dev/null, a pipe), which
+ * keeps nothing; and one whose mode cannot be read, whose first append meets the same error it always did. The run's
+ * own `refusal` asks it, after the review flags' rules, for a run of the pass and its --status and --dry-run; a run
+ * that takes the pass's place appends nothing and is not asked.
+ */
+export function dumpFileProblem(dump: string | null | undefined): string | null {
+  if (dump == null) return null;
+  let mode: number;
+  try {
+    const at = statSync(dump);
+    if (!at.isFile()) return null;
+    mode = at.mode & 0o7777;
+  } catch {
+    return null;
+  }
+  if ((mode & 0o077) === 0) return null;
+  return `consolidate.ts: --dump ${dump} is a file already there at mode ${mode.toString(8).padStart(3, "0")}, which lets its group or others in. The pass appends the brain's text to it (the judge's reasons and quotes, decide mode's settled parts and what of an answer was no part) at the mode the file has: 0600 is the mode only of a file the pass creates. Make it the owner's alone (chmod 600 ${shellWord(dump)}), or name a file not there yet, then run again (SMD-4521).`;
 }
 
 /**
@@ -683,7 +739,12 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
     numbers: () => numbers(opts),
     // The review flags' rule, then check's: check is a follower run's start,
     // its probe included (SMD-2752).
-    refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null),
+    refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null)
+      // Then a --dump file with a group or other bit (SMD-4521): refused before the client for a run of the pass, and
+      // for a --status or a --dry-run of one, which say what the run would meet; the sleep scheduler's check hands it
+      // the dump too. Not for a run that takes the pass's place (a listing, a proposal's decision, --stale): it
+      // appends nothing, and drops --dump as it always did (review pass 1).
+      ?? (reviewing(settled) ? null : dumpFileProblem(opts.dump)),
     writes,
     // A --rejudge request resolves no key (it records nobody), so a caller's client with no URL beside a key is not
     // refused for it (review pass 2 of SMD-4446 PR 4); it still writes, and stops under an aborted signal.
@@ -2315,7 +2376,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // closed on its word.
       const relation = judgedAway ? null : await recordRelation(pair);
       if (DUMP) {
-        // The judge's reason and quotes are the brain's text: a file this creates is the owner's alone (SMD-3203).
+        // The judge's reason and quotes are the brain's text: a file this creates is the owner's alone (SMD-3203), and
+        // one already there with a group or other bit was refused at the run's start (dumpFileProblem, SMD-4521).
         appendFileSync(DUMP, JSON.stringify({
           newer: row.id, older: c.older_id, similarity: c.similarity, shared: c.shared_entities, key: JOB,
           verdict: j.verdict, supersedes: j.supersedes, confidence: j.confidence, score: scored.confidence, score_source: scored.source, reason: j.reason, evidence: j.evidence, evidence_found: j.evidenceFound ?? null,
@@ -2906,13 +2968,18 @@ if (import.meta.main) {
   const stale = cli.has("stale") ? cli.int("stale", { absent: 0, bare: 90, min: 1, max: MAX_STALE_DAYS }) : undefined;
   const list = cli.has("list") ? (cli.value("list") ?? "pending") : undefined;
   const parts = cli.has("parts") ? (cli.value("parts") ?? "pending") : undefined;
+  // SMD-4611: the numbers as given, one not given undefined, as --heartbeat, --limit and --follow already were: run()
+  // reads it as the same default (numbers()), and the rules refuse a number beside a listing or --stale only where it
+  // was given, at both doors (handed the defaults, run() would refuse every listing).
+  const given = <T>(flag: "workers" | "batch" | "ttl" | "timeout" | "k" | "min-sim" | "min-confidence", v: T): T | undefined => (cli.has(flag) ? v : undefined);
+  const numbersGiven = { workers: given("workers", workers), batch: given("batch", batch), ttl: given("ttl", ttl), heartbeat, timeout: given("timeout", timeout), k: given("k", k), minSim: given("min-sim", minSim), minConfidence: given("min-confidence", minConfidence) };
   // The review flags' rules before the client, where the script refused them:
   // a URL Bun's client rejects then still meets a bad --list word first, as on
   // main (review pass 3). run() refuses through the same function.
   const review = reviewProblem({ list, parts, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), rejudge: cli.value("rejudge"), acceptPart: cli.value("accept-part"), rejectPart: cli.value("reject-part"), was: cli.value("was"), wasAt: cli.value("was-at"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run"),
     // Review pass 2: the pass's flags that a part's decision refuses. run() asks the rules with every option, so
     // without these the script named one refusal for a command with two problems and the run another.
-    follow, retryFailed: cli.has("retry-failed"), dump: cli.value("dump") });
+    follow, retryFailed: cli.has("retry-failed"), dump: cli.value("dump"), ...numbersGiven });
   if (review !== null) {
     console.error(review);
     process.exit(2);
@@ -2921,7 +2988,7 @@ if (import.meta.main) {
   // and the signal handlers from the pass's start until run() settles.
   await passDoor(url, workers, (sql, onPass) =>
     run({
-      sql, url, workers, batch, ttl, heartbeat, timeout, k, minSim, minConfidence, limit, follow, stale,
+      sql, url, ...numbersGiven, limit, follow, stale,
       dump: cli.value("dump"),
       list,
       parts,

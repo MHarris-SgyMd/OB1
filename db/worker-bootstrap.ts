@@ -58,11 +58,33 @@ export function egressRefusal(
 }
 
 /**
+ * What a refusal advises under an egress policy that did not parse (SMD-5749),
+ * or null when the policy parsed and the worker's own advice stands. Until it
+ * parses the gate reads no term (SMD-4190), so no allow term is a way out, and
+ * none is suggested: the knobs that did not parse are named, to be corrected.
+ * An endpoint declared local is never gated, so `local`, the caller's own
+ * clause for that ("declare the endpoint local (OB1_LLM_LOCAL=1) if it is"),
+ * stays a way out where the caller has one. `opens`: the remedy begins a
+ * sentence. Every worker that advises on a refusal says this one text; the
+ * blanket gate's, the digest's, the profile's, board-sync's, the findings'
+ * and metadata-norm's.
+ */
+export function unparsedRemedy(policy: Pick<EgressPolicy, "problems">, opts: { local?: string; opens?: boolean } = {}): string | null {
+  if (!policy.problems.length) return null;
+  // Each problem opens with its knob (egress.ts, resolveEgressPolicy and parseEgressTerms).
+  const knobs = [...new Set(policy.problems.map((p) => /^(OB1_EGRESS_[A-Z]+):/.exec(p)?.[1]).filter((k): k is string => k !== undefined))];
+  const named = knobs.length ? knobs.join(" and ") : "the egress settings the reason names";
+  const remedy = `correct ${named}, which did not parse (no term lets anything out until the egress policy does)${opts.local ? `, or ${opts.local}` : ""}`;
+  return opts.opens ? remedy.charAt(0).toUpperCase() + remedy.slice(1) : remedy;
+}
+
+/**
  * The refusal a claim worker prints before it claims anything: a policy that
  * would refuse whatever the row (SMD-1903) stops the pass rather than fail every
  * row in the pool one at a time. Returns the full sentence, or null when the
  * pass may run. `verb` is the pass's own word for what it does; the remedy tail
- * is one text for every worker.
+ * is one text for every worker, and under a policy that did not parse it is
+ * unparsedRemedy's, which suggests no allow term (SMD-5749).
  */
 export function blanketGate(opts: {
   endpoint: Pick<ProviderEndpoint, "base" | "local">;
@@ -73,6 +95,8 @@ export function blanketGate(opts: {
 }): string | null {
   const reason = egressRefusal(opts.endpoint, opts.policy, opts.units);
   if (reason === null) return null;
+  const unparsed = unparsedRemedy(opts.policy, { local: `declare the endpoint local (${opts.localKnobKey}=1) if it is`, opens: true });
+  if (unparsed) return `Nothing would be ${opts.verb}: ${reason}. ${unparsed} — in words, before a pass that would fail every row it claims.`;
   return `Nothing would be ${opts.verb}: ${reason}. Declare the endpoint local (${opts.localKnobKey}=1) if it is, name what may leave in OB1_EGRESS_ALLOW, or set OB1_EGRESS_POLICY — in words, before a pass that would fail every row it claims.`;
 }
 

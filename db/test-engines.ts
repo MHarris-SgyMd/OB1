@@ -511,6 +511,31 @@ const FIRST_REFUSAL: Record<string, string> = {
     // …past the CLI's door with four workers: its pool follows --workers, or run() refuses the client it is handed (SMD-5387).
     ["--workers 4, then the egress gate's refusal", { url: AT, workers: 4 }, ["--url", AT, "--workers", "4"], { OB1_JUDGE_MODEL: "env-judge" }],
   ];
+  // SMD-4611: each of a run's flags beside each review that takes the pass's place and reads none of them — --list,
+  // --parts, --stale — and --limit beside --stale, where the listings refuse it in their own words: a row each, refused
+  // before connecting, in the same words at both doors, which name the flag and the place. --workers is not one: every
+  // run reads it, a listing and --stale too (below).
+  const RUN_FLAGS: [string, Record<string, unknown>, string[]][] = [
+    ["--follow", { follow: 15 }, ["--follow", "15"]],
+    ["--retry-failed", { retryFailed: true }, ["--retry-failed"]],
+    ["--dump", { dump: "ob1-no-such-dump.jsonl" }, ["--dump", "ob1-no-such-dump.jsonl"]],
+    ["--batch", { batch: 2 }, ["--batch", "2"]],
+    ["--ttl", { ttl: 1200 }, ["--ttl", "1200"]],
+    ["--heartbeat", { heartbeat: 60 }, ["--heartbeat", "60"]],
+    ["--timeout", { timeout: 30 }, ["--timeout", "30"]],
+    ["--k", { k: 5 }, ["--k", "5"]],
+    ["--min-sim", { minSim: 0.5 }, ["--min-sim", "0.5"]],
+    ["--min-confidence", { minConfidence: 0.5 }, ["--min-confidence", "0.5"]],
+  ];
+  const PLACES: [string, Record<string, unknown>, string[]][] = [["--list", { list: "pending" }, ["--list"]], ["--parts", { parts: "pending" }, ["--parts"]], ["--stale", { stale: 90 }, ["--stale"]]];
+  const BESIDE = (flag: string, place: string) => `${flag} goes with a run of the pass, and ${place} takes the pass's place, so ${flag} would be dropped without a word; pass one.`;
+  const besideWords = new Map<string, string>();
+  for (const [flag, o, argv] of [...RUN_FLAGS, ["--limit", { limit: 5 }, ["--limit", "5"]]] as [string, Record<string, unknown>, string[]][]) {
+    for (const [place, po, pargv] of flag === "--limit" ? PLACES.filter(([p]) => p === "--stale") : PLACES) {
+      cases.push([`${flag} beside ${place}`, { url: AT, ...po, ...o }, ["--url", AT, ...pargv, ...argv], {}]);
+      besideWords.set(`${flag} beside ${place}`, BESIDE(flag, place));
+    }
+  }
   // Every bound case is checked for its refusal words: counted, so one renamed past BOUND_WORDS' patterns is seen (review pass 2).
   const boundCases = cases.filter(([w]) => boundWords(w) !== undefined).length;
   ok(boundCases === 6, `consolidate's bound cases all meet BOUND_WORDS (${boundCases} of 6)`);
@@ -521,6 +546,8 @@ const FIRST_REFUSAL: Record<string, string> = {
     if (words) ok(cli.err.startsWith(words) && r.err.startsWith(words), `…refused for its bound, in the scanner's words (${JSON.stringify(cli.err.split("\n")[0].slice(0, 80))})`);
     const first = FIRST_REFUSAL[what];
     if (first) ok(cli.err.startsWith(first) && r.err.startsWith(first), `…refused first for ${JSON.stringify(first)}, on both doors: the order the numbers are read in (${JSON.stringify(cli.err.split("\n")[0].slice(0, 80))})`);
+    const beside = besideWords.get(what);
+    if (beside) ok(cli.err === `${beside}\n` && r.err === cli.err, `…refused in the words that name the flag and the place it would be dropped in, on both doors (${JSON.stringify(cli.err.split("\n")[0].slice(0, 90))})`);
     ok(r.code === 2 && cli.code === 2, `consolidate run() with ${what}: exit 2, as the CLI (${r.code}, ${cli.code})`);
     ok(r.out === cli.out && r.err === cli.err && r.err !== "", `…in the CLI's words, the whole of both streams (${JSON.stringify(cli.err.trim().split("\n")[0].slice(0, 90))}${r.err === cli.err ? "" : ` — run() said ${JSON.stringify(r.err.slice(0, 90))}`})`);
     ok(r.seen === 0 && cli.seen === 0 && !(r.out + r.err + cli.out + cli.err).includes(MARK), `…before connecting, and without the password (${r.seen}, ${cli.seen})`);
@@ -632,6 +659,22 @@ const FIRST_REFUSAL: Record<string, string> = {
   ok(reviewProblem({ parts: "pending", status: true })?.startsWith("--status reports on the pass, and --parts takes the pass's place") === true
       && reviewProblem({ parts: "pending", limit: 3 })?.startsWith("--limit is the pass's thought cap and goes with a run; --parts prints") === true,
      "…and the pass's report or its thought cap beside --parts");
+  // SMD-4611: the rest of a run's flags beside --list, --parts and --stale, each refused by its name and the place's,
+  // and --limit beside --stale; --limit beside a listing keeps its own words, and comes first.
+  const besideWrong = [...RUN_FLAGS.flatMap(([flag, o]) => PLACES.map(([place, po]) => [flag, place, reviewProblem({ ...po, ...o } as never)] as const)), ["--limit", "--stale", reviewProblem({ stale: 30, limit: 5 })] as const]
+    .filter(([flag, place, said]) => said !== BESIDE(flag, place)).map(([flag, place, said]) => `${flag} beside ${place} → ${said}`);
+  ok(besideWrong.length === 0 && reviewProblem({ list: "pending", limit: 5, follow: 15 })?.startsWith("--limit is the pass's thought cap") === true && reviewProblem({ parts: "all", limit: 5, k: 5 })?.startsWith("--limit is the pass's thought cap") === true,
+     `consolidate's reviewProblem refuses each of a run's flags beside --list, --parts and --stale, naming the flag and the place (${RUN_FLAGS.length * PLACES.length + 1} cases; wrong: ${besideWrong.join(" | ").slice(0, 400) || "none"})`);
+  // Admitted: a listing or --stale with none of them, or each absent, null or false; --workers, which every run reads
+  // (the pool, and a caller's client held to workers + 1); --stale 0, which is none; the flags with no review; and
+  // --min-sim beside --rejudge, which reads it (the candidate rule's floor), with a listing or --stale beside it.
+  const NONE = { follow: undefined, retryFailed: false, dump: undefined, workers: undefined, batch: undefined, ttl: undefined, heartbeat: undefined, timeout: undefined, k: undefined, minSim: undefined, minConfidence: undefined, limit: undefined };
+  const NULLS = { follow: null, retryFailed: null, dump: null, workers: null, batch: null, ttl: null, heartbeat: null, timeout: null, k: null, minSim: null, minConfidence: null, limit: null };
+  ok(PLACES.every(([, po]) => reviewProblem(po as never) === null && reviewProblem({ ...po, ...NONE } as never) === null && reviewProblem({ ...po, ...NULLS } as never) === null && reviewProblem({ ...po, workers: 3 } as never) === null)
+      && reviewProblem({ stale: 0, follow: 15, retryFailed: true, k: 5, workers: 3 }) === null && reviewProblem({ follow: 15, retryFailed: true, dump: "v.jsonl", workers: 3, batch: 2, ttl: 1200, heartbeat: 60, timeout: 30, k: 5, minSim: 0.5, minConfidence: 0.5, limit: 5 }) === null
+      && reviewProblem({ rejudge: ID, list: "stale", minSim: 0.5 }) === null && reviewProblem({ rejudge: ID, stale: 30, minSim: 0.5 }) === null
+      && reviewProblem({ rejudge: ID, list: "stale", k: 5 }) === BESIDE("--k", "--list") && reviewProblem({ accept: ID, parts: "pending", minSim: 0.5 }) === BESIDE("--min-sim", "--parts"),
+     "…and admits a listing or --stale with none of them, or each absent, null or false, with --workers, --stale 0, the flags with no review, and --min-sim beside --rejudge, which reads it; not another of them there, nor --min-sim beside a decision");
   // A caller's client: the narrow one, the handles, a keyed run or decision without a URL; never closed.
   let closed = false;
   const stub = (extra: Record<string, unknown> = {}) => Object.assign(() => { throw new Error("stub queried"); }, { options: { max: 3 }, close: async () => { closed = true; }, unsafe: () => { throw new Error("stub queried"); } }, extra);
@@ -664,9 +707,12 @@ const FIRST_REFUSAL: Record<string, string> = {
      `consolidate run() takes a --rejudge request beside a worker key and a client without a URL, and reads on, where a decision there is refused (${keyedRequest.slice(0, 30)}; a decision: exit ${keyedDecision.code})`);
   // A run that is not refused goes on to connect, to nothing: said as a row that fails, not as the suite's end.
   const checked = (o: Record<string, unknown>) => inProcess({ url: AT, check: true, follow: 60, ...o }).then((r) => r, (e: Error) => ({ code: -1, out: "", err: `threw: ${e.message}`, seen: -1 }));
+  // SMD-4611: `follow` beside a listing is refused first, as a run's flag the listing would drop; without it, check is.
   const checkedParts = await checked({ parts: "pending" }), checkedList = await checked({ list: "pending" });
-  ok([checkedParts, checkedList].every((r) => r.code === 2 && /check is a follower run's start/.test(r.err) && r.seen === 0),
-     `…and refuses check beside --parts as beside --list, before connecting (exit ${checkedParts.code}, ${checkedList.code}; ${checkedParts.seen + checkedList.seen} connection(s))`);
+  const checkedPartsAlone = await checked({ parts: "pending", follow: undefined }), checkedListAlone = await checked({ list: "pending", follow: undefined });
+  ok([checkedParts, checkedList].every((r) => r.code === 2 && /^--follow goes with a run of the pass, and --(parts|list) takes the pass's place/.test(r.err) && r.seen === 0)
+      && [checkedPartsAlone, checkedListAlone].every((r) => r.code === 2 && /check is a follower run's start/.test(r.err) && r.seen === 0),
+     `…and refuses check beside --parts as beside --list, before connecting: with follow, for follow first (exit ${checkedParts.code}, ${checkedList.code}, ${checkedPartsAlone.code}, ${checkedListAlone.code}; ${checkedParts.seen + checkedList.seen + checkedPartsAlone.seen + checkedListAlone.seen} connection(s))`);
   ok(takesThePassPlace({ parts: "pending" }, 0) && takesThePassPlace({ list: "all" }, 0) && takesThePassPlace({ accept: ID }, 0) && takesThePassPlace({ reject: ID }, 0) && takesThePassPlace({}, 1)
       && takesThePassPlace({ acceptPart: ID }, 0) && takesThePassPlace({ rejectPart: ID }, 0) && takesThePassPlace({ rejudge: ID }, 0) && !takesThePassPlace({ rejudge: null } as never, 0)
       && !takesThePassPlace({}, 0) && !takesThePassPlace({ parts: null, list: null, accept: null, reject: null, acceptPart: null, rejectPart: null } as never, 0),
@@ -674,6 +720,11 @@ const FIRST_REFUSAL: Record<string, string> = {
   // A null after is none, as every other option reads null: each listing reads on to its query.
   const nullAfterParts = await reads({ parts: "pending", after: null }), nullAfterList = await reads({ list: "pending", after: null });
   ok(nullAfterParts === "stub queried" && nullAfterList === "stub queried", `…and reads a null after as none, for --parts and for --list (${nullAfterParts.slice(0, 40)}; ${nullAfterList.slice(0, 40)})`);
+  // SMD-4611, review pass 1: --workers is read beside a listing and --stale too — a caller's client is held to workers
+  // and a spare — so it is admitted there: a caller with a client of max 2 lists by passing one worker.
+  const narrowListings: string[] = [];
+  for (const [, po] of PLACES) narrowListings.push(await reads({ ...po, sql: stub({ options: { max: 2 } }), workers: 1 }));
+  ok(narrowListings.every((r) => r === "stub queried"), `consolidate run() takes --list, --parts and --stale beside workers: 1 on a client of max 2, and reads on (${narrowListings.map((r) => r.slice(0, 40)).join("; ")})`);
   // A decision writes: an aborted signal stops it before anything opens, as it stops a run (review pass 1).
   const decisionAborted = await inProcess({ url: AT, accept: ID, signal: AbortSignal.abort() });
   ok(decisionAborted.code === 130 && decisionAborted.err === "\n  stopped before the decision was written: the caller's signal was aborted\n" && decisionAborted.seen === 0, `…while a decision under an aborted signal returns 130 before connecting, in words that name no pass (exit ${decisionAborted.code}, ${decisionAborted.seen} connection(s))`);
@@ -994,7 +1045,9 @@ for (const [engine, opts, words] of [
   ["extract-entities.ts", { url: AT, check: true }, "extract-entities.ts: check is a follower's start"],
   ["extract-entities.ts", { url: AT, check: true, follow: 5, dryRun: true }, "extract-entities.ts: check is a follower's start"],
   ["consolidate.ts", { url: AT, check: true }, "consolidate.ts: check is a follower run's start"],
-  ["consolidate.ts", { url: AT, check: true, follow: 5, list: "pending" }, "consolidate.ts: check is a follower run's start"],
+  ["consolidate.ts", { url: AT, check: true, list: "pending" }, "consolidate.ts: check is a follower run's start"],
+  // SMD-4611: follow beside a listing is a run's flag the listing would drop, refused before check.
+  ["consolidate.ts", { url: AT, check: true, follow: 5, list: "pending" }, "--follow goes with a run of the pass, and --list takes the pass's place"],
   ["reembed.ts", { url: AT, check: true, follow: 5, dryRun: true }, "reembed.ts: check is a follower's start"],
   ["retag.ts", { url: AT, check: true, job: "extract:x@p1" }, "retag.ts: --job names a re-tag pool"],
   ["retag.ts", { url: AT, job: "" }, "--job is empty"],

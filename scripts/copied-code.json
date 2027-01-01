@@ -83,14 +83,11 @@
     "scripts/podman-forwarding.ts": "12 | 1fd336e1e8 201c6edbf6 47fedaa2b0 47fedaa2b0 5dce40bda8 5dce40bda8 5e144196fc 5e144196fc 7bb9011506 7bb9011506 afe409c9f7 bd4e5f06b7",
     "scripts/suite-sections.ts": "8 | 004fb90d41 14334366cd 39a5cd8e9d 3c9b854220 74bdeb53da d10b36aa74 e45bca7b61 e7c777f5ac",
     "server-portable/consolidate-decide.ts": "18 | 1e3ee4c33d 2ee4ccfa2b 35f1cabf94 35f1cabf94 43cedca3d0 5824619a12 7e0c4e6948 a830d0f459 aa70c3a566 c76cf5fcf8 cbb58cad08 cbb58cad08 d10b36aa74 d10b36aa74 d238a686cf ee3fcde38a fa8f0b5cea fafbeab5e0",
-    "server-portable/consolidate.ts": "19 | 1c413ff085 2829ba72f6 2d691fceb2 377b74628b 3e7fb3ce1e 43cedca3d0 478f2faf49 5528579b52 5824619a12 682d76913e 8b577b8319 aa70c3a566 c76cf5fcf8 c7eef1999d ce292fd471 d10b36aa74 d238a686cf fa8f0b5cea ffb1429e04",
+    "server-portable/consolidate.ts": "13 | 2829ba72f6 377b74628b 3e7fb3ce1e 43cedca3d0 478f2faf49 5824619a12 682d76913e 8b577b8319 aa70c3a566 c76cf5fcf8 ce292fd471 d238a686cf fa8f0b5cea",
     "server-portable/core/schemas.ts": "12 | 3e3738c1c1 6558a3bbaa 6558a3bbaa 932c1ba90a 932c1ba90a aec6d282e4 cc68a56119 cc68a56119 e52a1813c4 e52a1813c4 e52a1813c4 e52a1813c4",
-    "server-portable/entities.ts": "6 | 1c413ff085 2d691fceb2 3eba9804cc 5528579b52 d10b36aa74 ffb1429e04",
     "server-portable/jobs.ts": "20 | 024432a1db 024432a1db 66120a88f2 70ce52b1d7 70ce52b1d7 782400cae4 782400cae4 bf7e211e70 c53764f40a c53764f40a d10b36aa74 d10b36aa74 def437a5d5 def437a5d5 df3982fd61 df3982fd61 e0585e78de f8eedfab76 f8eedfab76 fa8c037d1c",
-    "server-portable/metadata.ts": "10 | 03d9aba635 09b2c3b695 29576b54e2 377b74628b 478f2faf49 682d76913e 737f818299 aba74ec565 d0ea751adc ff181f9057",
     "server-portable/part-listing.ts": "6 | 3e6316440e 7f563aed96 a18f69bec8 a215fdb9f4 a95acc2a6a d10b36aa74",
     "server-portable/preflight/schema/passes.ts": "16 | 0891cabde1 127dc6f9d3 127dc6f9d3 20f4fbbf53 217879bfb0 217879bfb0 515bd10c86 515bd10c86 5d533ae742 5d533ae742 72f0914303 72f0914303 ab34c1475f ab34c1475f d10b36aa74 d10b36aa74",
-    "server-portable/priority-infer.ts": "10 | 03d9aba635 09b2c3b695 377b74628b 478f2faf49 682d76913e 737f818299 8a159048a0 aba74ec565 d0ea751adc de78590b24",
     "server-portable/render.ts": "16 | 1521a78ae4 1521a78ae4 48e35ce957 4ff7764ca6 4ff7764ca6 74d9cff895 74d9cff895 8126c218be 9494b0186c 9494b0186c ab0b78cf98 ab0b78cf98 bf40f2fc8d c000b03d24 c000b03d24 d5d89d07eb",
     "server-portable/store-sql.ts": "43 | 320ee40203 3e6316440e 3e6316440e 3e6316440e 3e6316440e 3e6316440e 3e6316440e 4467fc7b28 4467fc7b28 4467fc7b28 4467fc7b28 56282e4cce 56282e4cce 56282e4cce 56282e4cce 5d1233986f 73fbe60af2 75e1472539 76f71ec02a 7f563aed96 7f563aed96 7f563aed96 7f563aed96 7f563aed96 7f563aed96 856b61788c 8d4094280f a0ac62f5a2 a18f69bec8 a18f69bec8 a95acc2a6a a95acc2a6a b812dd7b1b d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 de07568dbe de07568dbe de07568dbe de07568dbe"
   }

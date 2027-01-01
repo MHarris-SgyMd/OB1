@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
+	import { reasonSaid, sideNamed } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import { ingestedNotice } from '../../../../server-portable/core/filter.ts';
 	import type { ActionData, PageData } from './$types';
@@ -17,6 +18,15 @@
 		const line = !w.name && !w.kind && !w.trust ? 'not recorded' : `${w.name || 'an unnamed key'} (${w.kind ?? 'kind not classified'}) · trust ${w.trust ?? 'not recorded'}`;
 		return w.captureOnly ? `${line} · a capture-only key’s text` : line;
 	};
+	/** A side's notice of outside text: its writer's trust, and none where the listing read no writer. */
+	const noticeOf = (s: Side) => (s.writer ? ingestedNotice({ trust: s.writer.trust }) : null);
+	/**
+	 * What a proposal's reason stands behind (SMD-4849): `Reason`, and where a side is outside text, that said before the
+	 * reason, naming the side, or either, in the settled parts page's words (reasonSaid, render.ts's proposalReasonLabel
+	 * for the tool's listing). The judge writes its reason after reading both thoughts and may repeat either, and the page
+	 * prints it above both sides, so it stood above the notice of the side it may repeat. Each side's notice stays on it.
+	 */
+	const reasonOf = (p: Proposal) => reasonSaid([{ label: 'older', ingested: noticeOf(p.older) !== null }, { label: 'newer', ingested: noticeOf(p.newer) !== null }]);
 	const decided = (p: Proposal) => p.status === 'accepted' || p.status === 'rejected';
 	/** A row's reject in its state's words: an accepted row's undoes the accept, a rejected row's replaces the reject. */
 	const rejectWords = (p: Proposal) => (p.status === 'accepted' ? 'Reject (undo the accept)' : p.status === 'rejected' ? 'Reject again' : 'Reject');
@@ -27,8 +37,8 @@
 	/** A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it. */
 	const refusalOf = (p: Proposal) => (form?.id === p.id ? form : null);
 	/**
-	 * A refusal said beside no row — none named, or one the page no longer lists (gone, decided since, moved past the
-	 * limit or out of the status) — is said at the top, with where to look and, where force waives it, "Accept anyway"
+	 * A refusal said beside no row — none named, or one the page no longer lists (gone, decided since, moved to another
+	 * page or out of the status) — is said at the top, with where to look and, where force waives it, "Accept anyway"
 	 * (review pass 1: it was dropped, the page looking as if nothing was asked).
 	 */
 	const unplaced = $derived(form?.error && !data.proposals.some((p) => p.id === form?.id) ? form : null);
@@ -45,8 +55,8 @@
 		<p class="text-sm" role="status" data-testid="review-done">{data.done}</p>
 	{/if}
 	{#if unplaced}
-		<!-- Where to look, but for a proposal gone: no filter lists that one (review pass 2); and only up to the page's 200. -->
-		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(proposal <span class="font-mono">{unplaced.id}</span> is not in this list; Status “all”, with How many up to 200, may show it){/if}</p>
+		<!-- Where to look, but for a proposal gone: no filter lists that one (review pass 2). The list is paged (SMD-3303). -->
+		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(proposal <span class="font-mono">{unplaced.id}</span> is not on this page: it may be on another page of this list, or under another status; Status “all” lists every proposal, most confident first, a page at a time){/if}</p>
 		{#if unplaced.id && unplaced.forceable}
 			<form method="POST" action={actionOf('accept')} data-testid="force">
 				<input type="hidden" name="id" value={unplaced.id} />
@@ -58,17 +68,20 @@
 		{/if}
 	{/if}
 
+	<!-- A GET form: its fields are the address, and a new filter starts at the first page (no cursor rides it, SMD-3303). -->
 	<form method="GET" action="{base}/proposals" onformdata={tidyForm} class="bg-bg-card border border-white/10 rounded-xl p-5 grid gap-3 sm:grid-cols-4 text-sm items-end" data-testid="filters" data-sveltekit-keepfocus data-sveltekit-noscroll>
+		<!-- Each menu's value on the select, not `selected` on an option: a choice the visitor made is kept by the browser
+		     over a changed attribute, so after Back the menu named another choice than the rows (SMD-4612). -->
 		<label class="flex flex-col gap-1">Status
-			<select name="status" onchange={apply} class="field">
-				{#each ['pending', 'accepted', 'rejected', 'stale', 'all'] as s (s)}<option value={s} selected={data.q.status === s}>{s}</option>{/each}
+			<select name="status" onchange={apply} class="field" value={data.q.status}>
+				{#each ['pending', 'accepted', 'rejected', 'stale', 'all'] as s (s)}<option value={s}>{s}</option>{/each}
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">Lineage pairs
-			<select name="lineage" onchange={apply} class="field">
-				<option value="any" selected={data.q.lineage === 'any'}>with the rest</option>
-				<option value="only" selected={data.q.lineage === 'only'}>only</option>
-				<option value="none" selected={data.q.lineage === 'none'}>left out</option>
+			<select name="lineage" onchange={apply} class="field" value={data.q.lineage}>
+				<option value="any">with the rest</option>
+				<option value="only">only</option>
+				<option value="none">left out</option>
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">How many<input name="limit" type="number" min="1" max="200" step="1" value={data.q.limit} class="field" /></label>
@@ -82,8 +95,12 @@
 		{#if !data.reviewersRead && data.proposals.some(decided)}
 			<p class="text-sm text-text-muted" data-testid="reviewers-unread">Who decided each row is not shown: this brain is short of migration 114.</p>
 		{/if}
-		{#if data.proposals.length === 0}
-			<p class="text-sm text-text-muted" data-testid="empty">No {data.q.status === 'all' ? '' : `${data.q.status} `}proposal{data.q.lineage === 'only' ? ' on a lineage pair' : data.q.lineage === 'none' ? ' off a lineage pair' : ''}.</p>
+		{#if data.cursorRefused}
+			<!-- A cursor the core refused (SMD-3303): said here, the list's first page below, not as the error page. -->
+			<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="cursor-refused">{data.cursorRefused}</p>
+		{:else if data.proposals.length === 0}
+			<!-- Past a cursor, an empty page is the list's end (its last rows decided or gone since), not an empty list. -->
+			<p class="text-sm text-text-muted" data-testid="empty">{data.first ? 'No more ' : 'No '}{data.q.status === 'all' ? '' : `${data.q.status} `}{data.first ? 'proposals' : 'proposal'}{data.q.lineage === 'only' ? ' on a lineage pair' : data.q.lineage === 'none' ? ' off a lineage pair' : ''}{data.first ? ' past this page' : ''}.</p>
 		{:else}
 			<!-- As the other lists': no preload (a thought's page is a logged `fetch`), and a full load. -->
 			<ol class="space-y-4" data-testid="proposals" data-sveltekit-preload-data="off" data-sveltekit-reload>
@@ -93,11 +110,12 @@
 						<div class="[overflow-wrap:anywhere]">
 							<span class="font-semibold">{p.confidence.toFixed(2)}</span> — {p.verdict}{#if p.lineage}<span class="ml-2 text-amber-300">lineage pair: one side derives from the other</span>{/if}
 						</div>
-						{#if p.reason}<div class="text-text-muted [overflow-wrap:anywhere]">Reason: {p.reason}</div>{/if}
+						{#if p.reason}<div class="text-text-muted [overflow-wrap:anywhere]" data-testid="reason">{reasonOf(p)}: {p.reason}</div>{/if}
 						{#each [['newer', p.newer], ['older', p.older]] as const as [label, s] (label)}
-							{@const notice = s.writer ? ingestedNotice({ trust: s.writer.trust }) : null}
+							{@const notice = noticeOf(s)}
 							<div class="pl-3 border-l border-white/10 space-y-0.5 [overflow-wrap:anywhere]">
-								<div class="text-text-muted">{label}{p.stands === label ? ' — stands' : ''} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''}</div>
+								<!-- The side's letter beside its name (SMD-5237): the reason above is the judge's or the writer's, who was asked about THOUGHT A, the older, and THOUGHT B. -->
+								<div class="text-text-muted">{sideNamed(label)}{p.stands === label ? ' — stands' : ''} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''}</div>
 								{#if notice}<div class="text-amber-300" role="note">{notice}</div>{/if}
 								<a class="hover:text-primary-light" href="{base}/thoughts/{s.id}">{s.line}</a>
 								{#if by(s)}<div class="text-xs text-text-muted">By: {by(s)}</div>{/if}
@@ -147,6 +165,13 @@
 					</li>
 				{/each}
 			</ol>
+		{/if}
+		{#if data.next || data.first}
+			<!-- SMD-3303: as the settled parts' pager, a link each: the address changes, so the page is read again. -->
+			<nav class="flex flex-wrap gap-4 text-sm" aria-label="Pages" data-testid="pages">
+				{#if data.first}<a href={data.first} class="hover:text-primary-light underline" data-testid="first">First page</a>{/if}
+				{#if data.next}<a href={data.next} rel="next" class="hover:text-primary-light underline" data-testid="next">Next page</a><span class="text-text-muted" data-testid="remaining">{data.remaining.toLocaleString('en-US')} more follow{data.remaining === 1 ? 's' : ''}</span>{/if}
+			</nav>
 		{/if}
 	</div>
 </section>

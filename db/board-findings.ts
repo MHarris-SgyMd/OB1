@@ -123,8 +123,9 @@ import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
 import { describeEnv, loadEnv } from "./env.ts";
 import { linearClient, strict, type Gql } from "./linear-api.ts";
 import { stripAutolinks } from "./ingest-linear.ts";
-import { egressRefusal } from "./worker-bootstrap.ts";
+import { egressRefusal, unparsedRemedy } from "./worker-bootstrap.ts";
 import { ago, FINDING_OUTCOMES_SQL, findingOutcome, findingRows, findingsLine, findingsValue, UNANSWERED_AFTER_DAYS, type FindingRow } from "../server-portable/brain-info.ts";
+import { proposalVerdictSaid, VERDICT_UNKNOWN_WORDS } from "../server-portable/proposal-verdict.ts";
 import { mayLeaveBox, resolveEgressPolicy, type EgressDecision, type EgressEnv, type EgressPolicy, type EgressSubject, type EgressTerm, type EgressUnit } from "../server-portable/egress.ts";
 
 export const DEFAULT_CAP = 5;
@@ -163,7 +164,7 @@ export type Finding = {
   /** The pair in the database's order: a < b. */
   a: string;
   b: string;
-  /** A proposal's verdict: newer_supersedes_older, older_supersedes_newer or conflict_undirected. */
+  /** A proposal's verdict: newer_supersedes_older, older_supersedes_newer or conflict_undirected, each read through proposal-verdict.ts's PROPOSAL_VERDICT_SAID; any other is a verdict this server does not know. */
   verdict: string | null;
   confidence: number | null;
   reason: string | null;
@@ -245,10 +246,14 @@ const reasonSpan = (s: string) => {
 /** One finding's bullet; `rows` the row pairs a collapsed relation stands for, `against` those read the other way round. */
 export function findingLine(f: Finding, rows = 1, against = 0): string {
   if (f.kind === "proposal") {
-    const says = f.verdict === "newer_supersedes_older" ? `**${f.newer} outdates ${f.older}**`
-      : f.verdict === "older_supersedes_newer" ? `**${f.older} outdates ${f.newer}**`
+    // The side that stands, from the replies' one table of verdicts (SMD-4826): a verdict outside the store's three
+    // is said to be one this server does not know, where the else branch read it as the conflict with no direction.
+    const said = proposalVerdictSaid(f.verdict);
+    const says = said === null ? `**${f.newer} and ${f.older}**, judged with ${VERDICT_UNKNOWN_WORDS}`
+      : said.stands === "newer" ? `**${f.newer} outdates ${f.older}**`
+      : said.stands === "older" ? `**${f.older} outdates ${f.newer}**`
       : `**${f.newer} and ${f.older} conflict** (which outdates which is undecided)`;
-    const decide = f.verdict === "conflict_undirected"
+    const decide = said !== null && said.stands === null
       ? `\`cd db && bun consolidate.ts --accept ${f.id} --direction newer|older\``
       : `\`cd db && bun consolidate.ts --accept ${f.id}\``;
     const reason = f.reason?.trim() ? `: ${reasonSpan(f.reason)}` : "";
@@ -377,6 +382,15 @@ export function findingGate(policy: EgressPolicy): (body: string) => EgressDecis
 }
 
 export const ALLOW_HINT = "name the findings in OB1_EGRESS_ALLOW (type:board-finding), or set OB1_EGRESS_POLICY";
+
+/**
+ * What a refused comment, or the findings refused wholesale, advise under this policy: ALLOW_HINT, or, under a policy
+ * that did not parse, which no term passes until it does, unparsedRemedy's text (SMD-5749). Linear's endpoint is never
+ * local, so no local knob is named.
+ */
+export function findingHint(policy: Pick<EgressPolicy, "problems">): string {
+  return unparsedRemedy(policy) ?? ALLOW_HINT;
+}
 
 /**
  * The policy without the findings' own allow terms — for a caller judging
@@ -630,6 +644,8 @@ export type PostOptions = {
   stopped?: () => boolean;
   /** Print a refused comment's whole text (the CLI); a loop prints one line a pair. */
   showRefused?: boolean;
+  /** What each comment not posted advises: the gate's policy's findingHint (SMD-5749); ALLOW_HINT when not given. */
+  hint?: string;
   /**
    * The identifiers the board lists now — board-sync's census of this pass.
    * Given, a pair with a ticket off it (deleted in Linear, or moved out of
@@ -670,7 +686,7 @@ export async function postFindings(opts: PostOptions): Promise<FindingsReport> {
   let left = Math.max(0, opts.cap - postedBefore);
   const refuse = (on: string, reason: string, body: string) => {
     report.refused++;
-    warn(`  not posted on ${on}: ${reason} — ${ALLOW_HINT}${opts.showRefused ? `. The comment:\n${indent(body)}` : ""}`);
+    warn(`  not posted on ${on}: ${reason} — ${opts.hint ?? ALLOW_HINT}${opts.showRefused ? `. The comment:\n${indent(body)}` : ""}`);
   };
   for (const [n, g0] of groups.entries()) {
     if (opts.stopped?.()) { report.notReached += groups.length - n; break; }
@@ -810,7 +826,8 @@ export async function findingsStep(sql: SQL, env: Record<string, string | undefi
   if (!key) return { off: "LINEAR_COMMENT_API_KEY is not set" };
   const policy = resolveEgressPolicy(env as EgressEnv);
   const blanket = egressRefusal(LINEAR_ENDPOINT, policy, FINDING_UNITS);
-  if (blanket) return { off: `the egress gate refuses every comment: ${blanket} — ${ALLOW_HINT}` };
+  const hint = findingHint(policy);
+  if (blanket) return { off: `the egress gate refuses every comment: ${blanket} — ${hint}` };
   // A dry run records nothing, so board-sync's --dry-run needs the reads alone (review pass 3).
   const schema = await findingsSchemaProblem(sql, { write: !opts.dryRun });
   if (schema) return { off: schema };
@@ -822,7 +839,7 @@ export async function findingsStep(sql: SQL, env: Record<string, string | undefi
     banner,
     step: {
       run: async ({ dryRun, stopped, board }) => {
-        const r = await postFindings({ sql, gql: dryRun ? null : gql, cap, dryRun, gate, stopped, board });
+        const r = await postFindings({ sql, gql: dryRun ? null : gql, cap, dryRun, gate, stopped, board, hint });
         console.log(summaryLine(r, cap, dryRun));
         return r.failed.length ? 1 : 0;
       },
@@ -933,7 +950,7 @@ async function main(): Promise<never> {
     const key = process.env.LINEAR_COMMENT_API_KEY?.trim();
     // Refused wholesale, or a dry run: print what would be posted, post nothing.
     if (dryRun || blanket) {
-      if (blanket && !dryRun) console.error(`  Nothing will be posted: ${blanket} — ${ALLOW_HINT}. What would be posted is printed instead.`);
+      if (blanket && !dryRun) console.error(`  Nothing will be posted: ${blanket} — ${findingHint(policy)}. What would be posted is printed instead.`);
       const r = await postFindings({ sql, gql: null, cap, dryRun: true, gate: findingGate(policy), showRefused: true });
       console.log(summaryLine(r, cap, true));
       return 0;
@@ -943,7 +960,7 @@ async function main(): Promise<never> {
       return 2;
     }
     const gql = linearClient(key, fetch, { timeoutMs: LINEAR_TIMEOUT_MS });
-    const r = await postFindings({ sql, gql, cap, dryRun: false, gate: findingGate(policy), showRefused: true });
+    const r = await postFindings({ sql, gql, cap, dryRun: false, gate: findingGate(policy), showRefused: true, hint: findingHint(policy) });
     console.log(summaryLine(r, cap, false));
     return r.failed.length ? 1 : 0;
   });

@@ -41,8 +41,17 @@ import { decideEntities, type DecideFn } from "./hybrid-extract.ts";
 import { classifyGenre, presignalGenre, type ChooseFn } from "./genre.ts";
 import { extractMetadata } from "./metadata.ts";
 import { citedIn, DUE_ONLY_LEVEL, flooredIn, forWriter, INFER_PROMPT, INFER_PROMPT_VERSION, inferPriority, inferredStatement, INFERRED_CEILING, modelDay, negatedIn, quotedIn, readAnswer, resolveDue } from "./priority-infer.ts";
+import { quietPort } from "./test-support.ts";
 
 const { assert, report } = createAssert();
+
+// A port nothing listens on, for a row that meets a refused connection: a
+// port read from a `port: 0` server and stopped was free for the next stub
+// (SMD-5359), and the misconfiguration row's plain-HTTP stub was once given
+// its embeddings' "closed" port, so the capture was refused at its embedding
+// call instead. quietPort's is below the kernels' ranges for port 0, so no
+// stub of the suite's can be given it, and a row may still bind it later.
+const closedNow = quietPort;
 
 console.log("\n[1] Every canonical type passes through untouched");
 {
@@ -119,12 +128,55 @@ console.log("\n[5b] displayDate maps NULL and no-ISO-form timestamps for the too
   assert(displayDate("0044-03-15T00:00:00+00:00 BC") === "0044-03-15T00:00:00+00:00 BC",
          "a value with no ISO form passes through unchanged, as isoTimestamp keeps it");
   const finite = displayDate("2026-01-15T10:00:00Z");
-  assert(finite !== null && !/1970|Invalid/.test(finite) && finite === new Date("2026-01-15T10:00:00Z").toLocaleDateString(),
-         `a finite timestamp becomes the locale date (${finite})`);
+  assert(finite === "2026-01-15" && thoughtTitle("x", "2026-01-15T10:00:00Z") === "2026-01-15 - x",
+         `a finite timestamp becomes its UTC day, YYYY-MM-DD, in a title too (SMD-5309; ${finite})`);
   // Teeth: the fix bans FABRICATION from NULL, not the value 0. A row genuinely
   // dated at the epoch still renders as the epoch.
-  assert(displayDate("1970-01-01T00:00:00.000Z") === new Date(0).toLocaleDateString(),
+  assert(displayDate("1970-01-01T00:00:00.000Z") === "1970-01-01",
          "a genuine epoch timestamp still renders — the null case is the only one suppressed");
+  assert(displayDate("2026-12-14 12:28:03.342+00") === "2026-12-14" && displayDate("+275760-09-13T00:00:00.000Z") === "+275760-09-13",
+         "Postgres's text of a time is its UTC day, and an extended year keeps its sign, as store.ts isoDay gives them");
+}
+
+console.log("\n[5c] A reply's day is the UTC date of the instant, whatever the server's zone (SMD-5309)");
+{
+  // The day was the locale date in the server's zone: a settled part's block
+  // opened `[accepted 12/14/2026]`, or `12/15/2026` under Pacific/Auckland, above
+  // its own `decided at: 2026-12-14T12:28:03.342Z`. A child per zone, as TZ is
+  // read when a process starts; one ahead of UTC, whose locale date of AT is the
+  // 15th, and one behind it, whose locale date of THEN is the 12th.
+  const AT = "2026-12-14T12:28:03.342Z", THEN = "2026-12-13T04:00:00.000Z";
+  const script = [
+    `const { displayDate, thoughtTitle } = await import(${JSON.stringify(`${import.meta.dir}/thoughts.ts`)});`,
+    `const { partBlock } = await import(${JSON.stringify(`${import.meta.dir}/render.ts`)});`,
+    `const { normalisePart } = await import(${JSON.stringify(`${import.meta.dir}/part-listing.ts`)});`,
+    `const AT = ${JSON.stringify(AT)}, THEN = ${JSON.stringify(THEN)}, P = "00000000-0000-4000-8000-000000005309", Q = "00000000-0000-4000-8000-00000000530a";`,
+    `const block = partBlock(normalisePart({ id: P, status: "accepted", holder: "older", statement: "s", shown_by: "t", word: "updates", word_group: "done_or_settled", reason: "r", judge_key: "consolidate:a+b@p4d6",`,
+    `  judged_at: THEN, reviewed_at: AT, review_note: null, reviewed_by: "op", reviewed_by_agent: true, reviewed_by_kind: "operator", reviewed_by_kind_now: "operator",`,
+    `  older_id: P, older_created_at: THEN, older_head: "", newer_id: Q, newer_created_at: AT, newer_head: "" }), 1);`,
+    `console.log(JSON.stringify({ locale: [AT, THEN].map((t) => new Date(t).toLocaleDateString()), days: [displayDate(AT), displayDate(THEN)], title: thoughtTitle("x", AT), block }));`,
+  ].join("\n");
+  const zones = ["UTC", "Pacific/Auckland", "Pacific/Honolulu"];
+  const said = zones.map((TZ) => {
+    const child = Bun.spawnSync([process.execPath, "-e", script], { env: { ...process.env, TZ }, stdout: "pipe", stderr: "pipe" });
+    try { return JSON.parse(child.stdout.toString()) as { locale: string[]; days: string[]; title: string; block: string }; }
+    catch { return { locale: [], days: [], title: "", block: `exit ${child.exitCode}: ${child.stderr.toString().trim().slice(-300)}` }; }
+  });
+  const [utc, ahead, behind] = said;
+  const lines = utc.block.split("\n");
+  const decidedAt = lines.find((l) => l.startsWith("   decided at: "))?.slice("   decided at: ".length) ?? "";
+  // Teeth: each child ran in its zone, where the locale date names another day.
+  assert(ahead.locale[0] !== utc.locale[0] && behind.locale[1] !== utc.locale[1],
+         `each child reads its zone: the locale dates differ from UTC's (${said.map((s) => s.locale.join(" ")).join("; ")})`);
+  assert(said.every((s) => s.days.join() === "2026-12-14,2026-12-13" && s.title === "2026-12-14 - x"),
+         `each instant's day is its UTC date in every zone (${said.map((s) => s.days.join(" ")).join("; ")})`);
+  assert(decidedAt === AT && lines[0].startsWith(`1. [accepted ${decidedAt.slice(0, 10)}] `)
+      && lines.includes(`   older (A) [${THEN.slice(0, 10)}] holds the statement: no longer in its text: «s»`)
+      && lines.includes(`   newer (B) [${AT.slice(0, 10)}] shows it: no longer in its text: «t»`)
+      && lines.some((l) => l.endsWith(` — judged by consolidate:a+b@p4d6 on ${THEN.slice(0, 10)}`)),
+         `a settled part's block gives each day as the date part of the instant's ISO time, its decision's as its own decided at: line's (${lines[0]})`);
+  assert(said.every((s) => s.block === utc.block),
+         `the block is the same under ${zones.join(", ")} (${said.map((s) => s.block.split("\n")[0]).join("; ")})`);
 }
 
 console.log("\n[6] Citation URLs join cleanly whatever the base looks like");
@@ -1114,7 +1166,6 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   }
   // A port nothing listens on, taken just before it is dialled: one taken
   // earlier may be another process's by then (review pass 3: a 404 answered).
-  const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   let thrown: unknown;
   try { await extractMetadata("x", { kind: "capture" }, resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${closedNow()}/v1`, OB1_LLM_LOCAL: "1" })); } catch (e) { thrown = e; }
   assert((thrown as { code?: string } | undefined)?.code === "ECONNREFUSED", `a closed port: extractMetadata throws the runtime's error, as before (${String(thrown)})`);
@@ -1213,7 +1264,8 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   // carries vector_failed, and the reply names the EMBEDDINGS endpoint, not
   // the chat one (review pass 1: every other test used one base for both).
   const embedPort = closedNow();
-  const chatPort = closedNow();
+  let chatPort = closedNow();
+  while (chatPort === embedPort) chatPort = closedNow();
   const written: Record<string, any>[] = [];
   const store = { textForgottenAt: async () => null, captureThought: async (args: Record<string, unknown>) => { written.push(args); return { id: "00000000-0000-4000-8000-0000000000b1", existed: false }; } };
   const ctx = createContext({
@@ -1234,11 +1286,16 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   // A chat failure that is no outage — TLS spoken to a plain-HTTP port, a
   // misconfiguration (Bun: EPROTO) — still fails the capture, and nothing is
   // written (review pass 2: no test showed the chat catch rethrowing).
+  // Its embeddings answer, from a stub of its own held open beside `plain`, so
+  // `plain` can't be given their number, and no closed port's number reaches
+  // the row (SMD-5359: `plain` was once given `embedPort`'s, and the capture
+  // was refused at its embedding call, before the chat call the row tests).
   const plain = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}") });
+  const embeds = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ data: [{ embedding: [0.1, 0.2, 0.3, 0.4] }] }) });
   try {
     const written2: unknown[] = [];
     const ctx2 = createContext({
-      env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embedPort}/v1`, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
+      env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embeds.port}/v1`, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_DIM: "4", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
       store: async () => ({ textForgottenAt: async () => null, captureThought: async (args: unknown) => { written2.push(args); return { id: "00000000-0000-4000-8000-0000000000b2", existed: false }; } }) as never,
       door: "test",
     });
@@ -1286,6 +1343,7 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
     }
   } finally {
     plain.stop(true);
+    embeds.stop(true);
   }
 
   // A search the provider does not answer for (SMD-2891): the store is asked
@@ -1394,7 +1452,6 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
 console.log("\n[14] The vector mender (SMD-2889): a vectorless row gets its vector through update_thought with the stamp it read; two outages in a row stop the tick, and two such ticks running are the provider away; the gate is asked the question the row's writer asked; a failing row is held for doubling sweeps and holds back nothing; a tick acts only under the leader lock");
 {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   // A provider that answers an embedding of the configured width; `bad` texts
   // get the status they map to, and a `hook` runs before each answer.
   const bad = new Map<string, number>();
@@ -2514,7 +2571,11 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // One implementation (SMD-4529): the text the check reads and the text the map is made from are the same steps,
   // the map carried or not; each folded character's range lies in order; and the steps read a text as oneLine and the
   // plain folds did before they were one (final sigma, a capital dotted I, every break and control oneLine takes).
-  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", ...openers.map(([t]) => t)];
+  // SMD-5257: what oneLine drops as no reply's to quote (zero-width, tag, private-use characters, a joiner in a Latin
+  // word) beside the joiners it keeps (an emoji's, a Persian word's, a Hindi one's), by code point.
+  const cp = (...points: number[]) => String.fromCodePoint(...points);
+  const hiddenText = `Har${cp(0x200b)}bour${cp(0xe0069, 0xe007f)} sur${cp(0x200d)}vey ${cp(0xf0000)}closed${cp(0x2060, 0xfeff)}, a family ${cp(0x1f468, 0x200d, 0x1f469)} and ${cp(0x645, 0x6cc, 0x200c, 0x62e)} and ${cp(0x915, 0x94d, 0x200d, 0x937)} ${cp(0x200c)}`;
+  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", hiddenText, ...openers.map(([t]) => t)];
   const oldPlain = (t: string) => oneLine(t).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
   const mapsAgree = foldBank.every((t) => {
     const f = foldForQuote(t);
@@ -3278,7 +3339,6 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
 console.log("\n[16] The provider's state (SMD-2890): a change is one line, an outage keeps its start; a local endpoint is re-probed while it does not answer and not after; with the knob off, once at start; a hosted one is not probed; an outage only a call can see is probed by a call; a probe ends only what it can see, never overlaps and stops when told; a late outage is passed over; preflight's start-degraded rule");
 {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(25); return ok(); };
   // The loop's clocks at a test's length (SMD-4715). Production re-probes
   // every whole second at the least and bounds a probe at 2.5 s; the loop's
@@ -4731,7 +4791,8 @@ console.log("\n[18] The priority a text states (SMD-3670): a due phrase resolved
   // (review pass 1), and is of one that cannot (review pass 2); a fault
   // stating it, or a chat endpoint that refuses the connection, never fails the capture.
   const calls = { infer: 0, tags: 0 };
-  const closedPort = (() => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; })();
+  // Not a port read from a stopped `port: 0` server, which the chat stub just below could be given (SMD-5359).
+  const closedPort = closedNow();
   const chat = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
     const b = await req.json() as { messages: { content: string }[] };
     const isInfer = b.messages[0].content === INFER_PROMPT;

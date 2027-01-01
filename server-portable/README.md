@@ -111,12 +111,68 @@ search as arm `literal` (migration 106). The provider's other answers refuse
 the search `EMBEDDING_PROVIDER_ERROR`, final, as a capture's do (SMD-2892) —
 `search_thoughts`, `search` and `plan_context` alike.
 
+The **run sweep** (`core/run-sweep.ts`, SMD-5501) is the REST core's loop that
+closes each run of a plugin workflow that nothing else closed, and deletes
+closed runs' rows past retention. It starts with `api.ts` wherever
+`DATABASE_URL` is set, on a brain that runs no workflow too, and has no
+switch. Every 5 s, counted from the end of the tick before, under an advisory
+lock of its own (`ob1:run-sweep`), it closes each open run past its deadline
+(so some seconds after it: 7.2 s at the latest in a soak of 2,843): `unavailable` where the run never
+fetched its input, `outcome_unknown` where it did, with the code
+`DEADLINE_PASSED`. A run with a call still in flight is left until that call
+ends. A server that is stopped says at once what the tick in flight has
+closed so far and begins no further close and no deletion; the close in hand is given a
+tenth of a second to end and be said, and may go unsaid past that. A
+deletion in flight at the stop that outlasts that moment runs to its end in the database, unsaid, and
+holds the sweep's lock until it does, so the next server's first tick can
+find the lock taken and sweep at its second. The runs the stopped tick left
+open are closed after the restart. Two seconds after the server starts, and hourly after, it deletes the
+rows of runs closed more than `OB1_RUN_RETENTION_DAYS` ago (7 unless set).
+The setting is read once, at start: a new value takes effect at the next
+restart, whose first tick deletes on it. A value that does not read (`0`,
+`off`, `365d`, a number over 3650) deletes nothing until it is set right, and
+the server says so at start, as preflight's `run retention` row does.
+
+What it logs, and never a run's id. A tick that closes or deletes says so,
+so a stack losing runs steadily has a line a tick; every other line is said
+when its state begins or changes, not at each tick:
+
+| Line begins | What it means | What to do |
+| --- | --- | --- |
+| `run sweep: closed N runs past the deadline that nothing else had closed` | Runs whose request was lost, whose coordinator or n8n went away, or which no request waited on, closed at their deadline. | Nothing. Many of them on a stack that serves workflows means runs are being lost upstream: look at the coordinator and n8n. |
+| `run sweep: N runs past the deadline have a call still in flight` | A call begun before the deadline is still running (a slow model call); the run closes at the first tick after it ends. Said when it begins, not again while it lasts. | Nothing, unless it never clears: then find the call (`SELECT pid, state, query_start FROM pg_stat_activity WHERE query LIKE '%coordinator_runs r LEFT JOIN%' AND state = 'idle in transaction'`). |
+| `run sweep: N runs past the deadline could not be closed` | A close threw; the line carries the first error. | Read the error. The runs are `SELECT encode(id_sha256, 'hex'), plugin, declaration, deadline FROM coordinator_runs WHERE state = 'open' AND deadline < now()`. |
+| `run sweep: deleted N run rows closed more than D days ago` | Retention. | Nothing. |
+| `run sweep: the closed runs' rows past retention could not be deleted` | The deletion failed, or was not asked because the role lacks `DELETE` on `coordinator_runs` (the line says which); it is tried again in an hour. | Where the line names the role's missing `DELETE`, grant the `runs` group whole (`db/README.md`, "Grants for a capturing role"). Otherwise read the error in the line. |
+| `run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables` | The role was never given the `runs` group, which a plain `--grant` leaves out, or holds part of it (the read alone, say). Not a fault on a server that serves no plugin workflow: it has no run to close. It looks again every 5 minutes. | Nothing, or grant the group if this REST core is to serve workflows (the line gives the command), and restart it: a running server takes up to 5 minutes to see the grant, and sweeps nothing meanwhile. |
+| `run sweep: the runs' tables can be swept now` | A server that was idle found the tables, or the grant, at one of its looks. | Nothing. |
+| `run sweep: idle — this database lacks one or both of the runs' tables` | Migration 180 is not applied, or one of its two tables is gone. It looks again every 5 minutes. | Run the migrator. |
+| `run sweep: the tick failed: …; tried again in N s` | The database did not answer, or refused; the wait doubles to at most 320 s and is 5 s again once a tick runs. | Read the error. |
+| `run sweep: the leader lock was not let go` | A pooler in statement or transaction mode sits between the server and Postgres. | Point `DATABASE_URL` at Postgres itself. |
+
+Nothing opens a run outside the suites yet (SMD-5503), so on a brain today
+the sweep's silence, or its one idle line, is what to expect. A retention
+value that does not read is said once at start, before any of these lines:
+`OB1_RUN_RETENTION_DAYS="…" is not a whole number of days from 1 to 3650; no
+closed run's row is deleted until it is`. Where two REST cores share a
+database, each tick is made by whichever takes the lock, so the lines can be
+in either server's log.
+
+A call that never ends keeps its run open. Once the query above has found
+it, `SELECT pg_terminate_backend(<pid>)` ends its hold: the call is answered
+`RUN_HOLD_LOST`, what it had still to write may yet be written, and the run
+closes at the next tick.
+
+Nothing shows counts of runs yet: `brain_info` reads none. Until it does,
+`SELECT state, count(*) FROM coordinator_runs GROUP BY state`.
+
 The **vector mender** (`core/mend.ts`, SMD-2889) is what gives a thought with
 no vector its vector, by itself — one the provider did not answer for, one the
 gate refused, or one an import wrote bare. The REST core runs one (`api.ts`;
 `index.ts` did too until SMD-2287 PR 6b), every `OB1_VECTOR_MEND_INTERVAL` seconds (60 unless set, 1 to 86400;
 `0` or `off` for none), and a tick acts only while it holds a Postgres advisory
-lock (`ob1:vector-mender`) taken on a connection of its own, never the pool's,
+lock (`ob1:vector-mender`) taken on one connection apart from the pool's, which
+the run sweep's lock and work share (above),
 so one tick acts at a time across replicas. Each server
 keeps its own cursor, holds and log; the lock only takes turns, so a brain's
 two servers mend up to 8 rows a tick each (16 an interval), and a held row is
@@ -922,7 +978,7 @@ up. `bun api.ts` serves it on `PORT` (default 8000).
 Required in every environment:
 
 ```
-MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
+MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read at its report of a run's end alone, and needed by no stack until the coordinator dispatches runs; SMD-5501) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
 DATABASE_URL                 the brain's postgres:// connection string — the SQL store, the default
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
@@ -932,7 +988,7 @@ was read in its place while it was unset, so a box that also ran a vendored
 server on the SQL shim could set one name for both; the alias went with the
 shim (SMD-3216, SMD-4739 part 2).
 
-Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
+Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above), `OB1_RUN_RETENTION_DAYS` (whole days the REST core keeps a closed run's row, 1 to 3650; default 7: its run sweep, `core/run-sweep.ts`, closes each run of a plugin workflow that nothing else closed, at its deadline, and deletes a closed run's row this long after, and a value it cannot read deletes nothing, which the server says at start; SMD-5501, `docs/brain-coordinator.md`) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
 
 On a container these are ordinary environment variables.
 
@@ -1279,10 +1335,12 @@ whole before `db/threads.ts` has linked it.
     its `place` marked.
   - **Paging.** `limit` thoughts a page, 1–100, default 20. A thread with more carries a `cursor`, which is passed back
     as `after` with the same key.
-  - **Each member** carries its id, title, time and place. A superseded member carries `supersededBy` and stays in its
-    thread, which keeps its history. A board ticket's own row — board-sync's (`metadata.source` `linear`, which no key
-    may write), and the ticket's head row (068's `ob1_ticket_head`; board-sync chains a ticket's older rows under it) —
-    carries `ticket`, its status as that row records it: the row is rewritten in place, so it keeps its first place.
+  - **Each member** carries its id, title, `trust`, time and place. The text marks an outside text's title
+    (`trust` `ingested`) `[ingested]`, before its quotes, as the `relations` read marks a related thought's (SMD-4151).
+    A superseded member carries `supersededBy` and stays in its thread, which keeps its history. A board ticket's own
+    row — board-sync's (`metadata.source` `linear`, which no key may write), and the ticket's head row (068's
+    `ob1_ticket_head`; board-sync chains a ticket's older rows under it) — carries `ticket`, its status as that row
+    records it: the row is rewritten in place, so it keeps its first place.
   - **Linked threads.** A ticket's thread names the threads its ticket's board links reach (`linked`): from 053's
     `linear` links in either direction, `parent`, `child`, `blocks`, `blocked_by` or `relates_to`, each with how many
     thoughts its thread holds. The first 50 are shown, and `linkedMore` says when there are more. No thread runs across
@@ -1293,9 +1351,10 @@ whole before `db/threads.ts` has linked it.
   - **MCP's value** carries a ticket's, pull request's or version's key. A phrase key, the judge model's words, rides
     the text alone.
 - **`fetch`** carries `threads` where the thought stands in a thread: each one's key, the thought's place and the
-  thread's size, and the member it continues (`continues`) and the one that continues it (`continuedBy`), each labelled
-  when superseded. It is `threads: null` when they couldn't be read, such as for a role without `thought_facets`, and
-  the log says why.
+  thread's size, and the member it continues (`continues`) and the one that continues it (`continuedBy`), each with its
+  title and `trust` and labelled when superseded. Over MCP an outside text's title is marked `[ingested]`, as its
+  `relations` titles are (SMD-4151). It is `threads: null` when they couldn't be read, such as for a role without
+  `thought_facets`, and the log says why.
 
 The `thread` read reads `thought_facets` and 068's `ob1_ticket_head`, as `prefer_current` does: a role without SELECT on
 either faults it, the error naming the table.
@@ -1485,7 +1544,9 @@ dry-run preview mutates nothing, so it stamps none:
 Each is mirrored by a keyed **`POST`** — `POST /worker-retry-failed`,
 `POST /worker-release-leases` and `POST /worker-run` — with the args in the JSON body,
 gated by a **write** key (stricter than the read routes; a read/capture/no key gets the
-bodiless `ok`).
+bodiless `ok`). A body that is there and is no JSON object, or that could not be read, is
+refused 400 `REFUSED_MIRROR_BODY` and nothing runs; no body, or white space alone, is no
+arguments (SMD-4461).
 
 ## Forgetting a thought (SMD-1723)
 
@@ -3140,6 +3201,82 @@ alike:
   each; every remedy naming a file that holds one of those bodies names 188 after
   everything, 187 included.
 
+### Upstream entries (SMD-3895 PR 2)
+
+Where a thought's content came from (migration 190): its upstream entries, each a kind
+(`url`, `document`, `dataset`, `instrument`, `import` or `thought`), a ref, and where
+given a version and when it was observed. An argument writes them and two tools read
+and close them, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `capture_thought`'s `upstreams` | `POST /v1/thoughts`, in the body | capture (a capture-only key: no `thought` or `import` entry) | the capture's value with `upstreams`: record_thought_upstreams's answer or the server's UNAVAILABLE, or null when none was sent or a client_key matched a thought holding other text |
+| `update_thought`'s `upstreams` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `upstreams`; `upstreamsOnly` when it came alone (or beside `support` alone) |
+| `thought_upstreams` | `GET /v1/thoughts/{id}/upstreams` | read | `{thoughtId, found, forgottenAt, entries, history, more}` |
+| `withdraw_upstream` | `POST /v1/upstreams/{id}/withdraw`, `reason` in the body | write | `{outcome: withdrawn \| nothing_to_withdraw, entry}` |
+
+- **The status is the brain's.** `asserted` for any key's word, an `import` entry
+  naming the thought's own source row too; `unknown` for a write naming no key;
+  `verified` only for the brain's own import entry, which its importers write. A status
+  the caller sends that differs is kept beside it (`askedStatus`).
+- **Each key owns its set**, read by its agent id, or by its name where none was
+  recorded (a new key given an old key's name takes none of the entries the old key's agent id wrote). Sent again the same in
+  every field (kind, ref, version, `observed_at`, the status asked), an entry is kept;
+  one the key no longer sends is closed `replaced`; another key's entries are never
+  touched; an empty list closes the key's open ones. `withdraw_upstream` closes one
+  entry, `withdrawn` (into the history) or `unavailable` (kept among the thought's
+  upstreams, marked, and in the key's set: sent again, it stays so; it cannot be
+  reopened): an operator key any, any other key its own and never the brain's own
+  (`REFUSED_UPSTREAM_NOT_YOURS`,
+  403, naming the writer and whether the entry is the brain's own, the reply saying how to record the source in one's own set).
+- **A verified import is the brain's own**, one per source and in no key's set: the
+  import path (the board sync and the importers) writes it from the thought's source
+  row, closes one that no longer matches, on this thought or on one a take left, and
+  never re-creates one an operator withdrew or marked unavailable, of that source at that
+  hash on that thought (a new hash is a new entry, and so is a take of the source to
+  another thought); one it replaced itself is written again when the source comes back
+  to that hash (a revert, a take back).
+- **Refused before anything is written.** `observed_at` is a day (its UTC midnight) or
+  a time with its zone, and a time there is. Anything else, a NUL in a ref, a ref on two
+  lines (an import's identity excepted), a `thought` ref that is no id, an `import` ref that is no `<system>:<identity>`,
+  and two entries of one kind, ref and version in one list are refused by the schema
+  (`REFUSED_INPUT`), nothing written.
+- **History keeps a ref whole.** A withdrawn or replaced entry stays readable in
+  `thought_upstreams`' history: a ref that holds a secret (a URL with a token) is removed
+  by deleting or forgetting its thought, nothing else.
+- **Written after the thought**, in a transaction of its own, as a support record is:
+  refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the
+  server's `UNAVAILABLE` (a raise, its reason one of the server's words) are values beside
+  a write that stands. Alone, an edit of `upstreams` is refused `NOT_FOUND` for no
+  thought, whatever the brain would say of its entries, and checks `if_unchanged_since` as `support` alone
+  does; such an edit whose entries the brain refuses answers 200 with the refusal in
+  its `upstreams`, as `support` alone does.
+- **A capture-only key's re-capture** of a text already held writes its entries on that
+  thought too; the reply's counts tell it only whether its own earlier entries still
+  stand there. It cannot read or withdraw entries: it changes its set by capturing the
+  same text again with its new list.
+- **A capture-only key** may send a url, a document, a dataset or an instrument, each
+  asserted, its scope `capture`; a `thought` entry (whether one exists is a reader's to
+  learn) or an `import` entry (the brain's own source row) is refused
+  `REFUSED_UPSTREAMS_SCOPE` (403, naming the kind) before anything is written.
+- **Marks are read, never stored**: `gone` or `forgotten` for a thought entry whose
+  thought is not there, `moved` for a verified import that is no longer its thought's
+  source row (the canonical changed, the identity taken by another thought, or the row
+  gone), `unavailable`. A thought's entries go with it when it is deleted or forgotten.
+  MCP's structured value for a capture or an edit gives each entry's id and words, its `ref` where it is an id
+  (a URL or a name is nulled there, as every caller's free text is); the reply's text,
+  and the structured value of `thought_upstreams` and of a withdrawal, carry every ref whole.
+- **Imports.** The board sync and the importers keep the thought's own import as a
+  verified entry after its source row (`ingest-structure.ts`, 190's
+  `record_import_upstream`), the run's key the writer of a new one; migration 190
+  backfilled one for every source row, its writer named `migration 190`, which the next
+  import of a moved source replaces.
+- A role without the support group's grants on `thought_upstreams` writes no entries
+  beside a capture or an edit (the reply's `upstreams` `UNAVAILABLE`,
+  `no_upstreams_grant`), and an edit of `upstreams` alone, `thought_upstreams` and
+  `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the
+  table and the grants: before 190 a skip, a function or the table missing where 190 stands a failure, a grant missing a warning.
+
 ### A stated valid window (SMD-2011 PR 3)
 
 `capture_thought` and `update_thought` take `valid_from` and `valid_until`, when what
@@ -3593,7 +3730,7 @@ each shard's, as main's last run counted them, is on the wiki's
 which Brain Checks writes on every push to main (SMD-3614).
 
 ```bash
-bun test-server.ts        # transport, auth, tool surface, OAuth discovery and the public origin's challenge, the method guard, /health, the store default, the tool-call keepalive, the stop on SIGTERM and a tool call past its client waited on by the MCP server's, the replies' fenced text and one-line metadata, the legacy route's marker read no more, a proposal's one-line reason and note, the board-sync watermark's shape, the heartbeats' parsing, the proposal queue's and the relations' counts and rows, what became of the findings posted and its row (SMD-2682), one lock wait per table, a `Host` the URL parser refuses, or none, the request line's allow-list and its one line per request, the spans, the request-duration histogram and the log record, a provider call's and a store operation's spans and points, a job's and a webhook's deferred work's traces, the budget for requests no key was accepted for (SMD-1849), a monitor's keyed HEADs outside it, a tool call one trace, the uptime gauge (SMD-3050), the stop's telemetry flush under a bound of its own and what it cut said by signal, an export past its deadline and a partial success counted (SMD-2902), a list cursor through structuredContent at its own field alone (SMD-2995), preflight's telemetry row judged by each line's kind (SMD-2909), a whole-number setting ignored or held said without its value (SMD-3235), the stop's telemetry mark taken at its signal (SMD-3297), the address OB1_LISTEN_HOST names, every stub and child on 127.0.0.1 (SMD-3323), through the MCP server as a REST client and its own entry (mcp-server/, SMD-2287)
+bun test-server.ts        # transport, auth, tool surface, OAuth discovery and the public origin's challenge, the method guard, /health, the store default, the tool-call keepalive, the stop on SIGTERM and a tool call past its client waited on by the MCP server's, the replies' fenced text and one-line metadata, the legacy route's marker read no more, a proposal's one-line reason and note, the board-sync watermark's shape, the heartbeats' parsing, the proposal queue's and the relations' counts and rows, what became of the findings posted and its row (SMD-2682), one lock wait per table, a `Host` the URL parser refuses, or none, the request line's allow-list and its one line per request, the spans, the request-duration histogram and the log record, a provider call's and a store operation's spans and points, a job's and a webhook's deferred work's traces, the budget for requests no key was accepted for (SMD-1849), a monitor's keyed HEADs outside it, a tool call one trace, the uptime gauge (SMD-3050), the stop's telemetry flush under a bound of its own and what it cut said by signal, an export past its deadline and a partial success counted (SMD-2902), a list cursor through structuredContent at its own field alone (SMD-2995), the cursor of every tool that takes an `after` in its value, vouched for by its listing's own picker (SMD-4829), preflight's telemetry row judged by each line's kind (SMD-2909), a whole-number setting ignored or held said without its value (SMD-3235), the stop's telemetry mark taken at its signal (SMD-3297), the address OB1_LISTEN_HOST names, every stub and child on 127.0.0.1 (SMD-3323), through the MCP server as a REST client and its own entry (mcp-server/, SMD-2287)
 bun test-auth.ts          # scoped, hashed, named keys, through the MCP server as a REST client (mcp-server/, SMD-2287)
 bun test-rest.ts          # the REST core's routes, OpenAPI, authorization ladder, its JSON request line and its spans, a forwarder's traceparent continued, over a stub core, `bun api.ts` stopped mid-request, and where it listens (OB1_LISTEN_HOST, SMD-3323)
 bun test-plugins.ts       # plugins in the contract: manifests, OB1_PLUGINS, an operation through REST, OpenAPI, whoami and MCP behind the scope gate, ctx.call, the plugin login URL, the GUI's registry at GET /v1/plugins, and webhooks: verifyTimestamped, onceById, ctx.defer and the example's replay refusals, a plugin operation's span, a webhook fault's and its deferred work's, through the MCP server as a REST client (mcp-server/, SMD-2287)
@@ -3661,8 +3798,17 @@ stored in the same write").
   connections, opened at a run's first call (SMD-5501): each call a run makes
   holds the run's row on one of them for as long as the call runs, model calls
   included. So a REST core runs at most `OB1_PG_POOL` run calls at once, and a
-  run's call past that waits for one to end. Its budget is twice `OB1_PG_POOL`,
-  plus two per such plugin.
+  run's call past that waits for one to end. A third pool, of two connections,
+  is the one a run's close, a retry's new handle and the coordinator's report
+  of an end use, opened at the first of them: each keeps a connection while it
+  waits for its run's calls in flight, so two that wait keep the others queued
+  for up to their waits. The run sweep works through the one connection its
+  leader lock and the vector mender's are on, opened at its first tick a few
+  seconds after the server starts: it looks there every 5 s, or every 5
+  minutes where it is idle, on a brain that runs no workflow too
+  ("The run sweep", above). The REST core's budget is twice
+  `OB1_PG_POOL` and two more, plus two per such plugin, beside that one
+  connection.
 - **Auth is unchanged**, which means it is still a single shared key accepted from
   a header or a `?key=` query parameter. Moving runtimes does not improve that; see
   [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).

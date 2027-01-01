@@ -208,6 +208,7 @@ jobs:
       # ../deploy/instance.ts it imports), ../deploy/operator-key.ts (with the
       # ../server-portable/auth.ts it imports),
       # ../deploy/orchestration/workflow-rules.ts (which imports nothing),
+      # ../server-portable/plugin-workflows.ts (which imports nothing),
       # ../server-portable/tools.ts and the
       # session-capture hook's module (recipes/session-capture-hook);
       # none of that needs a package installed, so this job installs only the types,
@@ -627,6 +628,17 @@ jobs:
       # network.
       - name: The agent runner's rework round's push
         run: bun scripts/agent-runner/round-push-check.ts --self-check
+      # SMD-5327 PR 2d: a rework round run by hand (live-round.ts, live-run.ts
+      # --rework), end to end under the bare repository's lock over github.ts's
+      # own App client against a local bare GitHub (round-fixture.ts, shared
+      # with round-push-check.ts): the round's assembly and each refusal of it
+      # (the publish's wiring, the read token, the client's own fetchMain, an
+      # empty git HOME, the window's end agent-rework's add), the lock asked
+      # before run() and before the push, the next window starting at the add
+      # (SMD-5551), heldAfterStepZero with the round's own run and claim, and a
+      # throw left to step 0. No key, no network.
+      - name: The agent runner's rework round run by hand
+        run: bun scripts/agent-runner/live-round-check.ts --self-check
       # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
       # stubbed Linear and brain, a temp runner directory and key files — the
       # refusals before any request (start flags, environment, key file, config),
@@ -1739,7 +1751,7 @@ jobs:
           retention-days: 14
 
   db-live:
-    name: "Schema against real Postgres (${{ matrix.shard }})"
+    name: "Schema against real Postgres (${{ matrix.shards }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: changes
@@ -1749,28 +1761,25 @@ jobs:
     env:
       OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
 
-    # The live suite in twelve shards, two a cell, each on a Postgres of its
-    # own (SMD-5762): a cell runs the shard it is named for and that name with
-    # a b, side by side, since each mostly waits out real clocks (the two
-    # heaviest used 7% of four cores between them). The cells were six shards
-    # until then, one each, and no section changed cells (SMD-3048): sleep,
-    # long and extract are the sections test-live.ts's SHARDS lists, split by their CI times into cells about equally long
-    # (SMD-3469); sweep began as [38s] alone, the subject sweep under sleep,
-    # which no other cell had room for (SMD-3306 PR 6b-2), and went back
-    # to the rest when [38p] had grown to make sweep the run's longest
-    # cell (SMD-4882); claims is [10],
-    # which with [16] was four fifths of the rest, the run's longest cell by
-    # ~110 s, and [38b] from long, the next longest (SMD-4366); rest is [1]
-    # and every section SHARDS does not list. One job, not six copies of it,
-    # since the ruleset requires "Brain Checks passed" alone and not the
-    # cells' names (SMD-3168, SMD-3169).
+    # The live suite in twelve shards, four a cell, each on a Postgres of its
+    # own (SMD-5765). test-live.ts's SHARDS says which sections each runs, and
+    # rest is what no shard there lists. They ran one a cell in six cells
+    # (SMD-3048), then two (SMD-5762), and mostly wait out real clocks: four at
+    # once kept four cores 38-57% busy in their first half minute and 3-24%
+    # after it, in under 1 GB. Every job of a run holds one of the account's 20
+    # slots, so three fewer cells leave three more for the runs beside this
+    # one. A cell is named for its shards, each
+    # with its b. One job, not three copies of it, since the ruleset requires
+    # "Brain Checks passed" alone and not the cells' names (SMD-3168,
+    # SMD-3169). A regrouping gives its cells new names, as the lists the
+    # changes job skips by go by them.
     strategy:
       fail-fast: false
       matrix:
-        shard: [rest, sleep, long, extract, sweep, claims]
+        shards: [rest-long, sleep-extract, claims-sweep]
 
     steps:
-      # The job's Postgres, one for each of the cell's two shards (each drops the
+      # The job's Postgres, one for each of the cell's four shards (each drops the
       # schema, and roles are the cluster's), started by its first step in the
       # background (SMD-3474): a service container was pulled and started in "Initialize
       # containers", 7-10 s before the first step, most of it the pull; this
@@ -1791,7 +1800,9 @@ jobs:
           pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
           (set +e
            pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
-             && docker run -d --name postgres-b -p 5433:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
+             && docker run -d --name postgres-2 -p 5433:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-3 -p 5434:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-4 -p 5435:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
            rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
         env:
           IMAGE: pgvector/pgvector:0.8.6-pg16
@@ -1852,28 +1863,55 @@ jobs:
             done
           }
           started
-          ready postgres; ready postgres-b
+          ready postgres; ready postgres-2; ready postgres-3; ready postgres-4
 
       # Covers what test-schema does not reach (PGlite structurally could not,
       # until SMD-5549): the migration runner over TCP, Bun's driver-level jsonb
       # binding (where the double-encoding bug lived), and whether the planner
       # actually reaches for the HNSW index at a size worth its while. Each
       # shard is a leg of .github/ci/legs.sh (SMD-4722), its lines stamped so
-      # its sections can be timed from the log; the step waits on both.
-      - name: Run the cell's two shards of the live suite
+      # its sections can be timed from the log. One step a cell, each shard
+      # written out on its call, as checks 34 and 35 read them; the step after
+      # them collects the cell's four.
+      - name: Start the live suite's rest and long shards, in the background
+        if: matrix.shards == 'rest-long'
         working-directory: db
         run: |
-          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=${{ matrix.shard }} bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-${{ matrix.shard }} -- bun test-live.ts
-          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=${{ matrix.shard }}b bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-${{ matrix.shard }}b -- bun test-live.ts
-          bash ../.github/ci/legs.sh collect db-live "Schema against real Postgres (${{ matrix.shard }})"
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=rest bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-rest -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=restb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-restb -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5434/ob1test OB1_LIVE_SHARD=long bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-long -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5435/ob1test OB1_LIVE_SHARD=longb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-longb -- bun test-live.ts
+
+      - name: Start the live suite's sleep and extract shards, in the background
+        if: matrix.shards == 'sleep-extract'
+        working-directory: db
+        run: |
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=sleep bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sleep -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=sleepb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sleepb -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5434/ob1test OB1_LIVE_SHARD=extract bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-extract -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5435/ob1test OB1_LIVE_SHARD=extractb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-extractb -- bun test-live.ts
+
+      - name: Start the live suite's claims and sweep shards, in the background
+        if: matrix.shards == 'claims-sweep'
+        working-directory: db
+        run: |
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=claims bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-claims -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=claimsb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-claimsb -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5434/ob1test OB1_LIVE_SHARD=sweep bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sweep -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5435/ob1test OB1_LIVE_SHARD=sweepb bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-sweepb -- bun test-live.ts
+
+      - name: The cell's four shards
+        if: ${{ !cancelled() }}
+        run: bash .github/ci/legs.sh collect db-live "Schema against real Postgres (${{ matrix.shards }})"
 
       # pgvector installed off the connection's search_path — how Supabase and
       # several managed providers ship it. The runner heals its own session and
       # preflight names the persistent fix. The test image installs pgvector into
       # public, so this suite relocates it into a schema to reproduce the shape.
-      # The rest's cell runs it, as the rest's job did.
+      # The rest's cell runs it, as the rest's job did, on the Postgres the rest
+      # shard is done with.
       - name: pgvector off the search path
-        if: matrix.shard == 'rest'
+        if: matrix.shards == 'rest-long'
         working-directory: db
         run: bun test-search-path.ts
         env:
@@ -1886,7 +1924,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-counts-db-live-${{ matrix.shard }}
+          name: test-counts-db-live-${{ matrix.shards }}
           path: /tmp/ob1-test-counts/
           if-no-files-found: warn
           retention-days: 7
@@ -1901,7 +1939,7 @@ jobs:
         if: always()
         run: |
           for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
-          for c in postgres postgres-b; do
+          for c in postgres postgres-2 postgres-3 postgres-4; do
             echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
             docker rm -f "$c" > /dev/null 2>&1 || true
           done
@@ -1909,7 +1947,7 @@ jobs:
       # portable-server's "The job's reads" has why (SMD-2435).
       - name: The job's reads
         if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' }}
-        run: bash .github/ci/reads.sh list db-live ${{ matrix.shard }}
+        run: bash .github/ci/reads.sh list db-live ${{ matrix.shards }}
         env:
           JOB_STATUS: ${{ job.status }}
 
@@ -1918,7 +1956,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reads-db-live-${{ matrix.shard }}
+          name: reads-db-live-${{ matrix.shards }}
           path: ${{ runner.temp }}/reads/
           if-no-files-found: warn
           retention-days: 14

@@ -115,8 +115,8 @@ import { fileURLToPath } from "node:url";
 import { SQL } from "bun";
 import { SqlStore } from "../server-portable/store-sql.ts";
 import { createEmbedder, resolveEmbedConfig, type EmbedConfig, type EmbedEnv, type EmbeddedCapture } from "../server-portable/embed.ts";
-import { decideCalls, type EgressSubject } from "../server-portable/egress.ts";
-import { egressRefusal, type StartRefusal } from "./worker-bootstrap.ts";
+import { decideCalls, type EgressPolicy, type EgressSubject } from "../server-portable/egress.ts";
+import { egressRefusal, unparsedRemedy, type StartRefusal } from "./worker-bootstrap.ts";
 import { extractMetadata, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { captureLineage } from "../server-portable/lineage.ts";
 import { actorPayload, type Actor } from "../server-portable/store.ts";
@@ -865,7 +865,7 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
     const actor: Actor = { ...w.actor, ...(g.record ? { egress: g.record } : {}) };
     if (row) {
       // 061: the windows' and the tags' recipes ride the edit (SMD-1731).
-      const r = await w.store.updateThought({ id: row.id, content, metadataPatch: facetPatch(row.metadata ?? {}, { ...tagsOverExisting(tags), ...facets }) ?? undefined, embedding: embedded?.embedding, chunks: embedded?.chunks, actor, embeddingModel: embedded?.model, lineage: captureLineage(w.cfg, embedded, tags) });
+      const r = await w.store.updateThought({ id: row.id, content, metadataPatch: facetPatch(row.metadata ?? {}, { ...tagsOverExisting(tags, row.metadata ?? {}), ...facets }) ?? undefined, embedding: embedded?.embedding, chunks: embedded?.chunks, actor, embeddingModel: embedded?.model, lineage: captureLineage(w.cfg, embedded, tags) });
       if (!r.ok && r.error === "DUPLICATE_CONTENT") { w.log(`  ! ${label}: the section's text is held by another thought (DUPLICATE_CONTENT); its row left as it was`); t.refused++; continue; }
       if (!r.ok) throw new Error(`section ${label}: updating ${row.id}: ${r.error}`);
       await w.structure(row.id, structure);
@@ -1119,8 +1119,12 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
   // Refused or fallen back: the marker, and every tag key the answer did not
   // set nulled — the OLD text's people, topics and action items must not stand
   // on the new text under a marker that says no extraction happened (fifth
-  // pass said the marker; the eleventh found the old tags still standing).
-  const tags = tagsOverExisting(g.chat.allowed ? await w.tags(content, subject) : metadataRefused());
+  // pass said the marker; the eleventh found the old tags still standing). A
+  // full answer clears what it leaves out too, a list to [] and a type key to
+  // null, where the row holds one: a person the new text no longer names, or
+  // an earlier alias's type_raw, must not stand beside the new tags under a
+  // tags row recorded at the new text (SMD-4503; the re-tag worker's rule).
+  const tags = tagsOverExisting(g.chat.allowed ? await w.tags(content, subject) : metadataRefused(), head.metadata ?? {});
   const clearRefusal = refusalClear(head.metadata);
   // Only what differs is sent, as the patch branch sends it: a merge would
   // persist a `metadata_extraction_failed: null` key on every edited row that
@@ -1235,6 +1239,18 @@ export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotte
   }
   if (supportTally.counts.size) report.support = supportTally;
   return report;
+}
+
+/**
+ * What the refusal of an endpoint refused wholesale advises, after its reason: the local knobs, this writer's allow
+ * term, or --allow-refused; under a policy that did not parse, which no term passes until it does, unparsedRemedy's
+ * text in place of the allow term (SMD-5749).
+ */
+export function wholesaleAdvice(policy: Pick<EgressPolicy, "problems">): string {
+  const allowRefused = "pass --allow-refused to land every ticket without the refused call's result on purpose.";
+  const unparsed = unparsedRemedy(policy, { local: "declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is", opens: true });
+  if (unparsed) return `${unparsed}; or ${allowRefused}`;
+  return `Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:${ACTOR_NAME}), or ${allowRefused}`;
 }
 
 export function formatReport(r: PassReport, dryRun: boolean): string {
@@ -1682,9 +1698,27 @@ function selfCheck(): Promise<number> {
     ok(r.r.outcome === "updated" && r.calls.join("; ") === "embed; update cur content patch(metadata_extraction_failed,status,status_type,linear_updated_at) vec", `chat refused on an edit: the vector lands, the tags are not called, the marker says why; a row with no old tags gets no null keys (${r.calls.join("; ")})`);
     r = await run(chatDenied, [row("cur", text, { ...withFacets, people: ["someone"], topics: ["old"], type: "task" }, null, null)], done);
     ok(r.calls[1]?.includes("people") === true && r.calls[1]?.includes("topics") === true && r.calls[1]?.includes("type") === true, `…and a row with old tags has them nulled under the marker (${r.calls[1]})`);
-    ok(JSON.stringify(tagsOverExisting({ type: "task", topics: ["t"], people: [] })) === JSON.stringify({ metadata_extraction_failed: null, type: "task", topics: ["t"], people: [] }), "a full answer through tagsOverExisting nulls a stale marker and keeps every tag (twelfth review pass)");
-    ok(JSON.stringify(tagsOverExisting(metadataRefused())).includes('"type_raw":null'), "…and a refusal nulls the model's raw type too");
-    ok(JSON.stringify(tagsOverExisting({ topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" })) === JSON.stringify({ people: null, action_items: null, dates_mentioned: null, type_raw: null, topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" }), "a fallback answer nulls the keys it does not set (type_raw among them) and keeps its own");
+    ok(JSON.stringify(tagsOverExisting({ type: "task", topics: ["t"], people: [] }, {})) === JSON.stringify({ metadata_extraction_failed: null, type: "task", topics: ["t"], people: [] }), "a full answer through tagsOverExisting nulls a stale marker and keeps every tag (twelfth review pass)");
+    ok(JSON.stringify(tagsOverExisting(metadataRefused(), {})).includes('"type_raw":null'), "…and a refusal nulls the model's raw type too");
+    ok(JSON.stringify(tagsOverExisting({ topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" }, {})) === JSON.stringify({ people: null, action_items: null, dates_mentioned: null, type_raw: null, topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" }), "a fallback answer nulls the keys it does not set (type_raw among them) and keeps its own");
+    // SMD-4503: a full answer is the text's whole tag set — a key it leaves out that the row holds is cleared, a list to
+    // [] and a type key to null (the re-tag worker's rule, now this one), a key the row lacks is not written, and a key
+    // that is no tag's is left alone.
+    ok(JSON.stringify(tagsOverExisting({ type: "task", topics: ["t"] }, { people: ["Old"], action_items: ["a"], dates_mentioned: null, type_raw: "todo", source: "linear" }))
+        === JSON.stringify({ metadata_extraction_failed: null, people: [], action_items: [], dates_mentioned: [], type_raw: null, type: "task", topics: ["t"] }),
+      "a full answer over a tagged row clears each tag key it leaves out that the row holds — the lists to [], type_raw to null — and writes no other key (SMD-4503)");
+    ok(JSON.stringify(tagsOverExisting({ type: "task", topics: ["t"] }, { source: "linear" })) === JSON.stringify({ metadata_extraction_failed: null, type: "task", topics: ["t"] }),
+      "…and over a row holding none of the keys it leaves out, adds none");
+    ok(JSON.stringify(tagsOverExisting({ type: "task", topics: ["t"], metadata_extraction_failed: null }, { people: ["Old"] })) === JSON.stringify({ metadata_extraction_failed: null, people: [], type: "task", topics: ["t"] }),
+      "…and the marker's value is read, not its presence: an answer carrying the cleared marker is a full answer still, not a fallback that nulls the lists");
+    // …through the edit itself: the row's people from the old text, its type_raw from an earlier alias; the answer names neither.
+    const patches: Record<string, unknown>[] = [];
+    const patchRecorder: Writer = { ...recorder, store: { ...recorder.store, updateThought: async (o) => { if (o.metadataPatch) patches.push(o.metadataPatch); return recorder.store.updateThought(o); } } };
+    r = await run(patchRecorder, [row("cur", text, { ...withFacets, people: ["Old"], type_raw: "todo", type: "task", topics: ["t"] }, null, null)], done);
+    const sent = patches[0] ?? {};
+    ok(r.r.outcome === "updated" && patches.length === 1 && JSON.stringify(sent.people) === "[]" && "type_raw" in sent && sent.type_raw === null
+        && !["action_items", "dates_mentioned", "type", "topics", "metadata_extraction_failed"].some((k) => k in sent),
+      `an edit whose full answer names no people clears the old text's people to [] and the old alias's type_raw to null; the tags it kept, and keys the row lacks, are not sent (SMD-4503) (${JSON.stringify(sent)})`);
     ok(planPass([{ identifier: "SMD-1936", updatedAt: issue.updatedAt }], new Map([["SMD-1936", [row("T", text, {}, "2026-09-25T00:00:00Z", null), row("H", text, withFacets, "2026-09-22T00:00:00Z", null)]]])).unchanged === 1, "the plan reads the newest watermark in the group, not the first row's — an unsuperseded hand twin does not keep the ticket stale");
     // A pointer the database refuses does not hold the ticket's write hostage.
     const cycling: Writer["store"] = { captureThought: recorder.store.captureThought, updateThought: async (o) => { if (o.provenance) { calls.push(`update ${o.id} supersedes=${o.provenance.supersedes} → WOULD_CYCLE`); return { ok: false, error: "WOULD_CYCLE" }; } return recorder.store.updateThought(o); } };
@@ -2114,6 +2148,19 @@ function selfCheck(): Promise<number> {
       calls.length = 0;
       r = await syncIssue(movedPart, sectioned, [headRow]);
       ok(r.derived?.updated === 1 && /^embed; tags; update d1 content patch\(.*\) vec$/.test(calls.join("; ")), `a section whose text moved is edited on its own row with a fresh vector and tags (${calls.join("; ")})`);
+      // SMD-4503: the section's edit clears what the fresh answer leaves out, as the ticket's does — the old text's person
+      // to [], an earlier alias's type_raw to null — and sends no tag key the row lacks.
+      const sectionPatches: Record<string, unknown>[] = [];
+      const taggedPart: Writer = {
+        ...parts,
+        holderOfIdentity: async () => row("d1", "old section text", { ...part.facets, source: "linear", people: ["Old"], type_raw: "todo" }, null, null),
+        store: { ...recorder.store, updateThought: async (o) => { if (o.id === "d1" && o.content !== undefined && o.metadataPatch) sectionPatches.push(o.metadataPatch); return recorder.store.updateThought(o); } },
+      };
+      r = await syncIssue(taggedPart, sectioned, [headRow]);
+      const sentPart = sectionPatches[0] ?? {};
+      ok(r.derived?.updated === 1 && sectionPatches.length === 1 && JSON.stringify(sentPart.people) === "[]" && "type_raw" in sentPart && sentPart.type_raw === null
+          && !["action_items", "dates_mentioned", "metadata_extraction_failed"].some((k) => k in sentPart),
+        `a section whose text moved, its row holding the old text's person and an earlier alias's type_raw, is edited with people [] and type_raw null; keys the row lacks are not sent (SMD-4503) (${JSON.stringify(sentPart)})`);
       const behind: Writer = { ...parts, holderOfIdentity: async () => row("d1", part.text, { source: "linear", ticket: "SMD-1936" }, null, null) };
       calls.length = 0;
       r = await syncIssue(behind, sectioned, [headRow]);
@@ -2346,7 +2393,7 @@ async function main(): Promise<void> {
   if (wholesale && !cli.has("allow-refused") && !cli.has("audit")) {
     await store.close();
     await sql.close();
-    return await refuse("egress", `  Refusing to run: ${wholesale}. Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:${ACTOR_NAME}), or pass --allow-refused to land every ticket without the refused call's result on purpose.\n  Read: ${describeEnv(envSources)}`);
+    return await refuse("egress", `  Refusing to run: ${wholesale}. ${wholesaleAdvice(ticketPolicy)}\n  Read: ${describeEnv(envSources)}`);
   }
   const embedder = createEmbedder(() => cfg, { rememberRefusal: false });
   const session = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
@@ -2428,7 +2475,13 @@ async function main(): Promise<void> {
     // edge-less until it next moved when the second failed (third review pass,
     // independent read).
     ...(has053 ? {
-      structure: async (id: string, s: Structure) => { await sql.begin(async (tx) => { await recordStructure(tx, id, s, run, { take: true }); }); },
+      // The run's actor for the transaction (SMD-3895 PR 2): the verified import entry recordStructure writes names it.
+      // An entry not written (a refusal, or a raise its savepoint kept from the structure) is said, as the importer's
+      // summary counts it (review pass 2: the result was dropped).
+      structure: async (id: string, s: Structure) => {
+        const r = await sql.begin(async (tx) => { await tx`SELECT set_config('ob1.actor', ${JSON.stringify(actorPayload(actor))}, true)`; return recordStructure(tx, id, s, run, { take: true }); });
+        if (r.upstream !== undefined && r.upstream !== "written" && r.upstream !== "unchanged") console.error(`  ${s.identity.system} ${s.identity.key}: its verified import entry ${r.upstream}`);
+      },
       // A ticket's dated sections find their row by identity (SMD-2059).
       holderOfIdentity: async (system: string, key: string) => {
         const [r] = await sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE id = source_thought(${system}, ${key})`;

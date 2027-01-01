@@ -66,10 +66,11 @@ export const PART_GROUP_UNKNOWN = 'settled';
 /** A part's own statuses, and a whole-thought proposal's: the filter's words less `all`, which test-server [40] holds to the core's. */
 const ROW_STATUSES: readonly string[] = PART_STATUSES.filter((s) => s !== 'all');
 /**
- * A whole-thought proposal's verdict in the listing's words (render.ts's wholeVerdictWords), and what the page says of
- * one it does not know, as the listing says it of its server. Since PR 3a-2's review pass 5: the third wording was the
- * else branch, there and here, so any other word read as the conflict with no direction. Exported for the GUI's
- * smoke, which reads the planted proposal's verdict here (review pass 7: it typed the first of the three).
+ * A whole-thought proposal's verdict in the listing's words (proposal-verdict.ts's PROPOSAL_VERDICT_SAID, the server's one table,
+ * which test-server [40c] holds this copy to since SMD-4826), and what the page says of one it does not know, as the
+ * listing says it of its server. Since PR 3a-2's review pass 5: the third wording was the else branch, there and here,
+ * so any other word read as the conflict with no direction. Exported for the GUI's smoke, which reads the planted
+ * proposal's verdict here (review pass 7: it typed the first of the three).
  */
 export const PART_VERDICT_WORDS: Record<string, string> = {
 	newer_supersedes_older: 'the newer thought supersedes the older',
@@ -132,6 +133,16 @@ export const PART_MOVED = 'a text has moved since this part was judged — the j
 export const PART_WHOLE_BY_PASS = "rejected by the pass's own settle, which no reviewer decided";
 /** The notice an ingested thought's text carries wherever it is shown: the core's own, imported (review pass 2: a typed copy stood here). */
 export const PART_INGESTED = INGESTED_NOTICE;
+/**
+ * The letter each side of a pair had in the pass's prompts, THOUGHT A the older and THOUGHT B the newer, in the
+ * listing's own table (render.ts's SIDE_LETTER, which test-server [40] holds this to). A reason is the writer's
+ * sentence and names its thoughts by letter, and the page calls them older and newer: each side's line says its
+ * letter beside its name (SMD-5237), on this page and the proposals page, whose reason is the judge's or the
+ * writer's too.
+ */
+export const PART_SIDE_LETTER = { older: 'A', newer: 'B' } as const;
+/** A side's name as its line begins: `older (A)`, `newer (B)`, the listing's sideName. */
+export const sideNamed = (label: 'older' | 'newer'): string => `${label} (${PART_SIDE_LETTER[label]})`;
 /**
  * The words a part's reason stands behind, in the listing's own, a capital first (render.ts's reasonLabel, which
  * test-server [40] holds this to): `Reason`, and where a thought of the pair is outside text, that said before the

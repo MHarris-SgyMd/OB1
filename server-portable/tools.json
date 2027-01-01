@@ -118,6 +118,10 @@
       "scope": "read"
     },
     {
+      "name": "thought_upstreams",
+      "scope": "read"
+    },
+    {
       "name": "thought_impact",
       "scope": "read"
     },
@@ -259,6 +263,10 @@
     },
     {
       "name": "withdraw_ticket_text",
+      "scope": "write"
+    },
+    {
+      "name": "withdraw_upstream",
       "scope": "write"
     },
     {

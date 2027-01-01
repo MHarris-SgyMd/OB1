@@ -1598,6 +1598,14 @@ streams ended, so the forwarder's key is guarded as the stack's env file is.
 The proxy also deletes `x-brain-run`, a run's id, and does not route
 `/api/v1/run-input`, the fetch of a run's input: both stay inside the stack,
 where n8n presents the one and makes the other (SMD-5497).
+`POST /v1/run-end`, where the coordinator reports a run's end with its
+`coordinate` key (SMD-5501), stays inside the stack too: the proxy routes
+`/api/v1/run-end` to the REST core as any path under `/api`, and the REST core
+answers a request that came that way `NO_ROUTE`, as it does a webhook's.
+The REST core also sweeps: every 5 s it closes each run of a plugin workflow
+past its deadline that nothing else closed, and it deletes closed runs' rows
+after `OB1_RUN_RETENTION_DAYS` (`server-portable/README.md`, "The run sweep",
+has what it logs and what to do about each line).
 The REST core's writes record their door as `open-brain-api`
 (`thought_audit.origin`), the MCP server's at `/mcp` among them, carried by it,
 and the jobs it
@@ -4389,7 +4397,7 @@ every later compose command in that shell — an `up -d` included — would
 start the followers under your key. Without the prefix, the decision is the
 workers' key's.
 
-The decision then prints `decided by: <your key's name> (<its kind>)`, and
+The decision then prints `decided by: <your key's name>, <its kind>`, and
 `--list accepted` or `--list rejected` shows the same line on each row
 (SMD-2608). The `list_supersession_proposals` tool names the decider on a
 `decided by:` line of its own, and `GET /v1/proposals` gives it as each
@@ -4401,7 +4409,7 @@ held for the key when it decided: classify your key and the workers' key first
 registry has not classified", and a kind given later reads "classified after it
 decided". A decision under the workers' key — yours without the prefix, or the
 pass settling a stale row it no longer finds in conflict (067) — reads
-`decided by: <the workers' key's name> (…)` either way; the pass's settle carries a note beginning
+`decided by: <the workers' key's name>, …` either way; the pass's settle carries a note beginning
 `settled by the pass:`. A row decided before migration 114 reads "not
 recorded" unless its decision wrote or cleared a pointer, whose audit row names
 the key. Accepting unattended waits on a judge that can tell conflicts apart
@@ -6656,6 +6664,7 @@ dump is the only way back.
 bash deploy/backup.sh --env-file deploy/.env --runtime podman run      # a backup now
 bash deploy/backup.sh --env-file deploy/.env --runtime podman status   # how old each copy is; exit 1 when stale
 bash deploy/backup.sh --env-file deploy/.env --runtime podman install  # the nightly run, as a macOS LaunchAgent
+bash deploy/backup.sh --env-file deploy/.env --runtime podman restore-test  # restore the newest copy into a scratch postgres
 ```
 
 `--help` gives every option. `--runtime` names what runs the stack. Without
@@ -6667,9 +6676,9 @@ on macOS, `security`.
 **What a run does.**
 - **The lock.** Each brain has one lock, an `flock` the kernel drops when
   the run ends, however it ends, so two runs of a brain never overlap and no
-  lock outlives its run. A run that finds the lock held takes no backup. It
-  still warns when the backup is stale, so a stuck run can't silence the
-  job.
+  lock outlives its run. A run that finds the lock held asks again a second
+  later, then takes no backup. It still warns when the dump or the copy is
+  stale, so a stuck run can't silence the job.
 - **Waiting for the runtime.** A run at login waits up to 10 minutes, by the
   clock, for compose to read the project, the runtime to answer and the
   brain's postgres to take connections (`--wait-runtime`).
@@ -6701,7 +6710,8 @@ on macOS, `security`.
   removed. Upgrade dumps, the canary's dumps and env copies stay where they
   are.
 - **The copy off the machine.** The dump is encrypted with `age` to a public
-  key, so this machine can't read the copy back. It is uploaded to
+  key, so this machine can't read the copy back, unless the restore test is
+  set up with the private key (step 7). It is uploaded to
   `<PREFIX>/<project>/daily/` in the bucket with a CRC32 checksum, which a
   bucket under Object Lock requires, and its stored size is checked. The
   month's first copy also goes to `<PREFIX>/<project>/monthly/`.
@@ -6714,6 +6724,12 @@ on macOS, `security`.
   login, uploads the copy owed.
 - **Nothing remote is deleted by the job.** The bucket's own rules keep and
   expire the copies.
+- **Each copy carries its dump's counts** as its metadata (`thoughts`,
+  `audit`), so a restore of it can be checked without this machine's status
+  file. A dump counted before this was added carries none, even if its upload
+  comes later.
+- **The restore test, once a month,** where it is set up (step 7 below, and
+  "The restore test").
 
 **Setting it up.** Each step is the operator's. The settings name no secret.
 
@@ -6842,12 +6858,36 @@ on macOS, `security`.
      PATH=/usr/local/bin:/usr/bin:/bin
      30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --runtime podman --if-due run
      ```
+7. **The restore test.** It needs the age private key on this machine, so
+   setting it up is a choice. Without it, this machine holds only the public
+   key and can't read a copy. With it:
+   - **Any process running as you can read the key.** `security` makes an item
+     that trusts `security` itself, so no dialog guards it.
+   - **The key and the upload key together read every copy the bucket keeps:**
+     35 days of daily copies and 400 days of monthly ones, thoughts deleted or
+     forgotten since included.
+   - **A stolen Mac:** whoever gets into your session has all of that, not only
+     the live brain.
 
-**The warning.** A run warns in five cases:
+   To set it up:
+   - **On macOS,** in the Keychain, with `security` alone, as the upload key's
+     secret:
+     `security add-generic-password -s open-brain-backup-age -a age -w`
+     prompts for it twice: paste the `AGE-SECRET-KEY-…` line from your password
+     manager. To replace it, add `-U`. Then add
+     `AGE_IDENTITY_KEYCHAIN=open-brain-backup-age` to the settings.
+   - **Elsewhere,** the key's file, mode 0600 and no access list, named with
+     `AGE_IDENTITY_FILE=`.
+   - **Then run it once by hand** (`restore-test`). Its last line says
+     `restore test passed:`, and `status` names the copy it restored. From
+     then on the nightly run takes one each month.
+
+**The warning.** A run warns in six cases:
 - a step fails;
 - it can't start (no env file, no runtime, a project compose can't read);
 - the newest good dump or the newest off-machine copy is over 48 hours old
   (`--stale-hours`), or was never made;
+- the restore test is set up, and it fails, or none has passed in 35 days;
 - another run holds the lock and the backup is stale;
 - it stops on anything unforeseen, saying its exit status.
 
@@ -6865,8 +6905,71 @@ file and exits 1 when something is stale.
 missing off-machine copy as stale. Use it where the directory is copied off
 the machine some other way.
 
-**Reading a copy back.** Until the restore test lands, this checks a copy by
-hand:
+**The restore test** (`restore-test`, and once a month in the nightly run
+where step 7 is done). It shows that the newest copy off the machine can be
+read, decrypted and restored, and holds what the dump did.
+- **The lock.** It takes the brain's lock, so it never runs beside a backup.
+  Where another run holds it, `restore-test` takes no test and exits 1: run
+  it again. A test by hand that is still running at 03:30 holds that night's
+  backup back until the next login or night.
+- **The copy.** It downloads the newest copy under
+  `<PREFIX>/<project>/daily/`, by its name, into a directory of the run's own,
+  and checks its size. The stored checksum is checked where the provider gives
+  one for the whole object. `age` authenticates what it decrypts, so a copy cut
+  short or changed fails the test either way.
+- **The counts it must hold:** the copy's own metadata, which must agree with
+  the status file where that names the same dump. A copy that carries none
+  uses the status file's. A copy with neither is refused.
+- **The key.** It is read from the Keychain only once the copy is down,
+  into a file of mode 0600 in that directory, and removed as soon as `age` is
+  done with it. It is never an argument, an environment variable or printed.
+- **The scratch postgres:**
+  - a container named `<project>-restore-test-<UTC time>`;
+  - the image the brain's running postgres runs, by its id, so exactly what
+    runs and nothing to pull; or, with the brain down, the one its compose
+    file names;
+  - on no network, with the stack's 1 GiB of `/dev/shm`;
+  - its data on a volume of its own.
+
+  It is never the live brain. The dump goes in with `pg_restore --no-owner
+  --no-privileges --exit-on-error`, so any error fails the test.
+- **What it checks:**
+  - the audit events lie within the counts the dump recorded;
+  - the thoughts differ from those counts by no more than the audit events
+    written between each count and the dump, since every change to a thought
+    through the brain appends one. A `TRUNCATE`, or a write with the audit
+    trigger turned off, can fail a good copy, never pass a bad one. For a
+    copy that carries no counts, only the count after the dump bounds the
+    thoughts;
+  - the vector search (`match_thoughts`), given a thought's own embedding,
+    finds a hit at similarity 1;
+  - the keyword search (`search_thoughts_keyword`) finds a word of that
+    thought's.
+- **What it leaves:** nothing. The age key, the upload key's credentials
+  file and the decrypted dump go first, however the run ends short of a
+  KILL, then the container and its volume, by name. A test killed outright
+  leaves its files and its container for the next run, backup or test, which
+  removes them: only containers carrying the test's labels for this brain and
+  these backups, and its name. `status` reads such a test as `started, then
+  stopped …`.
+- **Disk:**
+  - **The restored database** is taken as four times the copy, or the live
+    database's size where that is larger and the brain is up to say it.
+  - **On this machine's disk:** the copy, its decrypted dump and the restored
+    database at once, plus the reserve. On a Mac the podman machine's disk is
+    a file on this disk, and it grows as the restore writes.
+  - **In the runtime's own storage,** which the live brain's data shares: the
+    restored database, plus the reserve. That is the podman machine's disk
+    on a Mac, and `/var/lib/docker` under Docker Engine. Below that, the test
+    refuses rather than fill the disk the live brain writes to.
+- **Its record:** `status` says when the last test ran, which copy it tested,
+  what it counted and which searches ran. A failed test warns and is tried
+  again a day later, and never marks the backup itself as failed.
+- **`status`'s exit:** it exits 1 for a restore test only when none has passed
+  in 35 days. A monitor that reads only the exit code sees a failed test only
+  that late; the nightly run warns at once.
+
+**Reading a copy back by hand**, on a machine without the test:
 1. Download the copy with the provider's web console, or its CLI under a key
    of your own. The job's key lives only inside its runs.
 2. Put the key back in a file from your password manager, then run
