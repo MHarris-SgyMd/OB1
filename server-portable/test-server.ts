@@ -9119,6 +9119,20 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   assert(longCur.length > 512 && longCur.length <= 2048 && longParsed?.issue === "I".repeat(200) && longParsed.pieceKey === "p".repeat(200) && JSON.stringify(longParsed.selection) === JSON.stringify(longSel)
       && padClaim(fill).length === 2048 && parseClaimCursor(padClaim(fill)) !== null && padClaim(fill + 1).length > 2048 && parseClaimCursor(padClaim(fill + 1)) === null,
     `a max-length claims cursor exceeds 512 and still round-trips under the raised 2048 bound, and one past 2048 is refused (${longCur.length} chars)`);
+  // SMD-5563: a cursor whose decoded text holds a NUL is none, so list_claims answers REFUSED_CURSOR before the store is
+  // asked; Postgres refused the byte as a 500 in its words. Each of the four texts the store is given, with the same
+  // cursor clean read back.
+  const nulC = String.fromCharCode(0);
+  const nulSel = (ticket: string | null, holder: string | null) => ({ ticket, holder, includeEnded: false });
+  const nulCursors = [
+    claimCursor(nulSel(`SMD-1${nulC}`, null), "SMD-1", "", "2026-09-25 00:00:00+00", UC),
+    claimCursor(nulSel(null, `codex${nulC}`), "SMD-1", "", "2026-09-25 00:00:00+00", UC),
+    claimCursor(nulSel(null, null), `SMD-1${nulC}`, "", "2026-09-25 00:00:00+00", UC),
+    claimCursor(nulSel(null, null), "SMD-1", `pr 1${nulC}`, "2026-09-25 00:00:00+00", UC),
+  ];
+  const cleanCursors = nulCursors.map((c) => Buffer.from(Buffer.from(c, "base64url").toString("utf8").replaceAll("\\u0000", ""), "utf8").toString("base64url"));
+  assert(nulCursors.every((c) => parseClaimCursor(c) === null) && cleanCursors.every((c) => parseClaimCursor(c) !== null),
+    `a claims cursor holding a NUL in its ticket, holder, issue or piece key reads as none, and each read back without it reads (${cleanCursors.map((c) => parseClaimCursor(c) !== null).join(",")})`);
 }
 
 console.log("\n[33c] The claimed label in the core and the words (SMD-3599): one claims read per page, the keys a row is filed under first, then the first 50 others its text names; live and lapsed-unreleased claims, a released one never; the caller's own said so; ten named and the rest counted; nothing read when no row names a ticket; a failed read is null and said; a cut read over-counts rather than misses");
@@ -18113,8 +18127,8 @@ console.log("\n[52] A stated valid window in the core and the words (SMD-2011 PR
 // key's, a time's, a sha256's, a record key's). metadata and metadata_patch are core/writes.ts's metadataProblem's
 // to refuse, as SMD-2534 has it; an argument nested in a list of objects carries its own refinement where it takes
 // free text (record_ticket_text's sources, record_thought_mentions' mentions).
+console.log("\n[53] A NUL in any operation's string argument is the schema's refusal naming the field, never the store's fault (SMD-5563): every top-level argument that takes a string, a list of strings or a map of them, given one holding a NUL, refused in the NUL words or by its own pattern");
 {
-  console.log("\n[SMD-5563] a NUL in any operation's string argument is the schema's refusal naming the field, never the store's fault");
   const { SPECS } = await import("./core/schemas.ts");
   const { z } = await import("zod");
   const NUL = String.fromCharCode(0);

@@ -2096,8 +2096,8 @@ and MCP alike:
   lands, a second call, so of two calls at once with different places the last
   fill to land wins; the fill writes nothing when nothing would change. Values
   are stored cleaned (white space folded, invisible marks deleted). A place
-  field refuses the call only when it is neither a string nor null, or is over
-  4000 UTF-16 code units; otherwise null or blank is none given, and one past
+  field refuses the call only when it is neither a string nor null, holds a NUL
+  character (SMD-5563), or is over 4000 UTF-16 code units; otherwise null or blank is none given, and one past
   its bound is not recorded while the claim or renewal lands. A field not given
   or not recorded leaves the claim's last value. Where the place is not all
   recorded, the answer says why, in the MCP reply's text too: `placeUnrecorded`

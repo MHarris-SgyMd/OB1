@@ -7336,7 +7336,7 @@
                     "maxLength": 200
                   },
                   "worktree": {
-                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
+                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
                     "anyOf": [
                       {
                         "type": "string",
@@ -7348,7 +7348,7 @@
                     ]
                   },
                   "branch": {
-                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
+                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
                     "anyOf": [
                       {
                         "type": "string",
@@ -7360,7 +7360,7 @@
                     ]
                   },
                   "session": {
-                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
+                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
                     "anyOf": [
                       {
                         "type": "string",
@@ -7713,7 +7713,7 @@
                     "maximum": 604800
                   },
                   "worktree": {
-                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
+                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
                     "anyOf": [
                       {
                         "type": "string",
@@ -7725,7 +7725,7 @@
                     ]
                   },
                   "branch": {
-                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
+                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
                     "anyOf": [
                       {
                         "type": "string",
@@ -7737,7 +7737,7 @@
                     ]
                   },
                   "session": {
-                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
+                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value",
                     "anyOf": [
                       {
                         "type": "string",
