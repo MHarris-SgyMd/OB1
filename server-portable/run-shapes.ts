@@ -1,7 +1,8 @@
-// The shapes a run's names take (SMD-3477; docs/brain-coordinator.md,
-// "Identity"). A module that imports nothing, so the coordinator's dispatch
-// (db/dispatch.ts, through dispatch.ts here) reads them without the REST
-// core's own graph; core/runs.ts hands them on to the REST core's readers.
+// The shapes a run's names take, and the route its end is reported at
+// (SMD-3477; docs/brain-coordinator.md, "Identity"). A module that imports
+// nothing, so the coordinator's dispatch (db/dispatch.ts, itself and through
+// dispatch.ts here) reads them without the REST core's own graph;
+// core/runs.ts hands them on to the REST core's readers.
 
 /** A run's id or a handle: 128 random bits, as 32 lower-case hex digits. */
 export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;

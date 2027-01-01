@@ -16,7 +16,7 @@
 // log hold none. It names the workflow by its plugin and the name the plugin
 // declares it under (plugin-workflows.ts), never a trigger's path: the
 // coordinator starts only a workflow an enabled plugin declares, whose file
-// it has read.
+// it has read and found to keep the workflow rules.
 //
 // How the REST core closes on an answer (SMD-5503's rule, in the record under
 // "The dispatch"): `answered` by the value; `failed` as failed; and
@@ -152,7 +152,7 @@ export const DISPATCH_CODES = {
     "ANSWER_TOO_LARGE",
   ],
   unavailable: [
-    /** No enabled plugin's file is this workflow, as the coordinator read them at its start. */
+    /** No enabled plugin declares this workflow with a file that keeps the workflow rules, as the coordinator read them at its start. */
     "NO_WORKFLOW",
     /** The request reached the coordinator at or past the run's deadline. */
     "PAST_DEADLINE",
@@ -218,8 +218,8 @@ export function readDispatchAnswer(value: unknown): { outcome: "answered"; answe
  *   A request that names no workflow the coordinator starts is answered
  *   NO_WORKFLOW before either is looked at.
  * - `RUN_IN_FLIGHT`: an earlier execution of the run still holds its place,
- *   so two are never in flight together. A first dispatch that meets it was
- *   sent twice.
+ *   so two are never in flight together at the coordinator. A first dispatch
+ *   that meets it was sent twice.
  * - `STOPPING`: the coordinator's stop has been asked for.
  * - `NO_ROUTE`: another path or method.
  */
@@ -246,9 +246,10 @@ export function readDispatchRefusal(status: number, value: unknown): DispatchRef
  * that is not among them. Bun's fetch sends a plain-http call through
  * HTTP_PROXY or ALL_PROXY, headers and body with it (measured on 1.5.0,
  * review pass 1), and an engine's own settings can put one in a container's
- * environment; the trigger key and the `coordinate` key go to n8n and the
- * REST core alone, and the dispatch key and the handle to the coordinator
- * alone. Pure: a process writes the one value to both spellings before its
+ * environment; each call's secrets go to its own host and through no proxy:
+ * the trigger key and the handle to n8n, the `coordinate` key to the REST
+ * core, the dispatch key and the handle to the coordinator. Pure: a process
+ * writes the one value to both spellings before its
  * first call. One value, since Bun reads the lower-case
  * spelling first: a no_proxy made of the two hosts alone would stand in
  * front of an operator's NO_PROXY and put their own exemptions back on the

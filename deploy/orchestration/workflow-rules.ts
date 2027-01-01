@@ -224,9 +224,9 @@ export const executionTimeoutMs = (workflow: unknown): number | undefined => {
 /**
  * Each HTTP Request node's own timeout in milliseconds (`options.timeout`),
  * by the node's name; undefined where the node sets none that is a positive
- * number (rule 7). The longest is what the coordinator's dispatch holds a
- * run's place for once n8n's own answer is in (docs/brain-coordinator.md,
- * "Failure and limits").
+ * number (rule 7). The longest is the hold grace: how long the coordinator's
+ * dispatch holds a run's place past an end that may leave a node running
+ * (docs/brain-coordinator.md, "Failure and limits").
  */
 export function nodeTimeoutsMs(workflow: unknown): { name: string; ms: number | undefined }[] {
   const nodes = isObject(workflow) && Array.isArray(workflow.nodes) ? workflow.nodes : [];

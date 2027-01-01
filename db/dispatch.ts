@@ -4,15 +4,16 @@
  * core's request to start a run the REST core opened, starts the workflow's
  * Webhook trigger in n8n, waits for the last node's answer up to the run's
  * deadline and answers the REST core. Of a workflow's answer it asks only
- * that it is JSON: the value or the refusal in it is the REST core's to
- * read, and n8n's text is passed on as it came.
+ * that it is JSON, and DISPATCH_ANSWER_MAX bytes at most: the value or the
+ * refusal in it is the REST core's to read, and n8n's text is passed on as
+ * it came.
  *
  * What it holds: the dispatch key, which it checks; the trigger key, which it
  * sends to n8n and nowhere else; its `coordinate` key, which it sends to the
- * REST core and nowhere else; and, of each run that holds a place, the sha256
- * of its id and, while the trigger's call lasts, the execution's handle. No
- * run's id and no input ever reach it (server-portable/dispatch.ts has the
- * request).
+ * REST core and nowhere else; and, of each run that holds a place or whose
+ * late end is being reported, the sha256 of its id and, while the trigger's
+ * call lasts, the execution's handle. No run's id and no input ever reach it
+ * (server-portable/dispatch.ts has the request).
  *
  * Which workflows it starts. At its start it reads the enabled plugins'
  * declarations and workflow files (readWorkflows). A request names a plugin
@@ -41,7 +42,8 @@
  *   workflow's execution timeout, plus one hold grace, when the connection is
  *   dropped.
  * While a run holds a place, a second request for it is refused
- * (`RUN_IN_FLIGHT`): two executions of one run are never in flight together.
+ * (`RUN_IN_FLIGHT`): two executions of one run are never in flight together
+ * at the coordinator.
  *
  * The run's end is reported (`POST /v1/run-end`, the `coordinate` key) only
  * where the answer did not carry it: n8n answered 200 or 500 after the REST
@@ -51,6 +53,14 @@
  * the answer was ready. Inside the deadline the answer is the word, and the
  * REST core's own close records the end. n8n's answers name no
  * failing node (measured 2026-12-18, on 2.40.6), so none is reported.
+ * At the coordinator's start it asks the REST core once, by a report of a
+ * digest no run has, whether it takes the `coordinate` key (probeKey).
+ *
+ * The stop. From the moment the coordinator's stop is asked for (quiesce), a
+ * new request is refused (`STOPPING`) and the runs in flight go on. At the
+ * stop itself each request still waiting is answered `COORDINATOR_STOPPED`,
+ * n8n's connections are dropped, every place is let go, and a report or the
+ * ask on its way is cut: the reports cut are said together, in one line.
  *
  * Not here yet: admission (the caps and the queue, PR 2) and retries (PR 3).
  * A request is started as it arrives, once.
@@ -76,12 +86,12 @@ export const API_ORIGIN = "http://api:8000";
 /** The setting the trigger key is read from, as provisioning reads it (deploy/orchestration/provision.ts). */
 export const TRIGGER_KEY_ENV = "OB1_TRIGGER_KEY";
 
-/** A request's deadline may be this much past the workflow's declared one before it is refused: the two are read off one host's clock, a moment apart. */
+/** A request's deadline may be this much past its bound before it is refused (a root run's bound is its workflow's declared deadline, any run's RUN_DEADLINE_MAX_S): the deadline and the moment it is checked at are read off one host's clock, a moment apart. */
 export const DEADLINE_SLACK_MS = 1000;
 
-/** A line of the start's log is at most this long: a rule's words quote a plugin's own (a declared name, a workflow's name in n8n). */
+/** A line readWorkflows returns is cut past this many characters, and marked as cut: a rule's words quote a plugin's own (a declared name, a workflow's name in n8n). */
 export const START_LINE_MAX = 1000;
-/** One line of the start's log as one line: a plugin's text in it brings no control character, line break or direction mark of its own, and no more than START_LINE_MAX characters. */
+/** One line of the start's log as one line: a plugin's text in it brings no control character, line break or direction embedding, override or isolate of its own, and the line is cut at START_LINE_MAX characters, with a mark that says so. */
 const oneLine = (line: string) => {
   const clean = line.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "?");
   return clean.length > START_LINE_MAX ? `${clean.slice(0, START_LINE_MAX)}… (cut)` : clean;
@@ -94,7 +104,7 @@ export type Startable = {
   workflow: string;
   /** The trigger's path, beneath n8n's `/webhook/`: `<plugin>/<name>`, which rule 11 holds the file to. */
   path: string;
-  /** The declared deadline, in seconds: a request's is within it. */
+  /** The declared deadline, in seconds: a root run's request is within it, and a child's need not be. */
   deadlineS: number;
   /** Whether the declaration is idempotent: the retry rule's to read (PR 3). */
   idempotent: boolean;
@@ -230,7 +240,7 @@ export function dispatchSettings(env: Record<string, string | undefined>): Dispa
   const badTrigger = stackKeyProblem(TRIGGER_KEY_ENV, triggerKey);
   if (badTrigger) return { problem: `coordinator: ${badTrigger} — ${none}` };
   if (!coordinateKey) return { problem: `coordinator: ${DISPATCH_KEY_ENV} is set, but ${COORDINATE_KEY_ENV} is not: no run's end could be reported to the REST core — ${none}. Mint one: bun server-portable/keygen.ts --name coordinator --scope coordinate, the line it prints into MCP_ACCESS_KEYS and the key itself here` };
-  // The registry's line for a key (name:scope:hash), pasted where the key goes: every report would be refused 401, the first of them at some run's late end.
+  // The registry's line for a key (name:scope:hash), pasted where the key goes: every report would be refused 401.
   if (/:[a-z]+:[0-9a-f]{64}/i.test(coordinateKey)) return { problem: `coordinator: ${COORDINATE_KEY_ENV} holds a key's line for MCP_ACCESS_KEYS (name:scope:hash), not the key itself, which keygen prints above that line — ${none}` };
   // A brain key, whose length is the registry's to rule: here only that a header carries it whole.
   const badCoordinate = stackKeyProblem(COORDINATE_KEY_ENV, coordinateKey, 1);
@@ -260,7 +270,7 @@ export type TriggerEnd =
  * a run lost after the hand-off (measured 2026-12-18).
  */
 const NOTHING_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN"]);
-/** Whether a throw of the trigger's call means nothing reached n8n: its code is one of the above. A throw with another code, or none, may follow a request n8n took. Pure. */
+/** Whether a throw of the trigger's call means nothing reached n8n: its code is one of the above, which a throw with no code is not. Pure. */
 export const nothingSent = (e: unknown): boolean => NOTHING_SENT.has(codeOf(e) ?? "");
 
 /** The answer the REST core is given for an end, as a value. Pure. */
@@ -280,7 +290,7 @@ export function answerOf(end: TriggerEnd): DispatchAnswer {
 /** The answer as the text sent: n8n's own text inside it, as it came, so a figure or a key this process would read otherwise reaches the REST core unchanged. Pure. */
 export const answerText = (end: TriggerEnd): string => (end.kind === "answered" ? `{"outcome":"answered","answer":${end.raw}}` : JSON.stringify(answerOf(end)));
 
-/** What an operator does about a code that names a fault of the stack's own setting up, said once with its line. */
+/** What an operator does about a code that names a fault of the stack's own setting up, said at the end of its line. */
 export const REMEDIES: Readonly<Record<string, string>> = {
   N8N_UNREACHABLE: "n8n is not up, or not on this coordinator's network: bring the orchestration profile up",
   NOT_PUBLISHED: "n8n has no workflow published at that path: run provisioning (bun deploy/orchestration/provision.ts)",
@@ -316,7 +326,7 @@ export type DispatcherOptions = DispatchSettings & {
   port?: number;
   hostname?: string;
   log?: (line: string) => void;
-  /** Called when a place is taken or let go. */
+  /** Called when a place is taken, held past its end or let go. */
   onChange?: () => void;
   /** The waits before each further try of a report the REST core did not take: REPORT_WAITS_MS unless a suite shortens them. */
   reportWaitsMs?: readonly number[];
@@ -333,17 +343,17 @@ export type Dispatcher = {
   port: number;
   /** The places held now. */
   places(): Place[];
-  /** Resolves once no report is on its way: a suite's, to read what the REST core was told. */
+  /** Resolves once no report, and no ask of the start's, is on its way: a suite's, to read what the REST core was told. */
   reported(): Promise<void>;
   /** Take no new request from now on (`STOPPING`), and let those waiting go on: the coordinator's, as its own stop is asked for. */
   quiesce(): void;
-  /** Stop listening, answer every waiting request `COORDINATOR_STOPPED`, drop n8n's connections and let every place go. A second call waits on the first. */
+  /** Stop listening, answer every waiting request `COORDINATOR_STOPPED`, drop n8n's connections, let every place go and cut a report or the start's ask on its way; it waits a second at most for those, then says in one line the reports it cut. A second call waits on the first. */
   stop(): Promise<void>;
 };
 
 /** A report the REST core did not take (a 503, or no answer) is tried again after each of these, then left: the sweep has closed the run by then, or will. */
 export const REPORT_WAITS_MS: readonly number[] = [250, 1000, 4000];
-/** One try of a report waits this long for the REST core. */
+/** One try of a report, or of the start's ask, waits this long for the REST core. */
 export const REPORT_TIMEOUT_MS = 10_000;
 /** A kind of line is said at most once in this long, the next saying how many more there were. */
 export const SAY_EVERY_MS = 60_000;
@@ -448,7 +458,7 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
 
   /**
    * One POST of a run's digest to the REST core's run-end route, with the `coordinate` key and no redirect followed:
-   * the status it ended on with the `code` of its body where it gave one, null where the REST core did not answer, or
+   * the status it ended on with the `code` of its body where one was read, null where the REST core did not answer, or
    * "stopped". A 503 or no answer is tried again after each of `waits`; any other answer is the end of it. A stop
    * ends the try on its way and the wait for the next. The report and the start's ask are this one call.
    */
@@ -468,7 +478,7 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
         });
         // The code of a small JSON body, which tells the REST core's own answer from another's at that address. Only one
         // of a code's shape is kept: it is said in the log, and what answers there may not be the REST core.
-        // It is read only where its length is said and is the length of what would be read: one sent in chunks
+        // The body is read only where its length is said and is the length of what would be read: one sent in chunks
         // beside a length is not (512 MiB were read so, review pass 5). An encoded body is its own bytes here.
         let code: string | null = null;
         if (!res.headers.has("transfer-encoding") && Number(res.headers.get("content-length") ?? "4097") <= 4096) { try { const c = (JSON.parse(await res.text()) as { code?: unknown } | null)?.code; code = typeof c === "string" && RUN_FAILURE_CODE_RE.test(c) ? c : null; } catch { code = null; } }
@@ -510,14 +520,20 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
     else log(`dispatch: could not ask the REST core whether it takes this coordinator's \`coordinate\` key: ${got === null ? "it did not answer" : `the answer was ${got.status}${got.code ? ` ${got.code}` : ""}, which is not the REST core's for a run that is not there`} at ${RUN_END_PATH} — a key it does not take will show at a run's late end`);
   }));
 
-  /** What an end does to the run's place: let go now, or one hold grace on. `late`, the REST core was answered before it, so an end n8n gave is reported. */
+  /** What an end does to the run's place: let go now, or one hold grace on. `late`, the answer did not carry it (the REST core was answered before it, or its request was gone), so an end n8n gave is reported. */
   const settle = (p: Held, s: Startable, end: TriggerEnd, late: boolean) => {
     if (late && endSeen(end)) report(p);
     if (heldPast(end)) holdFor(p, s.graceMs);
     else release(p);
   };
 
-  /** One request, from its place to its answer. `gone` aborts when the REST core's request does. */
+  /**
+   * One request the listener read, to its answer. Checked in this order, a place taken only past the last: the
+   * workflow is one this coordinator starts (else NO_WORKFLOW), the deadline is no further off than any run's may be
+   * and, for a root run, than its workflow declares (REFUSED_INPUT), the run holds no place (RUN_IN_FLIGHT), and the
+   * deadline is not past (PAST_DEADLINE). Past a DEADLINE_PASSED answer the wait for n8n goes on here, to the hold's
+   * limit. `gone` aborts when the REST core's request does.
+   */
   const run = async (r: DispatchRequest, gone: AbortSignal): Promise<Response> => {
     const s = opts.workflows.get(startableKey(r.plugin, r.workflow));
     if (!s) { say("NO_WORKFLOW", `no workflow an enabled plugin declares, with a file that keeps the rules, is ${JSON.stringify(`${r.plugin}/${r.workflow}`.slice(0, 200).replace(/[^\x20-\x7e]/g, "?"))}, as read at this coordinator's start — the run answers unavailable (NO_WORKFLOW); after a change to OB1_PLUGINS recreate the coordinator, and after one to a declaration or a workflow file rebuild the image first`); return answered({ outcome: "unavailable", code: "NO_WORKFLOW" }); }
@@ -630,8 +646,9 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
       closing = true;
       stopping = (async () => {
         halt.abort();
-        // A place held past its end goes now. One still waited for goes as its request hears the stop, which drops
-        // n8n's connection and answers COORDINATOR_STOPPED; a moment for those, and for a report on its way.
+        // A place held past its end goes now. One still waited for goes as its wait hears the stop, which drops n8n's
+        // connection and, where the REST core has no answer yet, answers COORDINATOR_STOPPED; a moment for those,
+        // and for a report on its way.
         for (const p of [...places.values()]) if (p.state === "held") release(p);
         await Promise.race([Promise.all([server.stop(), ...reports]), Bun.sleep(1000)]);
         // One line for every report the stop cut: a line a kind a minute would name the first and never count the rest.

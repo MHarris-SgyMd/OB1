@@ -1,10 +1,11 @@
 /**
  * db/test-dispatch.ts — the coordinator's dispatch (SMD-5504 PR 1;
  * docs/brain-coordinator.md, "The dispatch"): the request's and the answer's
- * shapes (server-portable/dispatch.ts), the read of the enabled plugins'
- * declarations and workflow files, and the listener itself against a stand-in
- * n8n and a stand-in REST core, each a server of this suite's on the
- * loopback. No database, no n8n, no network beyond the loopback.
+ * shapes (server-portable/dispatch.ts), the read of the three keys and of the
+ * enabled plugins' declarations and workflow files, and the listener, by
+ * itself and as the coordinator starts it, against a stand-in n8n and a
+ * stand-in REST core, each a server of this suite's on the loopback. No
+ * database, no n8n, no network beyond the loopback.
  *
  *   cd db && bun test-dispatch.ts
  *
@@ -53,7 +54,7 @@ const secret = (tag: string) => `${tag}-${randomBytes(24).toString("hex")}`;
 const DISPATCH_KEY = secret("dispatch"), TRIGGER_KEY = secret("trigger"), COORDINATE_KEY = secret("coordinate");
 const handles: string[] = [];
 const newHandle = () => { const h = randomBytes(16).toString("hex"); handles.push(h); return h; };
-/** The runs this suite's REST core stand-in has: a report of any other digest is answered as the REST core answers one, 404. */
+/** The runs this suite's REST core stand-in has: a report of any other digest is answered as the REST core answers one, 404, unless a row plans another answer (probeAnswers). */
 const knownRuns = new Set<string>();
 const newRun = () => { const run = createHash("sha256").update(randomBytes(16)).digest("hex"); knownRuns.add(run); return run; };
 
@@ -778,6 +779,7 @@ try {
     if (DEADLINE === 250) ok(saidSince(linesBefore, /example\/silent, run [0-9a-f]{12}…: no answer from n8n by its deadline/) === 1 && saidSince(linesBefore, /example\/silent.*the connection is dropped and its place let go/) === 1, "both are said, the run named by the start of its digest");
   });
 
+  // ── [12] a late end ───────────────────────────────────────────────────────
   await part("[12] an end the answer did not carry is reported: one after the deadline, and one nobody was there to hear", async () => {
     const DEADLINE = 150;
     const late = request("late-ok", { deadlineMs: Date.now() + DEADLINE });
@@ -835,7 +837,7 @@ try {
 
   // ── [14] the report ───────────────────────────────────────────────────────
   await part("[14] a late end's report the REST core does not take", async () => {
-    // Seven late ends at once, each with its own answers from the REST core.
+    // Eight late ends at once, seven with answers of their own from the REST core.
     const plans: Record<string, number[]> = { taken: [503, 503], given_up: [503, 503, 503], unauthorized: [401], no_run: [404], fault: [500], moved: [307], accepted: [202], plain: [] };
     const runs = Object.fromEntries(Object.keys(plans).map((k) => [k, request("late-ok", { deadlineMs: Date.now() + 150 })])) as Record<string, DispatchRequest>;
     for (const [k, plan] of Object.entries(plans)) apiPlan.set(runs[k]!.run, [...plan]);
@@ -1083,7 +1085,7 @@ try {
       c5.stop("SIGTERM");
       await c5.done;
 
-      // The REST core not there to ask: asked twice more, each after its wait, then said, and the dispatch runs on.
+      // The REST core not there to ask: asked twice more, each after its wait, then left and said.
       const away: string[] = [];
       const gone = await rawServer((socket) => socket.destroy());
       const c6 = begin({ dispatch: { ...planted, api: `http://127.0.0.1:${gone.port}`, probeWaitsMs: [150, 150] } }, away);

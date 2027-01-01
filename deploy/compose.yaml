@@ -1563,7 +1563,7 @@ services:
       # provisioning gave n8n; its `coordinate` key, the key itself, with
       # which it reports a run's late end to the REST core (minted by keygen.ts
       # --scope coordinate, whose line goes in MCP_ACCESS_KEYS); and the
-      # plugins the brain runs, whose workflow files it reads at its start
+      # plugins the brain runs, whose declared workflows it reads at its start
       # and starts no other. The coordinator's alone: no pass is handed one.
       OB1_DISPATCH_KEY: ${OB1_DISPATCH_KEY:-}
       OB1_TRIGGER_KEY: ${OB1_TRIGGER_KEY:-}
@@ -1585,7 +1585,7 @@ services:
     # and refused without OB1_SLOT_RELAY_KEY. The dispatch listens the same
     # way (coordinator:8097, SMD-5504), refused without OB1_DISPATCH_KEY, and
     # reaches n8n on `egress` (n8n:5678), and the api's /v1/run-end for an
-    # end its answer did not carry.
+    # end its answer did not carry and for its start's ask about its key.
     networks: [data, egress]
     # Its own, not the server image's HEALTHCHECK, which asks :8000/health,
     # which this serves not (podman's OCI builds drop that instruction, so it

@@ -490,7 +490,7 @@ export type CoordinatorOptions = {
   relay?: Relay | null;
   /** The port the api's listener takes, where OB1_SLOT_RELAY_KEY is set: RELAY_PORT unless a test asks for another (0, any free). */
   relayPort?: number;
-  /** The dispatch's own, where OB1_DISPATCH_KEY is set: its port (DISPATCH_PORT; 0, any free), n8n's and the REST core's origins and the plugins' directory, each the stack's unless a test plants another. */
+  /** The dispatch's own, where OB1_DISPATCH_KEY is set: its port (DISPATCH_PORT; 0, any free), n8n's and the REST core's origins, the plugins' directory and the waits of the start's ask, each the stack's unless a test plants another. */
   dispatch?: { port?: number; n8n?: string; api?: string; pluginsDir?: string; probeWaitsMs?: readonly number[] };
 };
 
@@ -539,7 +539,7 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
   // no pass either, the relay is held for no one, and closed (review pass 5 of 3b-2).
   if (listening && !listener) relay?.apiBack?.();
   if (!listener && !plan.children.length && relay && opts.relay === undefined) { void relay.stop(); relay = null; }
-  // The dispatch (SMD-5504): OB1_DISPATCH_KEY set, the REST core asks this process to start each run it opens.
+  // The dispatch's listener (SMD-5504), where OB1_DISPATCH_KEY is set: listenForRuns, below.
   const dispatcher = listenForRuns(env, opts.dispatch ?? {}, writer.err);
   const children = plan.children.map((child) => {
     if (asRoot) removeOldHomes(child, writer.err);
@@ -617,9 +617,10 @@ function listenForApi(relay: Relay | null, key: string, port: number, err: (line
 
 /**
  * The dispatch's listener (SMD-5504 PR 1; db/dispatch.ts): OB1_DISPATCH_KEY set, the REST core asks this process to
- * start each run it opens, and this starts the workflow's trigger in n8n, waits and reports. None, and nothing said,
- * where the key is unset: the passes run as before. None, said, where a key of the three will not do or the port is
- * taken: a workflow operation then answers UNAVAILABLE, and every core operation is served as before.
+ * start each run it opens, and this starts the workflow's trigger in n8n, waits, answers, and reports an end its answer
+ * did not carry. None, and nothing said, where the key is unset: the passes run as before. None, said, where one of the
+ * other two is unset, a key of the three will not do or the port is taken: a workflow operation then answers
+ * UNAVAILABLE, and every core operation is served as before.
  */
 function listenForRuns(env: Record<string, string | undefined>, o: NonNullable<CoordinatorOptions["dispatch"]>, err: (line: string) => void): Dispatcher | null {
   const settings = dispatchSettings(env);
