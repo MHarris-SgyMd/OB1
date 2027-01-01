@@ -30564,12 +30564,14 @@ if (want("37")) {
     assert(unmarked === undefined && refusedRow !== null && refusedRow.answered === undefined
            && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(answeredRow?.answered?.extract ?? "") && Object.keys(answeredRow?.answered ?? {}).join() === "extract" && !("answered" in ((atStart ?? {}) as object)),
       `a wait that ended on an answer marks the row with when, by the stamper's own name; a wait unsaid without one, or with a refusal, marks nothing, and a stamper told of no answer carries no mark (${JSON.stringify(answeredRow)})`);
-    waiter.answered?.("extract");
+    // The word marks anew, a time later than the wait's end made: so a mark that differs is the word's own.
     await Bun.sleep(5);
+    waiter.answered?.("extract");
     await waiter.providerWait?.(true);
     await waiter.end("stopped");
     const endedRow = await row(waiter.key) as { waitingMidPass?: unknown } | null;
-    assert(typeof (endedRow as Marked)?.answered?.extract === "string" && (endedRow as Marked)?.answered?.extract !== undefined, "and the ended row keeps the mark: what was answered stays a fact");
+    assert(typeof (endedRow as Marked)?.answered?.extract === "string" && (endedRow as Marked)?.answered?.extract !== answeredRow?.answered?.extract,
+      `the stamper's answered word marks the pass anew, and the ended row keeps the mark: what was answered stays a fact (${answeredRow?.answered?.extract} → ${(endedRow as Marked)?.answered?.extract})`);
     assert(JSON.stringify((waitingRow as { waitingMidPass?: unknown } | null)?.waitingMidPass) === JSON.stringify(["extract"]) && (waitingRow as { running?: boolean } | null)?.running === true
            && doneRow !== null && !("waitingMidPass" in (doneRow as object)) && endedRow !== null && !("waitingMidPass" in endedRow),
       `a follower's mid-pass wait is on its own row, its own name, running; gone when the wait ends and at the row's end (${JSON.stringify(waitingRow)} → ${JSON.stringify(doneRow)}; ended ${JSON.stringify(endedRow)})`);
@@ -31415,16 +31417,24 @@ if (want("37b")) {
             `outage notice: a close first asked a day after the pass was back, and refused, is asked again: its day is counted from that ask (${firstAsk.did}; asked ${afterFirst.closeAsked})`);
           await plant({ waitedS: 900, item: dayId, back: 86_400 + 60, closeAsked: 86_400 + 60 });
           const gaveUp = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, outcome: e.message }));
-          // The close that gives an outage up, a day unseen, is refused once: asked again too.
+          const afterGaveUp = await stored();
+          // An outage given up, a day unseen, whose close was then refused for a day: given up in its turn, and still
+          // said as an outage whose end was not seen.
           await sleepRow({});
+          await plant({ waitedS: 900, item: dayId, unseen: 2 * 86_400, closeAsked: 86_400 + 60 });
+          const unseenGaveUp = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, outcome: e.message }));
+          const afterUnseenGaveUp = await stored();
+          // The close that gives an outage up, a day unseen, is refused once: asked again too.
           // The read before it saw a wait: the count keeps what this read saw, none, so a wait sighted next counts nothing from here.
           await plant({ waitedS: 900, item: dayId, unseen: 86_400 + 120, last: "waiting" });
           const unseenAsk = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, why: e.message }));
           const unseenKept = await stored();
           letGo();
           await holding;
-          assert(gaveUp.did === "closed" && /^left open, not closed in a day: .*lock timeout/.test(gaveUp.outcome) && (await items())[0]?.status === "open",
-            `outage notice: a close the database has refused for a day is given up: the item left open and said so (${gaveUp.did}: ${"outcome" in gaveUp ? gaveUp.outcome.slice(0, 80) : ""})`);
+          assert(gaveUp.did === "closed" && /^left open, not closed in a day: .*lock timeout/.test(gaveUp.outcome) && gaveUp.gaveUp === undefined && afterGaveUp.since === null && afterGaveUp.item === null && (await items())[0]?.status === "open",
+            `outage notice: a close the database has refused for a day is given up: the item left open and said so, nothing in hand (${gaveUp.did}: ${"outcome" in gaveUp ? gaveUp.outcome.slice(0, 80) : ""}; since ${afterGaveUp.since})`);
+          assert(unseenGaveUp.did === "closed" && /^left open, not closed in a day: .*lock timeout/.test(unseenGaveUp.outcome) && unseenGaveUp.gaveUp === true && afterUnseenGaveUp.since === null && afterUnseenGaveUp.item === null,
+            `outage notice: an outage given up whose close was then refused for a day is given up in its turn, marked as an outage whose end was not seen (${unseenGaveUp.did}: ${"outcome" in unseenGaveUp ? unseenGaveUp.outcome.slice(0, 60) : ""}; given up ${"gaveUp" in unseenGaveUp ? unseenGaveUp.gaveUp : "unsaid"})`);
           assert(unseenAsk.did === "not-closed" && unseenKept.item === dayId && unseenKept.since !== null && unseenKept.closeAsked !== null && unseenKept.last === "none" && unseenKept.waitedS === 900,
             `outage notice: the close that gives an outage up after a day unseen, refused at its first ask, is kept in hand, the count as this read saw it: no wait (${unseenAsk.did}; last ${unseenKept.last})`);
           const unseenClosed = await noticeTick(ssql, NOTICE);
@@ -31475,6 +31485,12 @@ if (want("37b")) {
         const partialIdle = await noticeTick(ssql, NOTICE);
         assert(whole.did === "counted" && whole.state.last === "back" && whole.partial === undefined && partial.did === "counted" && partial.state.last === "none" && partial.partial === true && partialIdle.did === "counted" && partialIdle.partial === true,
           `outage notice: with 500 heartbeat rows read whole, a pass whose row is gone waits no longer; with 501 the read is not whole, says nothing of it, and is marked so for the watch to say, with or without an outage in hand (${whole.state.last}, ${partial.state.last}; ${whole.partial}, ${partial.partial}, ${partialIdle.partial})`);
+        // A read that does more than count is marked too: one that opens the item, the wait on a row among the 500 taken.
+        await ssql`INSERT INTO ob1_config (key, value) VALUES ('heartbeat:extract:aaa', '{"v":1,"job":"extract:aaa","every_s":60,"running":true,"outcome":null,"waitingMidPass":["extract"]}')`;
+        await plant({ waitedS: 870 });
+        const partialOpen = await noticeTick(ssql, NOTICE);
+        assert(partialOpen.did === "opened" && partialOpen.partial === true && (await items()).length === 1,
+          `outage notice: a read of a brain with 501 heartbeat rows that opens the item is marked as not whole too (${partialOpen.did}; ${partialOpen.partial})`);
         // The count is the worker group's to write, and that group holds nothing on items (review pass 5): a count
         // forged with words of its writer's for a pass opens the item with the scheduler's own names alone.
         await wipe();

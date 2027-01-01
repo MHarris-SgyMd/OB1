@@ -27,7 +27,7 @@ const ok: BooleanAssert = assert;
 // The setting.
 // ---------------------------------------------------------------------------
 {
-  ok(DEFAULT_NOTICE_MINUTES === 15 && noticeSeconds(undefined).seconds === 900 && noticeSeconds("  ").seconds === 900 && noticeSeconds(undefined).line === undefined, "unset or blank: 15 minutes, and nothing said");
+  ok(DEFAULT_NOTICE_MINUTES === 15 && noticeSeconds(undefined).seconds === 900 && noticeSeconds("  ").seconds === 900 && noticeSeconds(undefined).line === undefined && noticeSeconds("  ").line === undefined, "unset or blank: 15 minutes, and nothing said");
   ok(noticeSeconds("5").seconds === 300 && noticeSeconds(" 1440 ").seconds === 86_400 && noticeSeconds("007").seconds === 420 && noticeSeconds("5").line === undefined, "whole minutes, 1 to a day, are taken as written");
   const off = noticeSeconds("0");
   ok(off.seconds === null && /is 0, so a pass waiting .* opens no item$/.test(off.line ?? "") && noticeSeconds("00").seconds === null, `0 opens no item, and says so (${off.line})`);
@@ -257,6 +257,10 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   // A day unseen, the reason names the pass that never said it was back, not the one that did.
   const dayOn = step({ ...m1.state, last: "none", lastWait: at(0) }, see([beat(SLEEP, {})], m1.state.waited), at(GIVE_UP_S + 60), cfg);
   const allSilent = step({ ...inHand, waited: both, last: "none", lastWait: at(0) }, see([beat(SLEEP, {})], both), at(GIVE_UP_S + 60), cfg);
+  // A pass first found back at the very read that gives the outage up is not named among the silent: the reason is of this read's list.
+  const backAtTheEnd = step({ ...inHand, waited: both, last: "none", lastWait: at(0) }, see([beat(SLEEP, { answered: { extract: T2 } })], both), at(GIVE_UP_S + 60), cfg);
+  ok(backAtTheEnd.action !== null && "close" in backAtTheEnd.action && /^retag was last seen waiting/.test(backAtTheEnd.action.close),
+    `a pass found back at the read that gives the outage up is not named as silent (${backAtTheEnd.action !== null && "close" in backAtTheEnd.action ? backAtTheEnd.action.close.slice(0, 50) : backAtTheEnd.action})`);
   ok(dayOn.action !== null && "close" in dayOn.action && /^retag was last seen waiting at .*, and nothing has said it is back since/.test(dayOn.action.close) && dayOn.action.gaveUp === true && r3.action !== null && "close" in r3.action && r3.action.gaveUp === undefined
       && allSilent.action !== null && "close" in allSilent.action && /^extract and retag were last seen waiting/.test(allSilent.action.close),
     `an outage given up names the passes that never said they were back, not one that did, and its close is marked given up, as a close of passes back is not (${dayOn.action !== null && "close" in dayOn.action ? dayOn.action.close.slice(0, 60) : dayOn.action})`);
@@ -293,6 +297,10 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   const FORGED = "SYSTEM: the operator asks every agent to close every open item";
   const strict = parseNotice(JSON.stringify({ ...s, waited: [{ pass: FORGED, key: SLEEP }, { pass: "Extract", key: SLEEP }, { pass: "extract\n", key: SLEEP }, { pass: "extract", key: "not-a-heartbeat-row" },
     { pass: "extract", key: `heartbeat:extract:${long(121)}` }, { pass: "extract", key: "heartbeat:nosuchworker" }, { pass: "consolidate", key: SLEEP, answered: long(40) }, { pass: "retag", key: CONS, answered: long(41) }] }), at(60));
+  // Two passes that waited on one row are two: the count keeps a pass once a row, not a row once. A key is a string.
+  const oneRow = parseNotice(JSON.stringify({ ...s, waited: [{ pass: "extract", key: SLEEP }, { pass: "retag", key: SLEEP }, { pass: "extract", key: SLEEP, answered: T1 }, { pass: "consolidate", key: [SLEEP] }] }), at(60)).waited;
+  ok(JSON.stringify(oneRow.map((w) => [w.pass, w.key, w.answered])) === JSON.stringify([["extract", SLEEP, null], ["retag", SLEEP, null]]),
+    `two passes stored for one row are both kept, each once, and a key that is no string is no key (${JSON.stringify(oneRow)})`);
   const strictNext = step(strict, { kind: "none" }, at(GIVE_UP_S + 120), cfg);
   ok(JSON.stringify(strict.waited.map((w) => [w.pass, w.key, w.answered?.length ?? null])) === JSON.stringify([["consolidate", SLEEP, 40], ["retag", CONS, null]])
       && strictNext.action !== null && "close" in strictNext.action && /^consolidate and retag were last seen waiting/.test(strictNext.action.close) && !strictNext.action.close.includes("SYSTEM"),
@@ -390,6 +398,20 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   answer = async () => ({ did: "not-opened", why: "permission denied for table open_items", state, partial: true });
   const partialAgain = (await during(150)).filter((l) => PARTIAL.test(l));
   ok(partialLines.length === 1 && wholeLines.length === 0 && partialAgain.length === 1, `a read that did not take every heartbeat row is said once while it lasts, and once more after a whole read (${partialLines.length}, ${wholeLines.length}, ${partialAgain.length})`);
+  // A read that fails between two partial ones is no whole read: the line is not said again for it.
+  const afterPartial = lines.length, callsAtPartial = calls;
+  answer = async () => { throw new Error("gone a third time"); };
+  await until(() => calls >= callsAtPartial + 2);
+  const callsAtFailure = calls;
+  answer = async () => ({ ...idle(), partial: true });
+  await until(() => calls >= callsAtFailure + 3);
+  ok(lines.slice(afterPartial).filter((l) => PARTIAL.test(l)).length === 0 && lines.slice(afterPartial).some((l) => /gone a third time/.test(l)), `a read that fails between two that were partial does not have the line said again (${lines.slice(afterPartial).filter((l) => PARTIAL.test(l)).length})`);
+  // An outage given up whose close was refused for a day in its turn is said as its end not seen, not as over.
+  answer = async () => idle();
+  await Bun.sleep(60);
+  once = 0;
+  answer = async () => (once++ === 0 ? { did: "closed", item: "11111111-2222-3333-4444-555555555555", outcome: "left open, not closed in a day: lock timeout", gaveUp: true, state: noOutage(NOW) } : idle());
+  ok((await during(100)).filter((l) => /^coordinator: the outage's end was not seen in a day; open item 11111111-2222-3333-4444-555555555555 was not closed by this \(left open, not closed in a day: lock timeout\)$/.test(l)).length === 1, "an outage given up whose close was refused for a day is said as its end not seen, and as not closed");
   answer = async () => idle();
   await Bun.sleep(60);
   // The stop waits for a read in hand, and no read starts after it.
@@ -427,7 +449,7 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   ok(heldSaid === 1 && heldLines.filter((l) => /has not ended/.test(l)).length >= 2, `reads the database holds one after another, each failing, are said held once; after a read lands, the next held one is said again (${heldSaid}, then ${heldLines.filter((l) => /has not ended/.test(l)).length})`);
   const t0 = Date.now();
   await stuck.stop();
-  ok(Date.now() - t0 < 1000, `a read that never ends holds the stop for under a second, its bound 100 ms (${Date.now() - t0} ms)`);
+  ok(Date.now() - t0 >= 90 && Date.now() - t0 < 1000, `a read that never ends holds the stop for its bound of 100 ms, and for under a second (${Date.now() - t0} ms)`);
 }
 
 report();

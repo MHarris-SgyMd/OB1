@@ -426,6 +426,8 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
     // Closed while it is still open and the coordinator's own. One the operator settled by hand, one that is another's
     // (the count's row is the worker group's to write, items are not), or one that is gone is left: each leaves no
     // outage in hand. One the database would not close now (a lock held, a bound passed, a refusal) is asked again.
+    // Said of this close whatever becomes of it: made, left, or given up in its turn.
+    const gaveUp = "gaveUp" in action ? { gaveUp: true as const } : {};
     let outcome: string;
     let failed = false;
     try {
@@ -452,7 +454,7 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
       const asked = before.closeAsked ?? row.now;
       if ((Date.parse(row.now) - Date.parse(asked)) / 1000 > GIVE_UP_S) {
         await save(state);
-        return { did: "closed", item: action.item, outcome: `left open, not closed in a day: ${outcome}`, state, ...partial } satisfies TickResult;
+        return { did: "closed", item: action.item, outcome: `left open, not closed in a day: ${outcome}`, state, ...gaveUp, ...partial } satisfies TickResult;
       }
       // The outage stays in hand, with what this read saw of it (no wait, so the next counts none from here, and each
       // pass found back): the next read finds it over again and asks again.
@@ -461,7 +463,7 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
       return { did: "not-closed", item: action.item, why: outcome, state: kept, ...partial } satisfies TickResult;
     }
     await save(state);
-    return { did: "closed", item: action.item, outcome, state, ...("gaveUp" in action ? { gaveUp: true as const } : {}), ...partial } satisfies TickResult;
+    return { did: "closed", item: action.item, outcome, state, ...gaveUp, ...partial } satisfies TickResult;
   })) as TickResult;
 }
 
