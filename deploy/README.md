@@ -1881,47 +1881,50 @@ does nothing meanwhile, while every container reads healthy. The coordinator
 reads the passes' rows every minute, and once a pass has waited
 `OB1_OUTAGE_NOTICE_MINUTES` (15; whole minutes to 1440, 0 for never) it opens
 an item in the brain to say so: one for the outage, which the agenda shows,
-naming the passes that wait and since when. It closes the item once the pass
-is back and has not been seen waiting for five minutes. The pass says so
-itself: its row marks when its provider last answered a probe and refused
-nothing (`answered`), at a start or as a wait ended, and a newer mark than the
-one it had waiting is the pass back, and stays so until the pass is seen
-waiting again, whatever its row shows later (a coordinator recreated inside
-the five minutes writes rows with no mark). A provider that comes back with a refusal
-(a key revoked, a model unserved) is not back, whether the pass then stops or
-the scheduler holds it for a retry: the item stays open, and preflight says
-the refusal. An item you settled yourself is left as you set it, and one whose
-passes never say they are back is closed after a day, saying so. That can
-happen with the provider mended: a coordinator recreated after the mend marks
-a pass back only when a period next starts it, and a follower stopped while it
-waited says nothing until it is started again. If preflight reads ok and the
-item is still open, settle it yourself. A brain holding more than 500
-heartbeat rows has only the first 500 read, which the log says once. A close the
-database refuses or times out is asked again each minute, for a day from the
-first time it was asked, then the item is left open and the log says so. One pause
-shorter than the set time opens nothing; an outage's waits add up until its
-passes have been back for five minutes. The time is the pass's own wait, not
-its provider's outage: a waiting pass asks again at growing pauses, five
-minutes apart at most, so it can wait up to that much longer than the provider
-was out, and a provider out ten minutes or more can open an item. The count is kept in `ob1_config`
-(`outage-notice`), so a coordinator restarted mid-outage goes on from it
-(`db/outage-notice.ts`, SMD-5704). The item is opened as `coordinator`, a name
+naming the passes that wait and since when. It closes the item once the pass is
+back and has not been seen waiting for five minutes. The pass says so itself:
+its row marks when its provider last answered a probe and refused nothing
+(`answered`), at a start or as a wait ended, and a newer mark than the one it
+had waiting is the pass back, and stays so until the pass is seen waiting
+again, whatever its row shows later (a coordinator recreated inside the five
+minutes writes rows with no mark). One pause shorter than the set time opens
+nothing; an outage's waits add up until its passes have been back for five
+minutes. The time is the pass's own wait, not its provider's outage: a waiting
+pass asks again at growing pauses, five minutes apart at most, so it can wait
+up to that much longer than the provider was out, and a provider out ten
+minutes or more can open an item.
+
+The item says a pass waits, not on which of the two: preflight's rows dial each
+and say. A provider that comes back with a refusal (a key revoked, a model
+unserved) is not back, whether the pass then stops or the scheduler holds it
+for a retry: the item stays open, and preflight says the refusal. An item you
+settled yourself is left as you set it, and one whose passes never say they are
+back is closed after a day, saying so. That can happen with the provider
+mended: a coordinator recreated after the mend marks a pass back only when a
+period next starts it, and a follower stopped while it waited says nothing
+until it is started again. If preflight reads ok and the item is still open,
+settle it yourself. A close the database refuses or times out is asked again
+each minute, for a day from the first time it was asked, then the item is left
+open and the log says so. With the setting at 0 no watch runs, so an item open
+from before stays open until you settle it.
+
+Not seen: a `workers` follower waiting at its start, which writes no row until
+its first pass; and re-embed under the sleep scheduler, which the scheduler
+sets down (at once where its endpoint is down, after two minutes at most where
+it suspects a thought) and holds out until a rescan, so an outage of the
+embedding server alone opens no item there (preflight's `sleep` row says the
+hold). The scheduler's other start waits and mid-pass waits are seen. A worker
+killed while it waits, with no coordinator left to end its row, reads as
+waiting until the row is stale (three of its intervals). A brain holding more
+than 500 heartbeat rows has only the first 500 read, which the log says once.
+The role the coordinator connects as needs the `items` and `capture` grant
+groups, which a plain `db/migrate.ts --grant` gives; without them the log says
+once that no item could be opened. The item is opened as `coordinator`, a name
 the coordinator classifies nowhere: it stands at no trust until you give the
-name a kind (`SELECT set_agent_kind('coordinator', 'agent')`). The role the
-coordinator connects as needs the `items` and `capture` grant groups, which a
-plain `db/migrate.ts --grant` gives; without them the log says once that no
-item could be opened. Not seen: a `workers` follower waiting at its start,
-which writes no row until its first pass; and re-embed under the sleep
-scheduler, which the scheduler sets down (at once where its endpoint is down,
-after two minutes at most where it suspects a thought) and holds out until a
-rescan, so an outage of the embedding server alone opens no item there
-(preflight's `sleep` row says the hold). The scheduler's other start waits and
-mid-pass waits are seen. The item says a pass waits, not on which of the two:
-preflight's rows dial each and say. A worker killed while it waits, with no
-coordinator left to end its row, reads as waiting until the row is stale
-(three of its intervals). With the setting at 0 no watch runs, so an item open
-from before stays open until you settle it. A tier refresh drops the source's
-notice in the copy, and with it the one item that notice names.
+name a kind (`SELECT set_agent_kind('coordinator', 'agent')`). The count is
+kept in `ob1_config` (`outage-notice`), so a coordinator restarted mid-outage
+goes on from it (`db/outage-notice.ts`, SMD-5704). A tier refresh drops the
+source's notice in the copy, and with it the one item that notice names.
 
 `jev` is `unless-stopped` as well, and needs no supervisor: serving, it
 never exits on its own. A fetch that fails or hashes wrong, an engine that does

@@ -550,8 +550,8 @@ stack's containers read healthy while it is down. In `launchctl print
 gui/$(id -u)/com.openbrain.h2o-tier`, a `last exit code` of 78 means the
 program the plist names can't be run, and nothing reaches the log because the
 program never started. A pass that has waited on the tier for
-`OB1_OUTAGE_NOTICE_MINUTES` (15) is said by an open item in the brain ("When
-the tier is down", below); a notification on the Mac is SMD-5704's next pull
+`OB1_OUTAGE_NOTICE_MINUTES` (15) is said by an open item in the brain ("An
+outage said", below); a notification on the Mac is SMD-5704's next pull
 request.
 
 **A tier set up by hand before the script** has its `serve.py`,
@@ -641,11 +641,13 @@ To try it by hand instead:
   is back for five minutes (its row marks its provider's next answer that
   refuses nothing; a tier back with a refusal is not back), and leaves one you
   settled yourself as you set it. One pause shorter than the set time opens
-  nothing; an outage's waits add up until the pass has been back five minutes. The item says a pass waits, not
-  which of the two it waits on: preflight's decide tier row dials the tier and
-  says (`db/outage-notice.ts`, SMD-5704). A `consolidate` follower run by
-  `OB1_PASSES=workers` writes no row while it waits at its start, so that one
-  wait is not seen; the sleep scheduler's is.
+  nothing; an outage's waits add up until the pass has been back five minutes.
+  The item says a pass waits, not which of the two it waits on: preflight's
+  decide tier row dials the tier and says (`db/outage-notice.ts`, SMD-5704). A
+  `consolidate` follower run by `OB1_PASSES=workers` writes no row while it
+  waits at its start, so that one wait is not seen; the sleep scheduler's is.
+  What keeps the item open once the tier is mended, and what else the watch
+  does not see: `deploy/README.md`, "After a reboot".
 - **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d8`, so turning
   decide mode on, or moving to a new decide version, starts a fresh pass over
   the pool. Since version 6 (SMD-4446) the writer names the settled parts of

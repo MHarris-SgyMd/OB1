@@ -158,9 +158,10 @@ export interface PassStamper {
    * in the value, by pass, kept for the stamper's life and on an ended row;
    * SMD-5704): a start whose first probe it answered, or a wait that ended on
    * its answer. The sleep scheduler's per-pass stampers say it of their pass;
-   * a follower's own stamper marks its own name as it is made (it is made
-   * only once the follower's start has passed its probe) and in
-   * providerWait. A wait a stop, a wake or a set-down ended marks nothing,
+   * a follower's own stamper is told its own name as it is made, where the
+   * follower's start made its probe and had it answered (it is made only
+   * once the start is past), and marks it in providerWait. A wait a stop, a
+   * wake or a set-down ended marks nothing,
    * and neither does an answer that refuses the request. Carried by the
    * row's next write. The coordinator's outage notice reads it, by its
    * change, to know a pass that waited is back.

@@ -4315,7 +4315,7 @@ if (want("9")) {
         `reembed --follow pools at each poll: idle, its row as fresh as a poll (${idleAge.toFixed(1)} s); a thought captured after its start, with no vector, is re-embedded, and moved to another model since, re-embedded again at the next poll; a stop exits 0, its own row ${ROW} ended stopped, and its connections carry the session's settings (exit ${followed.code}; started ${JSON.stringify(started)}; row ${JSON.stringify(ended)}; seen ${JSON.stringify(seen)})`);
 
       // The start's probe answered: said through a caller's stamper in a word of its own, once, before anything is
-      // pooled (SMD-5704: the sleep scheduler marks a wait of re-embed's that a set-down ended as over). The run is
+      // pooled (SMD-5704: the sleep scheduler marks the answer on its row, under re-embed's name). The run is
       // stopped as the word is heard.
       const startWords: string[] = [];
       const acWord = new AbortController();
@@ -31108,8 +31108,9 @@ if (want("37b")) {
 
     // The outage notice (db/outage-notice.ts, SMD-5704): a pass that has waited on its model server or decision tier
     // past the set time is said by one open item, closed once the pass is back. The count's rules are
-    // db/test-outage-notice.ts's; here the transaction: the row's lock, the item's two writes, the name it opens under,
-    // a role without the grants, and the coordinator keeping the watch.
+    // db/test-outage-notice.ts's; here the transaction: the count's row lock and the item's own, the item's two writes,
+    // a close refused, asked again and given up, the operator's hand on the item, the read at its bound of rows, a
+    // count forged, the name the item opens under, a role without the grants, and the coordinator keeping the watch.
     {
       const NOTICE = { noticeS: 900, everyS: 60 };
       const ago = async (sec: number) => ((await ssql`SELECT to_char((now() - make_interval(secs => ${sec})) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`) as { t: string }[])[0].t;
@@ -31121,10 +31122,12 @@ if (want("37b")) {
       const ANSWER = "2026-12-28T20:40:00.000Z";
       /**
        * An outage in hand as the count would hold it: `waitedS` counted, the last read a minute ago and a wait, of
-       * consolidate on the scheduler's row with no answer yet; `back`, the seconds since it was first found back.
+       * consolidate on the scheduler's row with no answer yet. `back`: first found back that many seconds ago (the
+       * pass is not planted as kept back, as the watch would write it: each read finds it so by the scheduler's row).
+       * `unseen`: neither waiting nor back at the last read, the last sighting that many seconds ago. `closeAsked`: a
+       * close first asked that long ago. `last`: what the last read saw, where not what those say.
        */
       const plant = async (o: { waitedS: number; item?: string | null; back?: number; unseen?: number; closeAsked?: number; last?: NoticeState["last"] }) => {
-        // `unseen`: neither waiting nor back at the last read, the last sighting that many seconds ago. `closeAsked`: a close first asked that long ago. `last`: what the last read saw, where not what those say.
         const state: NoticeState = { v: 1, at: await ago(60), last: o.last ?? (o.unseen !== undefined ? "none" : o.back === undefined ? "waiting" : "back"), waitedS: o.waitedS, since: await ago(o.waitedS + 120 + (o.unseen ?? 0)),
           lastWait: await ago(o.unseen ?? (o.back === undefined ? 60 : o.back + 60)),
           waited: [{ pass: "consolidate", key: "heartbeat:sleep", answered: null }], backSince: o.back === undefined ? null : await ago(o.back), item: o.item ?? null, opened: o.item ? await ago(30) : null,
@@ -31188,7 +31191,7 @@ if (want("37b")) {
         await sleepRow({ running: false, answered: { consolidate: ANSWER } });
         await plant({ waitedS: 5000, item: itemId });
         const foundBack = await noticeTick(ssql, NOTICE);
-        assert(foundBack.did === "counted" && foundBack.state.last === "back" && foundBack.state.backSince !== null && (await items())[0]?.status === "open", `outage notice: an answer marked on the row since the wait is the pass back, the scheduler awake or not; the item stays open for the five minutes (${foundBack.state.last})`);
+        assert(foundBack.did === "counted" && foundBack.state.last === "back" && foundBack.state.backSince !== null && (await items())[0]?.status === "open", `outage notice: an answer marked on the row since the wait is the pass back, the scheduler awake; the item stays open for the five minutes (${foundBack.state.last})`);
         // Five minutes on, and the item's row held by another session past the lock's bound: not closed, said so, the
         // outage still in hand; asked again once the row is free, and closed with its reason.
         await plant({ waitedS: 5000, item: itemId, back: 310 });
@@ -31379,7 +31382,7 @@ if (want("37b")) {
         const heldOut = await noticeTick(ssql, NOTICE);
         assert(refusedItem.did === "opened" && heldOut.did === "counted" && heldOut.state.last === "none" && heldOut.state.backSince === null && heldOut.state.item === (refusedItem.did === "opened" ? refusedItem.item : "none") && (await items())[0]?.status === "open",
           `outage notice: a pass the scheduler holds for its retry after a refusal is not back, and the item stays open (${heldOut.did}, ${heldOut.state.last})`);
-        // The scheduler's re-embed waiting is no wait here, alone or beside a pass back: the row it waits on opens nothing and keeps nothing open.
+        // The scheduler's re-embed waiting is no wait here: alone on its row it is no sighting, and the read stays the idle one, writing nothing.
         await wipe();
         await sleepRow({ waitingMidPass: ["reembed"], waiting: ["reembed"] });
         const reembedOnly = await noticeTick(ssql, NOTICE);

@@ -1344,8 +1344,9 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     if (waited !== "up") return refused(waited.refused.kind, waited.refused.line);
     probed = true;
   } else if (probed) {
-    // The start's probe answered: said through the caller's stamper, so a wait of re-embed's that a set-down ended
-    // earlier is known to be over (SMD-5704, the outage notice's mark).
+    // The start's probe answered: said through the caller's stamper, the sleep scheduler's, whose row marks it as it
+    // does each pass's (SMD-5704). The outage notice reads no wait of the scheduler's re-embed, so it reads this mark
+    // for none (db/outage-notice.ts).
     await opts.stamper?.startAnswered?.();
   }
   if (stoppedEarly()) return 130;

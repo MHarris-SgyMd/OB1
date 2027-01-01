@@ -1623,7 +1623,7 @@ jobs:
 
       # SMD-5704: the coordinator's outage notice — a pass that has waited on
       # its model server or decision tier past OB1_OUTAGE_NOTICE_MINUTES is
-      # said by one open item, closed once it runs again. The setting, what
+      # said by one open item, closed once it is back. The setting, what
       # the heartbeat rows say, the count one read at a time, the item's
       # words, and the watch. No database: the transaction is test-live [37b].
       - name: The coordinator's outage notice (no database)

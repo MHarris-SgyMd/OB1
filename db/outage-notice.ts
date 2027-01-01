@@ -28,18 +28,19 @@
  *
  * The clock. Waiting time is counted between two reads in a row that both saw
  * a wait, so a wait seen once counts nothing, and one pause shorter than the
- * set time opens no item. The time is the pass's own wait, not its provider's
- * outage: a waiting pass asks again at growing pauses, five minutes apart at
- * most, so it can wait that much longer than the provider was out. The count is the outage's, not one wait's: waits of
- * one pass or several add up until every one has been back for CLEAR_S.
- * It is held in ob1_config (`outage-notice`) with the item's id, read and
- * written under the row's lock in one transaction with the item's own write:
- * a coordinator restarted mid-outage goes on from the count, and two
+ * set time opens no item. The count is the outage's, not one wait's: waits of
+ * one pass or several add up until the outage is over (Back, below). It is
+ * held in ob1_config (`outage-notice`) with the item's id, read and written
+ * under the row's lock in one transaction with the item's own write: a
+ * coordinator restarted mid-outage goes on from the count, and two
  * coordinators beside each other share one count and one item, each read
  * counting from the last whoever made it. The time between two reads counts
  * as two periods at most, so the time a coordinator was not running is not
  * counted as waiting. A read that finds no outage in hand and no pass waiting
- * takes no lock and writes nothing.
+ * takes no lock and writes nothing. What is counted is the pass's own wait,
+ * not its provider's outage: a waiting pass asks again at growing pauses,
+ * five minutes apart at most, so it can wait that much longer than the
+ * provider was out.
  *
  * Back. A pass that runs is not a thing a read a minute apart can count on
  * seeing: on a quiet brain the sleep scheduler's periods last seconds. So the
@@ -63,18 +64,18 @@
  * not two.
  *
  * Once. One item for an outage, whatever passes wait in it and however long:
- * opened when the count passes the set time, closed (set done, with the
- * reason) when the outage is over. It is closed only while it is still open
- * and the coordinator's own: an item the operator settled by hand is left as
- * they set it, and no second one is opened for the same outage. The close
- * takes the item's own lock first, as every writer of an item does (117's
- * ob1_item_gate), and reads the status under it. A close the database refuses
- * or times out is asked again at each read, for GIVE_UP_S from the first read
- * that asked, then the item is left open and that is said. A wait that
- * never reached the set time is forgotten FORGET_S after it was last seen. An
- * outage whose passes never say they are back (a pass refused for good, a
- * worker of a release before these marks) is closed GIVE_UP_S after its last
- * sighting, saying so.
+ * opened when the count comes within NOTICE_SLACK_S of the set time, closed
+ * (set done, with the reason) when the outage is over. It is closed only
+ * while it is still open and the coordinator's own: an item the operator
+ * settled by hand is left as they set it, and no second one is opened for the
+ * same outage. The close takes the item's own lock first, as every writer of
+ * an item does (117's ob1_item_gate), and reads the status under it. A close
+ * the database refuses or times out is asked again at each read, for
+ * GIVE_UP_S from the first read that asked, then the item is left open and
+ * that is said. A wait that opened no item is forgotten FORGET_S after it was
+ * last seen. An outage whose passes never say they are back (a pass refused
+ * for good, a worker of a release before these marks) is closed GIVE_UP_S
+ * after its last sighting, saying so.
  *
  * Who. The item is opened and closed as `coordinator`, with a write scope.
  * The coordinator classifies no name: set_agent_kind is the operator's, so
@@ -114,7 +115,10 @@ export const NOTICE_ACTOR = "coordinator";
 export const CLEAR_S = 300;
 /** Seconds after its last sighting that a wait which opened no item is forgotten. */
 export const FORGET_S = 6 * 3600;
-/** Seconds after its last sighting that an outage whose passes never said they were back is closed all the same; and seconds from its first ask that a refused close is asked again. */
+/**
+ * Seconds after its last sighting that an outage whose passes never said they were back is closed all the same; and
+ * seconds from its first ask that a refused close is asked again.
+ */
 export const GIVE_UP_S = 24 * 3600;
 /** Each statement's bound and each lock's, in ms: the database may be what is down. */
 export const NOTICE_STATEMENT_MS = 3000;
@@ -122,15 +126,16 @@ export const NOTICE_LOCK_MS = 1000;
 /**
  * Seconds short of the set time at which it is met. The set time is a whole number of the reads' periods and a timer
  * fires some milliseconds early or late, so a count of 899.998 s would else wait a read more: on real processes four
- * items in ten opened a minute late (review pass 3).
+ * items in ten opened a minute late.
  */
 export const NOTICE_SLACK_S = 0.5;
 /** The heartbeat rows one read takes: a brain holds a handful, and a read that met more says nothing of a row it did not take. */
 export const NOTICE_ROWS = 500;
 
 /**
- * The set time in seconds from the setting, or null for none (0), with a line
- * to say where the value was not taken: whole minutes, 1 to a day. Pure.
+ * The set time in seconds from the setting: whole minutes, 1 to a day, the
+ * default where it is unset, and null for none (0). With a line to say where
+ * it is 0, and where the value was not taken and the default stands. Pure.
  */
 export function noticeSeconds(raw: string | undefined): { seconds: number | null; line?: string } {
   const v = (raw ?? "").trim();
@@ -224,7 +229,7 @@ export const MAX_WAITED = 40;
  * The passes the count holds, read as strictly as the heartbeat rows they came from (brain-info.ts's parseHeartbeats):
  * any role of the worker group can write ob1_config, the item's words are made of these names, and that group holds
  * no grant on items. So a pass is one of the scheduler's own names and a key one a heartbeat row may have; anything
- * else is left out, and its text goes nowhere (review pass 5).
+ * else is left out, and its text goes nowhere.
  */
 const waitedOf = (v: unknown): Waited[] => {
   if (!Array.isArray(v)) return [];
@@ -264,7 +269,7 @@ export function parseNotice(value: string | null | undefined, now: string): Noti
   };
 }
 
-/** What a read asks of the store beyond the count: an item opened with this text, or the item closed with this reason. */
+/** What a read asks of the store beyond the count: an item opened with this text, or the item closed with this reason; `gaveUp` marks a close made with the outage's end not seen (giveUpReason). */
 export type NoticeAction = { open: string } | { close: string; item: string; gaveUp?: true } | null;
 
 const minutes = (s: number): string => {
@@ -296,8 +301,8 @@ export function giveUpReason(passes: readonly string[], lastWait: string): strin
 
 /**
  * One read: the state after it, and what it asks of the store. `noticeS` is
- * the set time and `everyS` the reads' period, which caps the time between
- * two reads that is counted. Pure.
+ * the set time and `everyS` the reads' period: the time between two reads
+ * counts as two periods at most. Pure.
  */
 export function step(state: NoticeState, saw: Seen, now: string, cfg: { noticeS: number; everyS: number }): { state: NoticeState; action: NoticeAction } {
   const since = (iso: string): number => (Date.parse(now) - Date.parse(iso)) / 1000;
@@ -326,7 +331,7 @@ export function step(state: NoticeState, saw: Seen, now: string, cfg: { noticeS:
   // Neither: a wait that opened no item is forgotten in time, and one that did is closed after a day unseen.
   const unseenS = since(state.lastWait ?? state.since);
   if (state.item === null && unseenS > FORGET_S) return { state: noOutage(now), action: null };
-  // The reason names the passes that never said so: one read back did.
+  // The reason names only the passes never read back, since one read back did say so; all of them where that leaves none.
   const silent = passesOf(waited.filter((w) => !w.back));
   if (state.item !== null && unseenS > GIVE_UP_S) return { state: noOutage(now), action: { close: giveUpReason(silent.length ? silent : passes, state.lastWait ?? state.since), item: state.item, gaveUp: true } };
   return { state: { ...state, at: now, last: "none", waited, backSince: null }, action: null };
@@ -361,12 +366,13 @@ async function rowsOf(tx: Tx): Promise<{ beats: WorkerHeartbeat[]; present: Read
 /**
  * One read against the database. With no outage in hand and no pass waiting
  * it is two reads in a transaction that takes no lock and writes nothing.
- * Otherwise one transaction under the count's row lock: the rows read, the
- * count moved, the item opened or closed, the count written. An item that
+ * Otherwise a second transaction, under the count's row lock: the rows read,
+ * the count moved, the item opened or closed, the count written. An item that
  * could not be opened (the role's grants) leaves the count written without
- * it, and one that could not be closed (a lock held, a statement's bound)
- * leaves the outage in hand with the time of that first ask, so the next
- * read asks again, for GIVE_UP_S from it.
+ * it, and one that could not be closed (a lock held, a statement's bound, a
+ * refusal) leaves the outage in hand as this read saw it, with the time of
+ * the first read that asked: the next read asks again, for GIVE_UP_S from
+ * that time, and then the item is left open with no outage in hand.
  */
 export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): Promise<TickResult> {
   const idle = (await sql.begin(async (raw) => {
@@ -466,8 +472,8 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
  * connection and does not answer) is said once until a read lands, and no
  * further read starts until it ends; an item that could not be opened, or
  * closed, is said once an outage; a brain with more heartbeat rows than a read
- * takes is said once until a read is whole. The timer holds no process open. `stop` ends it and waits for a
- * read in hand, at most `timeoutMs`.
+ * takes is said once until a read is whole. The timer holds no process open.
+ * `stop` ends it and waits for a read in hand, at most `timeoutMs`.
  */
 export function watchOutages(o: { sql: SQL; noticeS: number; everyS: number; err: (line: string) => void; timeoutMs?: number; run?: typeof tick }): { stop(): Promise<void> } {
   const run = o.run ?? tick;

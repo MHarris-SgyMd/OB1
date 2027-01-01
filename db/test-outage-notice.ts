@@ -9,11 +9,11 @@
  * read at a time: a pause shorter than the set time opens nothing, a wait
  * past it opens one item once, and the passes back close it once; the stored
  * value read back; the item's words within open_item's bound; and the watch:
- * one read at a time, a failure said once.
+ * one read at a time, each thing said once.
  *
  * The transaction itself (the row's lock, open_item, set_item_status) and the
  * marks as a real stamper and a real scheduler write them run against
- * Postgres in db/test-live.ts [37], [37b] and [38].
+ * Postgres in db/test-live.ts [37], [37b], [38] and [38r].
  */
 import { parseHeartbeats, type WorkerHeartbeat } from "../server-portable/brain-info.ts";
 import { CLEAR_S, DEFAULT_NOTICE_MINUTES, FORGET_S, GIVE_UP_S, MAX_COUNTED_S, MAX_WAITED, NOTICE_SETTING, NOTICE_SLACK_S, closeReason, giveUpReason, noOutage, noticeSeconds, openText, parseNotice, passesOf, seen, step, watchOutages, type NoticeState, type Seen, type TickResult } from "./outage-notice.ts";
@@ -77,7 +77,7 @@ const see = (beats: WorkerHeartbeat[], waited: Parameters<typeof seen>[1]) => se
   // Back: each pass that waited, by whether its row marks another answer for it than it had waiting.
   const w = [{ pass: "consolidate", key: SLEEP, answered: T1 }];
   const row = (v: Record<string, unknown>, ageS?: number) => [beat(SLEEP, { ...asleep, answered: { consolidate: T1 }, ...v }, ageS)];
-  ok(kinds(see(row({}), w)) === "none", "no newer answer for the pass: not back, running or not");
+  ok(kinds(see(row({}), w)) === "none", "no newer answer for the pass: not back, its scheduler still running");
   ok(kinds(see(row({ running: false }), w)) === "none" && kinds(see(row({}, 500), w)) === "none" && kinds(see(row({ ended: true }), w)) === "none", "awake, stale or ended with the same mark: not back");
   ok(kinds(see(row({ answered: { consolidate: T2 } }), w)) === "back", "a newer answer for the pass: back");
   ok(kinds(see(row({ answered: { consolidate: T2 }, running: false }, 500), w)) === "back", "and it is back whatever the row's state since: awake, or stale");
@@ -112,7 +112,7 @@ const cfg = { noticeS: 900, everyS: 60 };
 const at = (s: number): string => new Date(Date.parse(NOW) + s * 1000).toISOString();
 const waiting: Seen = { kind: "waiting", waiters: [{ pass: "consolidate", at: "start", key: SLEEP, answered: null }] };
 const back: Seen = { kind: "back" };
-/** Reads every 60 s from `from`, each seeing what `what` gives for its second; the state after each, and the actions asked. */
+/** Reads every 60 s from `from`, each seeing what `what` gives for its second; the state after the last, and the actions asked. */
 const run = (state: NoticeState, from: number, reads: number, what: (s: number) => Seen, c = cfg) => {
   const actions: { s: number; action: NonNullable<ReturnType<typeof step>["action"]> }[] = [];
   for (let i = 0; i < reads; i++) {
@@ -149,7 +149,7 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   ok(over.actions.length === 1 && over.actions[0].s === 6300 && "close" in over.actions[0].action && over.actions[0].action.item === long.state.item && over.state.since === null && over.state.item === null,
     `the pass back closes it once, ${CLEAR_S} s after it was first found back, and no outage is left in hand (${JSON.stringify(over.actions.map((a) => a.s))})`);
   const reason = over.actions[0] && "close" in over.actions[0].action ? over.actions[0].action.close : "";
-  ok(/^consolidate waits no longer since about 2026-12-28 21:10 UTC \(the provider answered, or the pass's row is gone\), after about 99 min seen waiting in all: closed by the coordinator\.$/.test(reason), `the reason says since when, by which of the two ways a pass is back, and how long it was seen waiting (${reason})`);
+  ok(/^consolidate waits no longer since about 2026-12-28 21:10 UTC \(the provider answered, or the pass's row is gone\), after about 99 min seen waiting in all: closed by the coordinator\.$/.test(reason), `the reason says since when, the two ways a pass is back, and how long it was seen waiting (${reason})`);
   // Back is a fact of the rows, not of how often they are read: found back, then a coordinator away for an hour, the next read closes it.
   const found = step(long.state, back, at(6000), cfg);
   const later = step(found.state, back, at(6000 + 3600), cfg);
@@ -171,7 +171,8 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   ok(awake.actions.length === 0 && awake.state.waitedS === held.state.waitedS && awake.state.since === at(0), "reads that see neither a wait nor the pass back hold the count as it is");
   const again = run(awake.state, 2520, 6, () => waiting);
   ok(again.actions.length === 1 && "open" in again.actions[0].action && again.actions[0].s === 2520 + 4 * 60, `and the next sleep's wait goes on from it: its first read counts nothing, and the item opens once fifteen minutes are counted in all (${again.actions[0]?.s} s)`);
-  // Found back, then not (a mark the next read does not find): the five minutes begin again.
+  // Found back, then not: the five minutes begin again. The rule is step's own, fed by hand here: seen keeps a pass
+  // once read back, so the watch's own reads go from back to neither only through a wait.
   const wobble = run(long.state, 6000, 60, (s) => (Math.floor(s / 60) % 4 === 3 ? { kind: "none" } : back));
   ok(wobble.actions.length === 0 && wobble.state.item === long.state.item, "back three reads in four, never five minutes on end, closes nothing");
   // A coordinator that was not running: the time it was away counts as two periods at most.
@@ -240,8 +241,8 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   const h2not = step(h1.state, see([...restarted, beat(EXTR, {})], h1.state.waited), at(120), cfg);
   ok(h1.state.last === "none" && h1.state.waited[0]?.back === true && h1.state.waited[1]?.back === undefined && h1.state.backSince === null && h2.state.last === "back" && h2.state.backSince === at(120) && h2not.state.last === "none" && h2not.state.waited[0]?.back === true,
     "of two passes, the one read back is kept so while the other is not, its row started again meanwhile; the outage is back when the other is, and not before");
-  // A pass's new mark is noted at a read where another pass still waits (review pass 4, two reviewers, one by a model
-  // check): the scheduler started again before the other is back writes a row with no mark, and the first is still back.
+  // A pass's new mark is noted at a read where another pass still waits (review pass 4): the scheduler started again
+  // before the other is back writes a row with no mark, and the first is still back.
   const both = [{ pass: "extract", key: SLEEP, answered: null }, { pass: "retag", key: SLEEP, answered: null }];
   const stillWaits = see([beat(SLEEP, { waitingMidPass: ["retag"], answered: { extract: T2 } })], both);
   const m1 = step({ ...inHand, waited: both }, stillWaits, at(60), cfg);
@@ -258,7 +259,7 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   const allSilent = step({ ...inHand, waited: both, last: "none", lastWait: at(0) }, see([beat(SLEEP, {})], both), at(GIVE_UP_S + 60), cfg);
   ok(dayOn.action !== null && "close" in dayOn.action && /^retag was last seen waiting at .*, and nothing has said it is back since/.test(dayOn.action.close) && dayOn.action.gaveUp === true && r3.action !== null && "close" in r3.action && r3.action.gaveUp === undefined
       && allSilent.action !== null && "close" in allSilent.action && /^extract and retag were last seen waiting/.test(allSilent.action.close),
-    `an outage given up names the passes that never said they were back, not one that did (${dayOn.action !== null && "close" in dayOn.action ? dayOn.action.close.slice(0, 60) : dayOn.action})`);
+    `an outage given up names the passes that never said they were back, not one that did, and its close is marked given up, as a close of passes back is not (${dayOn.action !== null && "close" in dayOn.action ? dayOn.action.close.slice(0, 60) : dayOn.action})`);
   // A read that gives no list of its own (a caller's own Seen) leaves the passes as they were.
   ok(JSON.stringify(step(h1.state, { kind: "none" }, at(120), cfg).state.waited) === JSON.stringify(h1.state.waited) && flags(step(m1.state, { kind: "waiting", waiters: [{ pass: "retag", at: "mid-pass", key: SLEEP, answered: null }] }, at(120), cfg).state) === "extract+back,retag",
     "a read with no list of its own, waiting or not, leaves the outage's passes as they were");
@@ -426,7 +427,7 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   ok(heldSaid === 1 && heldLines.filter((l) => /has not ended/.test(l)).length >= 2, `reads the database holds one after another, each failing, are said held once; after a read lands, the next held one is said again (${heldSaid}, then ${heldLines.filter((l) => /has not ended/.test(l)).length})`);
   const t0 = Date.now();
   await stuck.stop();
-  ok(Date.now() - t0 < 1000, `a read that never ends holds the stop for its bound and no longer (${Date.now() - t0} ms)`);
+  ok(Date.now() - t0 < 1000, `a read that never ends holds the stop for under a second, its bound 100 ms (${Date.now() - t0} ms)`);
 }
 
 report();
