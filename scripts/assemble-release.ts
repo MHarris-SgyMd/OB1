@@ -19,7 +19,9 @@
  * range, an index file with no marker pair or a CHANGELOG.md with no
  * Unreleased section or a hand-written note under it, a half-applied earlier
  * cut (its numbered files, changelog section or release entry already
- * present), a shallow clone, a change file or CHANGELOG.md that would not say
+ * present), a shallow clone, a branch that merged main in since the last
+ * release, whose merge every record it brought would arrive at (SMD-4644), a
+ * change file or CHANGELOG.md that would not say
  * what the fragments do (SMD-5296) — is refused in the plan, before
  * --write touches a file, and --write itself refuses a working tree that is
  * not clean. An I/O failure during --write is not planned for: revert the
@@ -457,6 +459,9 @@ export function stoppedCut(entries: ChangeEntry[], releases: Pick<Release, "vers
 
 // ── I/O and the plan ─────────────────────────────────────────────────────────
 
+/** Where a fragment arrived on this branch's first-parent line: the commit that brought it (its full sha) and that commit's committer time. */
+type Arrival = { commit: string; at: number };
+
 /**
  * The fragments in merge order — when each ARRIVED on this branch's first-parent
  * line (the merge commit that brought it, or the commit that added it here),
@@ -464,29 +469,80 @@ export function stoppedCut(entries: ChangeEntry[], releases: Pick<Release, "vers
  * shows no diff without --first-parent, a renamed one is an R without
  * --no-renames; the newest add is the one that counts (a name a cut deleted and
  * a later PR re-created has two). A tie goes by name (fragmentOrder): by ticket
- * number, a ticket's `smd-NNNN.md` before its pieces (SMD-4630). A fragment git
+ * number, a ticket's `smd-NNNN.md` before its pieces (SMD-4630); the dry run
+ * names each tie (sharedArrivals, SMD-4644). A fragment git
  * does not track has no arrival and sorts last; the plan says so and --write
  * refuses it. Read
  * through changes-index's one reader, so a symlink or a pipe named like a fragment
  * is a stray the plan refuses, not a file this numbers (the check's rule).
  */
-function landedAt(name: string): number | null {
+function landedAt(name: string): Arrival | null {
   try {
     // Tracked at all? An uncommitted re-creation of a name a cut once deleted
     // still has the old path's history; git ls-files answers for the file.
     execFileSync("git", ["ls-files", "--error-unmatch", "--", `changes/${name}`], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     // The NEWEST add on the first-parent line is this file's arrival (a name
     // deleted by a cut and re-created later has two).
-    const out = execFileSync("git", ["log", "-1", "--first-parent", "--diff-filter=A", "--no-renames", "--format=%ct", "--", `changes/${name}`], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return out ? Number(out) : null;
+    const out = execFileSync("git", ["log", "-1", "--first-parent", "--diff-filter=A", "--no-renames", "--format=%H %ct", "--", `changes/${name}`], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (!out) return null;
+    const [commit, at] = out.split(" ");
+    return { commit, at: Number(at) };
   } catch {
     return null; // untracked, or no repository (a copied tree)
   }
 }
-function orderedFragments(fragments: FragmentChange[], arrival: (name: string) => number | null = landedAt) {
+
+/**
+ * The merges of main on this branch's first-parent line (SMD-4644): each merge commit on it that main does not hold
+ * — one made on this branch, so since it left main after the last release — with a parent past its first that main
+ * holds. Every record main gained between the branch point and such a merge arrives at the merge, one committer time
+ * for all, and landedAt's reading would number them by ticket, not in the order they merged to main. Main is the
+ * project remote's main as last fetched (projectMain) and the local main, whichever git has: a merge of either is one.
+ * Null when git has neither, or cannot say.
+ */
+function mainMergesOnLine(): string[] | null {
+  const mains = [projectMain(), hasCommit("refs/heads/main") ? "refs/heads/main" : null].filter((r): r is string => r !== null);
+  if (mains.length === 0) return null;
+  const held = (commit: string) => mains.some((ref) => {
+    try { git(["merge-base", "--is-ancestor", commit, ref]); return true; } catch { return false; } // exit 1: not an ancestor
+  });
+  try {
+    const offMain = git(["rev-list", "--first-parent", "--merges", "HEAD", "--not", ...mains]).split("\n").filter(Boolean);
+    return offMain.filter((merge) => git(["rev-list", "--parents", "-n", "1", merge]).split(" ").slice(2).some(held)); // the merge, its first parent, then the parents it merged in
+  } catch {
+    return null;
+  }
+}
+
+/** The words refusing a cut whose branch merged main in (SMD-4644): each merge, the records it brought, and what to do. Pure, so the self-check reads it. */
+function mainMergeRefusal(merges: string[], arrivals: ReadonlyMap<string, Arrival | null>): string {
+  const brought = (merge: string) => [...arrivals].filter(([, a]) => a?.commit === merge).map(([name]) => name);
+  const list = merges.map((m) => { const names = brought(m); return `${m.slice(0, 7)}, which brought ${names.length ? names.join(", ") : "no record"}`; }).join("; ");
+  return `this branch merged main in since the last release (${list}) — every record a merge of main brings arrives at that one merge, at one time, so the cut would number them by ticket, not in the order they merged to main. Rebuild the cut on the new main instead of merging it: a new branch from main's tip, the version commit again, then --write (MAINTAINING.md, "Cutting a release")`;
+}
+
+/**
+ * Records that share an arrival time, each group in the order the cut gives it (by ticket, fragmentOrder), so a tie
+ * is seen before --write (SMD-4644): records one commit brought, or two merges in one committer second, whose order
+ * between them is not read.
+ */
+function sharedArrivals(ordered: { name: string; landed?: number; commit?: string }[]): string[] {
+  const byTime = new Map<number, typeof ordered>();
+  for (const f of ordered) if (f.landed !== undefined) byTime.set(f.landed, [...(byTime.get(f.landed) ?? []), f]);
+  return [...byTime.values()].filter((g) => g.length > 1).map((g) => {
+    const commits = [...new Set(g.map((f) => (f.commit ?? "").slice(0, 7)))];
+    const how = commits.length === 1 ? `in one commit (${commits[0]})` : `in ${commits.length} commits in one second (${commits.join(", ")}) — which of them landed first is not read; check their order`;
+    return `${g.map((f) => f.name).join(", ")}: landed ${new Date(g[0].landed! * 1000).toISOString().slice(0, 19)}Z, ${how}`; // landed is set for each in byTime
+  });
+}
+
+function orderedFragments(fragments: FragmentChange[], arrival: (name: string) => Arrival | null = landedAt, mainMerges: () => string[] | null = mainMergesOnLine) {
   const at = new Map(fragments.map((f) => [f.name, arrival(f.name)])); // one child process per fragment, not per comparison
-  const key = (f: FragmentChange) => at.get(f.name) ?? Number.MAX_SAFE_INTEGER;
-  return [...fragments].sort((a, b) => (key(a) - key(b)) || fragmentOrder(a, b)).map((f) => ({ ...f, landed: at.get(f.name) }));
+  const merges = mainMerges();
+  if (merges?.length) throw new Error(mainMergeRefusal(merges, at));
+  const key = (f: FragmentChange) => at.get(f.name)?.at ?? Number.MAX_SAFE_INTEGER;
+  const ordered = [...fragments].sort((a, b) => (key(a) - key(b)) || fragmentOrder(a, b)).map((f) => ({ ...f, landed: at.get(f.name)?.at, commit: at.get(f.name)?.commit }));
+  return { ordered, ties: sharedArrivals(ordered), mainUnread: merges === null };
 }
 
 /** number → file name under db/migrations, listed once when first asked (an import runs no I/O). */
@@ -513,7 +569,9 @@ function buildPlan() {
     if (existing[i].n !== want) throw new Error(`${CHANGES_REL}/ is not contiguous at ${existing[i].name} (expected change ${want}) — run check-consistency and fix the directory before cutting a release`);
   }
   if (pending.length === 0) throw new Error(`nothing to release — no ${CHANGES_REL}/smd-NNNN.md fragment has landed since the last cut`);
-  const fragments = orderedFragments(pending).map(({ name, text, landed }) => {
+  // A branch that merged main in is refused here, before the order is used (SMD-4644).
+  const order = orderedFragments(pending);
+  const fragments = order.ordered.map(({ name, text, landed }) => {
     // Check 16's rules, the same function: a cut refuses what CI would.
     const problems = fragmentProblems(text, name);
     if (problems.length) throw new Error(`${name}: ${problems.join("; ")} (check-consistency, check 16)`);
@@ -606,7 +664,7 @@ function buildPlan() {
   if (wrong.length) throw new Error(`the cut would not write what its fragments say, so it writes nothing:\n  - ${wrong.join("\n  - ")}`);
   const entry: Release = { version, range, server: gitHead(), upstream: UPSTREAM_PIN, date, tickets, changes: changeRange };
   if (range) entry.frozenShas = frozenShasForRange(range[0], range[1], readMig);
-  return { releases, fragments: numbered, version, range, tickets, date, indexAfter, changelogAfter, entry, before };
+  return { releases, fragments: numbered, version, range, tickets, date, indexAfter, changelogAfter, entry, before, ties: order.ties, mainUnread: order.mainUnread };
 }
 
 /** What buildPlan renders: everything --write applies, and everything the dry run prints. */
@@ -619,6 +677,11 @@ function printPlan(plan: Plan) {
   console.log(`Tickets: ${plan.tickets.join(", ")}`);
   console.log(`\nChange files to write (and the fragment each replaces), in the order the fragments landed on this branch:`);
   for (const f of plan.fragments) console.log(`  ${CHANGES_REL}/${f.file.name}  <-  ${CHANGES_REL}/${f.name}  (${f.landed ? `landed ${new Date(f.landed * 1000).toISOString().slice(0, 16)}Z` : "not committed — ordered last"})`);
+  if (plan.ties.length) {
+    console.log(`\nRecords that share an arrival, numbered by ticket among themselves, not by which landed first (SMD-4644):`);
+    for (const t of plan.ties) console.log(`  - ${t}`);
+  }
+  if (plan.mainUnread) console.log(`\n${MAIN_UNREAD}; --write refuses until it does`);
   console.log(`\nCHANGELOG.md [${core}] section:\n`);
   console.log(renderChangelogSection(plan.version, plan.date, plan.fragments).split("\n").map((l) => "  " + l).join("\n"));
   if (plan.range) {
@@ -675,19 +738,33 @@ function isShallow() {
   catch { return false; } // no repository at all (a copied tree): a dry run orders by ticket number, as landedAt says; --write refuses
 }
 
+/** A git command's output, trimmed; throws when git exits non-zero or there is no repository. */
+const git = (args: string[]) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+function hasCommit(ref: string) {
+  try { git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return true; } catch { return false; }
+}
+
+/** What the plan says when git has no main to read a merge of it by (mainMergesOnLine, SMD-4644). */
+const MAIN_UNREAD = "git has no main here (neither the project remote's, as last fetched, nor a local one), so whether this branch merged main in is unread — fetch main";
+
 /**
- * Whether db/migrations/<file> is on the project's main as last fetched: the
- * main of the remote whose URL is REPO_URL, since `origin` may be another copy
- * or upstream, whose main says nothing of this one's. Null when git cannot
- * say: no repository, no such remote, or no main fetched from it.
+ * The project's main as last fetched: the main of the remote whose URL is
+ * REPO_URL, since `origin` may be another copy or upstream, whose main says
+ * nothing of this one's. Null when git cannot say: no repository, no such
+ * remote, or no main fetched from it.
  */
-function onMain(file: string): boolean | null {
-  const git = (args: string[]) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+function projectMain(): string | null {
   let remote: string | undefined;
   try { remote = git(["remote"]).split("\n").filter(Boolean).find((r) => isRepoUrl(git(["remote", "get-url", r]), REPO_URL)); } catch { return null; }
   if (!remote) return null;
   const ref = `refs/remotes/${remote}/main`;
-  try { git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); } catch { return null; }
+  return hasCommit(ref) ? ref : null;
+}
+
+/** Whether db/migrations/<file> is on the project's main as last fetched (projectMain); null when git cannot say. */
+function onMain(file: string): boolean | null {
+  const ref = projectMain();
+  if (!ref) return null;
   try { git(["cat-file", "-e", `${ref}:db/migrations/${file}`]); return true; } catch { return false; }
 }
 
@@ -848,7 +925,27 @@ function selfCheck() {
   // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
   const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
   const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };
-  ok(orderedFragments(named(...Object.keys(arrived)).reverse(), (name) => arrived[name]).map((f) => f.name).join() === "smd-5.md,smd-6.md,smd-6-pr-1.md,smd-7.md,smd-9-pr-2.md,smd-9-pr-3.md,smd-9-pr-10.md,smd-9.md,smd-8.md", "the cut's order: by arrival first, a ticket's own file after its pieces when it arrived after them; one merge's by ticket, a ticket's own file, then its pieces as numbers; a fragment git does not track last");
+  const sha = (c: string) => c.repeat(40); // a commit's full sha, from one hex digit
+  const atCommit = (name: string) => { const t = arrived[name]; return t === null ? null : { commit: sha(String(t / 100)), at: t }; }; // one merge per time: 100 is commit 111…, 200 is 222…
+  const noMerge = () => [];
+  const order = orderedFragments(named(...Object.keys(arrived)).reverse(), atCommit, noMerge);
+  ok(order.ordered.map((f) => f.name).join() === "smd-5.md,smd-6.md,smd-6-pr-1.md,smd-7.md,smd-9-pr-2.md,smd-9-pr-3.md,smd-9-pr-10.md,smd-9.md,smd-8.md", "the cut's order: by arrival first, a ticket's own file after its pieces when it arrived after them; one merge's by ticket, a ticket's own file, then its pieces as numbers; a fragment git does not track last");
+  // SMD-4644: the records that share an arrival are named for the dry run, those git does not track left out.
+  ok(order.ties.length === 1 && order.ties[0].startsWith("smd-6.md, smd-6-pr-1.md, smd-7.md, smd-9-pr-2.md, smd-9-pr-3.md, smd-9-pr-10.md: landed 1970-01-01T00:03:20Z, in one commit (2222222)") && !order.mainUnread, "records one merge brought are named as a tie, in the cut's order, with the commit (SMD-4644)");
+  // The reviewer's J: two merges in one committer second fall to ticket order, and the dry run says their order is not read.
+  const oneSecond = orderedFragments(named("smd-900.md", "smd-800.md"), (name) => ({ commit: sha(name === "smd-900.md" ? "a" : "b"), at: 500 }), noMerge);
+  ok(oneSecond.ties.length === 1 && oneSecond.ties[0].includes("smd-800.md, smd-900.md: landed") && oneSecond.ties[0].includes("in 2 commits in one second (bbbbbbb, aaaaaaa)") && oneSecond.ties[0].includes("check their order"), "two merges in one committer second are named as a tie whose order is not read (SMD-4644)");
+  ok(orderedFragments(named("smd-900.md", "smd-800.md"), (name) => ({ commit: sha(name === "smd-900.md" ? "a" : "b"), at: name === "smd-900.md" ? 400 : 500 }), noMerge).ties.length === 0, "records that arrived apart are no tie (SMD-4644)");
+  // The reviewer's K: record 900 merged to main before record 800's, and the cut's branch merged main in at commit ccc…;
+  // both arrive at that merge, at one time, and ticket order would number 800 first. The plan refuses it.
+  const viaMain = () => ({ commit: sha("c"), at: 600 });
+  let refusal = "";
+  try { orderedFragments(named("smd-900.md", "smd-800.md"), viaMain, () => [sha("c")]); } catch (e) { refusal = (e as Error).message; }
+  ok(refusal.includes("this branch merged main in since the last release (ccccccc, which brought smd-800.md, smd-900.md)") && refusal.includes("Rebuild the cut on the new main instead of merging it") && refusal.includes("then --write"), "a branch that merged main in is refused, naming the merge and the records it brought, and saying to rebuild the cut on the new main (SMD-4644)");
+  let noRecord = "";
+  try { orderedFragments(named("smd-800.md"), () => ({ commit: sha("d"), at: 700 }), () => [sha("e")]); } catch (e) { noRecord = (e as Error).message; }
+  ok(noRecord.includes("(eeeeeee, which brought no record)") && noRecord.includes("Rebuild the cut on the new main"), "a merge of main on the branch's first-parent line that brought no record is refused too (SMD-4644)");
+  ok(orderedFragments(named("smd-800.md"), () => ({ commit: sha("d"), at: 700 }), () => null).mainUnread, "git with no main to read a merge of it by: the plan says so, and --write refuses (SMD-4644)");
   // SMD-4655: a cut that stopped part-way, read from changes/ and the release list. A cut of two fragments on a release
   // that numbered 18 and 19, replayed one write() step at a time in write()'s order, and stopped after each.
   const cutFrag = (t: number, title: string) => ({ name: `smd-${t}.md`, text: `---\ntype: fixed\nbump: patch\ntickets: [SMD-${t}]\n---\n## Changelog\nA change (SMD-${t}).\n\n## Record\n${title} (SMD-${t})\n\nIts body.\n` });
@@ -925,6 +1022,7 @@ if (import.meta.main) {
       if (dirty) throw new Error(`the working tree is not clean:\n${dirty}\n--write cuts a release from a committed tree — commit or revert first`);
       const uncommitted = plan.fragments.filter((f) => !f.landed).map((f) => f.name);
       if (uncommitted.length) throw new Error(`${uncommitted.join(", ")}: not committed, so the order it landed in is unknown — commit it first`);
+      if (plan.mainUnread) throw new Error(`${MAIN_UNREAD}, and run again`);
       if (plan.before.length) throw new Error(`the tree does not yet say the version this cut records:\n  - ${plan.before.join("\n  - ")}\n(one commit, before --write; the dry run prints the same)`);
       write(plan);
     } else printPlan(plan);

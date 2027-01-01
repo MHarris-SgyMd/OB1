@@ -197,9 +197,12 @@ ship at any time for an urgent fix, but carries no migration.
 
 The PR lands the two. If `main` moves under an open cut, rebuild the cut on the
 new tip rather than merging, so `releases.json`'s server commit carries what
-shipped. The maintainer tags the merge commit `v<MAJOR.MINOR.PATCH>` and pushes
-the tag, and `.github/workflows/release.yml` publishes the images and the release
-from it (`scripts/release-artifacts.ts`).
+shipped. The plan refuses a cut whose branch merged `main` in (SMD-4644): every
+record that merge brought arrives at it, at one time, and would be numbered by
+ticket. Records that share an arrival anyway, as two merges in one committer
+second do, the dry run names. The maintainer tags the merge commit
+`v<MAJOR.MINOR.PATCH>` and pushes the tag, and `.github/workflows/release.yml`
+publishes the images and the release from it (`scripts/release-artifacts.ts`).
 
 **A tag whose release failed after its push** (SMD-4130). A tag's run is the
 workflow and scripts at the tagged commit, so re-running it fails the same way.
