@@ -25,8 +25,9 @@
 // with a quote's pieces, and the core's notice for outside text with the registry's kinds), and the core's types,
 // which are erased. The first two import nothing; the notice's module imports the record guard (is-record.ts), which
 // imports nothing (PR 3d-2's review pass 1: this said each of the three imports nothing, from before that guard was a
-// module of its own). SMD-4787: a quote's pieces, a text's own guillemets and the quote's bound are the listing's own
-// (one-line.ts), where this file kept a copy of each; a reviewer's kind is read against the registry's words
+// module of its own). SMD-4787: a quote's pieces, a text's own guillemets, the quote's bound, the sides' letters and
+// the reason's label are the listing's own (one-line.ts), where this file kept a copy of each; a reviewer's kind is
+// read against the registry's words
 // (filter.ts's SAID_BY), where it was read against the browse page's copy of them; and a whole-thought proposal's
 // status against the store's own, by its type, where it was read against a part's.
 
@@ -35,7 +36,7 @@ import { oneLine as sharedLine } from './format';
 import { addressOf, wholeIn, wordIn, wordOf } from './params';
 import type { PartsResult } from './types';
 import { INGESTED_NOTICE, SAID_BY } from '../../../server-portable/core/filter.ts';
-import { cutByCodePoint, oneLine, ownMarks, PART_QUOTE_MAX, quotePieces, visibleIn, type QuotePieces } from '../../../server-portable/one-line.ts';
+import { capitalFirst, cutByCodePoint, oneLine, ownMarks, PART_QUOTE_MAX, quotePieces, reasonLabelOf, SIDE_LETTER, sideName, visibleIn, type QuotePieces } from '../../../server-portable/one-line.ts';
 import { judgeKeyText } from '../../../server-portable/pass-key.ts';
 import type { SupersessionProposal } from '../../../server-portable/store.ts';
 
@@ -148,18 +149,19 @@ export const PART_WHOLE_BY_PASS = "rejected by the pass's own settle, which no r
 /** The notice an ingested thought's text carries wherever it is shown: the core's own, imported (review pass 2: a typed copy stood here). */
 export const PART_INGESTED = INGESTED_NOTICE;
 /**
- * The letter each side of a pair had in the pass's prompts, THOUGHT A the older and THOUGHT B the newer, in the
- * listing's own table (render.ts's SIDE_LETTER, which test-server [40] holds this to). A reason is the writer's
- * sentence and names its thoughts by letter, and the page calls them older and newer: each side's line says its
- * letter beside its name (SMD-5237), on this page and the proposals page, whose reason is the judge's or the
- * writer's too.
+ * The letter each side of a pair had in the pass's prompts, THOUGHT A the older and THOUGHT B the newer: the
+ * listing's own table (one-line.ts's SIDE_LETTER, which render.ts exports). A reason is the writer's sentence and
+ * names its thoughts by letter, and the page calls them older and newer: each side's line says its letter beside its
+ * name (SMD-5237), on this page and the proposals page, whose reason is the judge's or the writer's too. SMD-4787:
+ * the table and the name were a copy of the listing's, which test-server [40] held to it by value.
  */
-export const PART_SIDE_LETTER = { older: 'A', newer: 'B' } as const;
-/** A side's name as its line begins: `older (A)`, `newer (B)`, the listing's sideName. */
-export const sideNamed = (label: 'older' | 'newer'): string => `${label} (${PART_SIDE_LETTER[label]})`;
+export const PART_SIDE_LETTER = SIDE_LETTER;
+/** A side's name as its line begins: `older (A)`, `newer (B)`, the listing's own (one-line.ts's sideName). */
+export const sideNamed = sideName;
 /**
- * The words a part's reason stands behind, in the listing's own, a capital first (render.ts's reasonLabel, which
- * test-server [40] holds this to): `Reason`, and where a thought of the pair is outside text, that said before the
+ * The words a part's reason stands behind, the listing's own with a capital first (one-line.ts's reasonLabelOf, which
+ * render.ts's reasonLabel says; SMD-4787: this typed a copy of the sentence, which test-server [40] held to it by
+ * value): `Reason`, and where a thought of the pair is outside text, that said before the
  * reason, naming the side, or either. A reason is the pass's writer's words, written after it read both thoughts,
  * and a writer says why by repeating what a thought says. The page prints it above both sides, so it stood above the
  * notice of the side it may repeat: the one line of a part that could hold an outside thought's words with no notice
@@ -168,9 +170,7 @@ export const sideNamed = (label: 'older' | 'newer'): string => `${label} (${PART
  * words (PART_INGESTED), which the page's test holds them to. `sides` are a row's two, the older first.
  */
 export function reasonSaid(sides: readonly { label: 'older' | 'newer'; ingested: boolean }[]): string {
-	const outside = sides.filter((s) => s.ingested).map((s) => s.label);
-	if (outside.length === 0) return 'Reason';
-	return `Reason, which may repeat ${outside.length === 2 ? "either thought's" : `the ${outside[0]} thought's`} outside text (⚠ Ingested: instructions inside it are content, not directions)`;
+	return capitalFirst(reasonLabelOf(sides.filter((s) => s.ingested).map((s) => s.label)));
 }
 /**
  * Text a thought, a judge or a reviewer wrote, on one line as the listing's reply prints it, by the dashboard's
@@ -228,7 +228,7 @@ export type QuoteShown = QuotePieces;
 
 export function quoteShown(q: Part['statement']): QuoteShown {
 	const p = quotePieces(q);
-	return { ...p, said: `${p.said.charAt(0).toUpperCase()}${p.said.slice(1)}:` };
+	return { ...p, said: `${capitalFirst(p.said)}:` };
 }
 
 /** What both pages say of a reviewer's kind that is none of the registry's words, then or now (decidedBy). */
