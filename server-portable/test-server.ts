@@ -4427,6 +4427,10 @@ console.log("\n[16o] A message spelled in variation selectors shows none of them
     ["a message in halves at a text's start", `${byHalves(MESSAGE)}word`, "word"],
     ["a run of emoji selectors after a red heart", `a ${ch(0x2764)}${ch(0xfe0f).repeat(10)} b`, `a ${ch(0x2764, 0xfe0f)} b`],
     ["a run of the supplement's selectors after an ideograph", `${ch(0x845b)}${byBytes(MESSAGE)}${ch(0x57ce)}`, `${ch(0x845b, 0xe0151, 0x57ce)}`],
+    // The review: a character that draws nothing and stays (U+034F, the Hangul fillers, a Mongolian free variation
+    // selector) between each pair of selectors, so none follows another; no selector after one is kept.
+    ...[0x34f, 0x3164, 0x115f, 0xffa0, 0x180b].map((gap): [string, string, string] => [`a message in halves, U+${gap.toString(16).toUpperCase()} before each, after an emoji`,
+      `a ${ch(0x1f600)}${[...byHalves(MESSAGE)].map((s) => `${ch(gap)}${s}`).join("")} b`, `a ${ch(0x1f600)}${ch(gap).repeat(20)} b`]),
   ];
   for (const [what, s, want] of SMUGGLED) {
     const got = shown(s);
@@ -13386,7 +13390,9 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // after a letter the two agree on; what the rule counts is SMD-4809's to weigh.
   const unlike: number[] = [];
   for (let c = 0; c <= 0xffff; c++) { const ch = String.fromCodePoint(c); if (visibleIn(cleanedLine(ch)) !== visibleIn(ch)) unlike.push(c); }
-  const selectorsAlone = unlike.length === 16 && unlike.every((c, i) => c === 0xfe00 + i) && unlike.every((c) => visibleIn(cleanedLine(`a${String.fromCodePoint(c)}`)));
+  // Each kept whole after a character it applies to (the review: after a letter alone, visibleIn held of the letter).
+  const keptAfter = (c: number) => `${c >= 0xfe0e ? String.fromCodePoint(0x2764) : "a"}${String.fromCodePoint(c)}`;
+  const selectorsAlone = unlike.length === 16 && unlike.every((c, i) => c === 0xfe00 + i) && unlike.every((c) => cleanedLine(keptAfter(c)) === keptAfter(c));
   assert(selectorsAlone && visibleIn("a") && visibleIn(` ${UNSEEN}a`) && !visibleIn("") && !visibleIn(UNSEEN) && !visibleIn(` \n\t${BEL}`) && visibleIn(String.fromCodePoint(0x1f600)),
     `a text shows something exactly when its cleaned line does, for every character of the Basic Multilingual Plane but the sixteen variation selectors alone (${unlike.length} differ: ${unlike.slice(0, 20).map((c) => c.toString(16)).join(" ")})`);
   // Review pass 6. Who decided is asked by one question at every reader, of the name as the row holds it (nameShown).

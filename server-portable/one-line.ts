@@ -68,13 +68,17 @@ const SELECTOR = String.raw`[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]`;
  * coloured form, after a character with the Emoji property (a digit, `#` and `*` among them, for a keycap). U+E0100
  * and up, the forms of a Chinese or Japanese character some names are written in (the Ideographic Variation
  * Database's), after an ideograph. U+FE00 to U+FE0D, Unicode's standardized variants, after any character visibleIn
- * counts: their bases are math signs, the digit zero, Myanmar, Phags-pa and Manichaean letters, East Asian
- * punctuation, CJK ideographs and more, a list too long to carry here and one each Unicode version grows.
+ * counts that is not default-ignorable: their bases are math signs, the digit zero, Myanmar, Phags-pa and Manichaean
+ * letters, East Asian punctuation, CJK ideographs and more, a list too long to carry here and one each Unicode version
+ * grows. Default-ignorable characters (U+034F, the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, the Mongolian
+ * free variation selectors) draw nothing and oneLine keeps them, so one between each pair of selectors after an emoji
+ * would carry a whole message past the run rule (SMD-5789's review); none is any variant's base. A selector stands in
+ * this class as visibleIn counts it, so a run of them is STRAY_SELECTOR's first half to drop, not this one's.
  */
 const CHOOSES = [
   String.raw`(?<=\p{Emoji})[\ufe0e\ufe0f]`,
   String.raw`(?<=\p{Ideographic})[\u{e0100}-\u{e01ef}]`,
-  String.raw`(?<=[^\p{C}\p{Z}])[\ufe00-\ufe0d]`,
+  String.raw`(?<=${SELECTOR}|(?!\p{Default_Ignorable_Code_Point})[^\p{C}\p{Z}])[\ufe00-\ufe0d]`,
 ].join("|");
 /**
  * A selector that chooses nothing, in two halves: one after another selector, since one character takes one
@@ -95,9 +99,9 @@ const STRAY_SELECTOR = String.raw`(?:(?<=${SELECTOR})|(?!${CHOOSES}))${SELECTOR}
  * And a variation selector that chooses nothing (STRAY_SELECTOR, SMD-5789), so a red heart, a rainbow flag and a
  * Japanese name in its registered form read as written, and a message spelled in selectors shows none of them past
  * the one a character may keep. The soft hyphen, U+034F and U+3164 stay: unlike a selector or a tag, each is one
- * character, whose value spells nothing; dropping them would not make two names that look alike look any less so;
- * and the last two are characters visibleIn counts, which the database's rule for a reviewer's name reads as a
- * name, so what it counts is SMD-4809's to weigh.
+ * character, whose value spells nothing, and no selector after one is kept (CHOOSES); dropping them would not make
+ * two names that look alike look any less so; and the last two are characters visibleIn counts, which the database's
+ * rule for a reviewer's name reads as a name, so what it counts is SMD-4809's to weigh.
  * Dropped, not shown escaped (the maintainer's call): a flag spelled with tag characters shows as the plain black
  * flag. Part of UNSHOWN, so every reader of that gets it. pass-key.ts's judgeKeyText does not read it: a judge key
  * shows these characters escaped, so that no key passes for another (SMD-3248's review pass 4).
