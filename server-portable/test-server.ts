@@ -3455,8 +3455,8 @@ console.log("\n[16f] A prose value holds each string to the shape its field prom
   try { failed(Object.create(null)); } catch { threw = true; }
   assert(!threw && failed(Object.create(null)).content[0].text === "Error: a fault that could not be printed", "a fault String() cannot print is said as a fixed phrase");
   {
-    // SMD-2995: the guard lets a list cursor through at `cursor` alone, as given: at `after` (a uuid's field) it is
-    // null, and with whitespace around it null (review pass 2).
+    // SMD-2995: a list cursor reaches the value at `cursor` alone, as given, list_thoughts' picker vouching for it
+    // (SMD-4829): at `after` (a uuid's field) it is null, and with whitespace around it null (review pass 2).
     const { renderListThoughts: rl, renderThoughtChanges: rc } = await import("./render.ts");
     const { listCursor } = await import("./core/list-cursor.ts");
     const lc = listCursor("newest", "2026-10-22 14:03:12.123456+00", "00000000-0000-4000-8000-000000000001");
@@ -3466,6 +3466,51 @@ console.log("\n[16f] A prose value holds each string to the shape its field prom
     const changes = sc(rc({ ok: true, value: { changes: [], more: false, bounded: true, since: null, after: lc, agent: null, notAgent: null, actions: null, cursor: null } } as never));
     assert(listed.cursor === lc && padded.cursor === null && changes.after === null,
       `structuredContent: a list cursor passes at \`cursor\` as given, and is null padded or at \`after\` (${listed.cursor === lc}, ${padded.cursor}, ${changes.after})`);
+  }
+  {
+    // SMD-4829: every tool that takes an `after` gives the next page's cursor in its value, as its listing made it.
+    // `cursor: null` is the value's word for "no page follows": the guard knew a cursor by a chain of the listings'
+    // parsers kept by hand and nulled one none of them read, so a program paging by the value stopped after one page
+    // with no error while the text printed the cursor (the sixth review of OB1 PR 896). Each picker now vouches for its
+    // own cursor by its own parser (render.ts vouchedCursor). Each page here is made by its listing's own cursor maker:
+    // a tool that takes an `after` with no page here fails this row by its name, and one whose picker hands its cursor
+    // over unvouched, or vouches by another listing's parser, by its null. thought_changes, whose `since` takes its
+    // cursor, is asked too.
+    const say = await import("./render.ts");
+    const lc = await import("./core/list-cursor.ts");
+    const { SPECS } = await import("./core/schemas.ts");
+    const T = "00000000-0000-4000-8000-000000004829", AT = "2026-12-01 09:30:00.5+00";
+    type Reply = { structuredContent: Record<string, any> };
+    const page = (cursor: string, reply: (cursor: string) => Reply, at = (sc: Record<string, any>) => sc.cursor): { cursor: string; picked: unknown } => {
+      try { return { cursor, picked: at(reply(cursor).structuredContent) }; } catch (e) { return { cursor, picked: `threw: ${(e as Error).message}` }; }
+    };
+    const pages: Record<string, { cursor: string; picked: unknown }> = {
+      list_thoughts: page(lc.listCursor("oldest", AT, T), (cursor) => say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "oldest", cursor } } as never)),
+      thread: page(lc.threadCursor(AT, T), (cursor) => say.renderThread({ ok: true, value: { id: null, threads: [{ key: "ticket:SMD-4829", total: 3, place: null, earlier: false, cursor, members: [], linked: [], linkedMore: false }] } } as never),
+        (sc) => sc.threads?.[0]?.cursor),
+      relations: page(lc.relationsCursor({ thought: T, relation: null, rank: "0.9", at: AT, id: T }), (cursor) => say.renderRelations({ ok: true, value: { id: T, relation: null, total: 2, relations: [], cursor } } as never)),
+      thought_entities: page(lc.thoughtEntitiesCursor({ thought: T, confidence: "0.90", id: T }), (cursor) => say.renderThoughtEntities({ ok: true, value: { id: T, trust: "operator", supersededBy: null, total: 2, entities: [], cursor } } as never)),
+      entity: page(lc.entityCursor({ entity: T, role: null, extractionKey: null, at: AT, id: T }), (cursor) => say.renderEntity({ ok: true,
+        value: { entity: { id: T, name: "Ana", type: "person", firstSeenAt: null, lastSeenAt: null }, role: null, extractionKey: null, total: 2, thoughts: [], cursor, neighbours: [], neighboursTotal: null } } as never)),
+      list_entities: page(lc.entitiesCursor({ order: "recent", type: null, role: null, extractionKey: null, minMentions: 1, at: AT, n: null, id: T }), (cursor) => say.renderListEntities({ ok: true,
+        value: { name: null, nameMatched: 0, type: null, role: null, extractionKey: null, minMentions: 1, order: "recent", entities: [], cursor, partial: true } } as never)),
+      list_supersession_proposals: page(lc.proposalCursor({ status: "pending", lineage: null, judgeKey: null }, "0.90", AT, T), (cursor) => say.renderSupersessionProposals({ ok: true,
+        value: { status: "pending", proposals: [], cursor, remaining: 2, pastCursor: false, reviewersRead: true } } as never)),
+      list_settled_parts: page(lc.partsCursor({ list: "parts", status: "pending", judgeKey: null }, AT, T), (cursor) => say.renderSettledParts({ ok: true, value: { status: "pending", parts: [], cursor, remaining: 2, pastCursor: false } } as never)),
+      list_thought_ids: page(T, (cursor) => say.renderThoughtIds({ ok: true, value: { total: 3, digest: null, ids: [], cursor } } as never)),
+      list_claims: page(lc.claimCursor({ ticket: null, holder: null, includeEnded: false }, "SMD-4829", "pr 1", AT, T), (cursor) => say.renderListClaims({ ok: true, value: { claims: [], truncated: true, cursor, remaining: 2, pastCursor: false } } as never)),
+      list_priority_findings: page(lc.findingsCursor({ list: "findings", status: "all", kind: null }, { grp: 0, sk: "1", id: T }), (cursor) => say.renderPriorityFindings({ ok: true,
+        value: { status: "all", kind: null, total: 3, before: 0, findings: [], cursor } } as never)),
+      thought_impact: page(lc.impactCursor({ thought: T, replaced: null, maxDepth: 3, workCap: 50, key: `1.0.01.${T}.${T}.support.-.001` }), (cursor) => say.renderThoughtImpact({ ok: true,
+        value: { found: true, thoughtId: T, rows: 3, counts: { items: 0, liveItems: 0, thoughts: 3, relations: 0, artifacts: 0, legacy: 0 }, visited: 4, reachedDepth: 1, cut: null, maxDepth: 3, workCap: 50,
+          replaced: null, fingerprint: null, unread: [], entries: [], cursor } } as never, T)),
+      thought_changes: page(T, (cursor) => say.renderThoughtChanges({ ok: true, value: { changes: [], more: true, bounded: true, since: null, after: T, agent: null, notAgent: null, actions: null, cursor } } as never)),
+    };
+    const takesAfter = Object.entries(SPECS).filter(([, s]) => "after" in s.inputSchema).map(([name]) => name);
+    const unpaged = takesAfter.filter((name) => !(name in pages));
+    const lost = Object.entries(pages).filter(([, p]) => p.picked !== p.cursor).map(([name, p]) => `${name} (${JSON.stringify(p.picked)})`);
+    assert(takesAfter.length >= 12 && unpaged.length === 0 && lost.length === 0,
+      `structuredContent: each of the ${takesAfter.length} tools that take an \`after\`, and thought_changes, gives its page's cursor in its value as its listing made it (no page here: ${unpaged.join(", ") || "none"}; not given: ${lost.join(", ") || "none"})`);
   }
   {
     // SMD-3339: migration 162's fourth action. The store reads a mentions row, refuses a fifth word, and the tool says
@@ -3924,8 +3969,10 @@ console.log("\n[16l] A supersession proposal names who wrote each side, and is f
       && proposalsHint("connection refused") === "",
     `a denial on the queue names the server group and not the migrations; a missing relation names the migrations; another message naming the queue, or none, gets no hint (${denied})`);
   // SMD-3249: a page's cursor and remaining (how many follow it). More following: the text ends with how many more and
-  // the cursor to pass, and the value carries both (the guard keeps a proposals cursor by its own shape). None
-  // following: no cursor, no line. A string in the cursor's place that is no cursor reads null in the value. Review
+  // the cursor to pass, and the value carries both (the listing's picker vouches for a proposals cursor by its own
+  // shape, SMD-4829). None following: no cursor, no line. A string in the cursor's place that is no cursor reads null
+  // in the value, and so does another listing's cursor, list_thoughts' (SMD-4829: the guard's chain of every
+  // listing's parser passed it, where only this listing's own parser now reads the cursor in its value). Review
   // pass 1: no "of R" (it read as a total that shrank page by page); a page after a cursor says "past the cursor"; an
   // empty one there is the listing's end, not an empty queue; and a page whose rows all went before the writers' read
   // still carries its cursor.
@@ -3943,8 +3990,8 @@ console.log("\n[16l] A supersession proposal names who wrote each side, and is f
       && last.content[0].text.startsWith("1 pending supersession proposal(s) past the cursor, most confident first.") && !last.content[0].text.includes("more follow") && !/, of \d/.test(paged.content[0].text + last.content[0].text)
       && (last as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === null
       && (forgedCur as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === null
-      && typeof (thoughtsCur as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === "string",
-    `a page with more after it: the count that follow and the cursor, both in the value; a page after a cursor says so and the last carries none; a sentence in the cursor's place null (${paged.content[0].text.split("\n")[0]})`);
+      && (thoughtsCur as unknown as { structuredContent?: { cursor?: unknown } }).structuredContent?.cursor === null,
+    `a page with more after it: the count that follow and the cursor, both in the value; a page after a cursor says so and the last carries none; a sentence in the cursor's place null, and list_thoughts' cursor null (${paged.content[0].text.split("\n")[0]})`);
   const ended = pPage({ proposals: [], pastCursor: true, judgeKey: "consolidate:m@p1" }).content[0].text, emptied = pPage({ proposals: [], cursor: CUR, remaining: 4, pastCursor: true }).content[0].text;
   assert(ended === "No more pending supersession proposals judged by consolidate:m@p1 past this cursor — the listing ends here." && emptied.startsWith("No pending supersession proposals on this page: the ones it listed went before they were read.") && emptied.endsWith(`\n\n4 more follow — pass after: ${CUR} (with the same filters) for the next page.`),
     `an empty page after a cursor is the listing's end, not advice about the key or the pass; one whose rows all went still names the cursor past them (${ended} | ${emptied.split("\n")[0]})`);
