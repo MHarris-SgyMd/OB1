@@ -833,9 +833,10 @@ export function freshnessVerdict(a: BrainReading, b: BrainReading, migrationDelt
 
 /**
  * Whole days between two best-effort capture dates (b − a), or null when either is
- * unparseable. Rounded, not truncated: newestCapture is a local-midnight date
- * (thought_stats' displayDate), and a day that crosses a DST change is 23 or 25
- * hours — `trunc(23h)` would read a real one-day drift as zero (review pass 2).
+ * unparseable. Rounded, not truncated: newestCapture is thought_stats' displayDate,
+ * a UTC `YYYY-MM-DD` since SMD-5309 but a local-midnight date on a brain before it,
+ * and a day that crosses a DST change is 23 or 25 hours — `trunc(23h)` would read
+ * a real one-day drift as zero (review pass 2).
  */
 export function captureDaysApart(aDate: string | null, bDate: string | null): number | null {
   if (!aDate || !bDate) return null;

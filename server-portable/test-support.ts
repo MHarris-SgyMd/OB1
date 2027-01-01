@@ -92,16 +92,21 @@ export type McpClient = {
   call: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<string>;
   /**
    * Call a tool and return its whole reply, a tool error included. Throws on a JSON-RPC error, and on an answer
-   * holding no message.
+   * holding no message, as `rpc` does.
    */
   result: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<McpReply>;
   /**
    * Issue a raw JSON-RPC method and return its answer, a JSON-RPC error included: for `tools/list`, the handshake,
-   * and a call whose error a suite reads as an answer. Throws on an answer holding no message.
+   * and a call whose error a suite reads as an answer. Throws on an answer holding no message (mcpLine() finds none,
+   * or what it finds is not JSON), naming the method, the HTTP status, the URL without its query string, which can
+   * hold a key, and the start of the body (SMD-5361).
    */
   rpc: (method: string, params?: Record<string, unknown>, send?: McpSend) => Promise<McpEnvelope>;
   readonly base: string;
 };
+
+/** How much of an answer's body an error for an answer holding no MCP message quotes, in characters. */
+const NO_MESSAGE_BODY = 200;
 
 /**
  * `key` goes in the `x-brain-key` header rather than the query string unless a request says otherwise. Both work,
@@ -119,12 +124,21 @@ export function mcpClient(base: string, key: string): McpClient {
     if (as && via === "bearer") headers.authorization = `Bearer ${as}`;
     const path = send.path ?? "";
     const query = as && via === "query" ? `${(base + path).includes("?") ? "&" : "?"}key=${as}` : "";
-    const r = await fetch(base + path + query, {
+    const url = base + path + query;
+    const r = await fetch(url, {
       method: "POST",
       headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: id++, method, params }),
     });
-    return mcpMessage(await r.text());
+    const text = await r.text();
+    try {
+      return mcpMessage(text);
+    } catch (cause) {
+      // A broken stack answers a 401, a 500 or an empty body, and Bun's own "JSON Parse error: Unexpected EOF" says none
+      // of it (SMD-5361). The URL goes without its query string, which can hold a key.
+      const start = text.length > NO_MESSAGE_BODY ? `${JSON.stringify(text.slice(0, NO_MESSAGE_BODY))}…` : JSON.stringify(text);
+      throw new Error(`no MCP message in the answer to ${method}: HTTP ${r.status} from POST ${url.split(/[?#]/)[0]}, body ${start}`, { cause });
+    }
   }
 
   async function result(name: string, args: Record<string, unknown> = {}, send: McpSend = {}): Promise<McpReply> {
