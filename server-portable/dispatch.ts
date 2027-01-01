@@ -39,7 +39,8 @@
 // proxy the environment names (offProxy, below, as the coordinator keeps its
 // own two calls). Its wait is bounded by the sender's own clock, to the
 // deadline and the margin; Bun's fetch gives up after five minutes of its
-// own unless told `timeout: false`, which a longer deadline needs.
+// own (a TimeoutError at 304 s on 1.5.0, measured in the fifth review pass)
+// unless told `timeout: false`, which a longer deadline needs.
 //
 // One dispatch a run. The REST core sends each run once: a further execution
 // of it, with a new handle, is the coordinator's own to start (retries,
@@ -132,7 +133,9 @@ export function readDispatchRequest(value: unknown): { request: DispatchRequest 
  *   The coordinator adds no reading of its own. readDispatchAnswer takes a
  *   parsed body, so a sender that parses the reply reads a number as
  *   JSON.parse does (one past 2^53 is rounded there): a sender that must
- *   keep the text reads it from the reply's own text.
+ *   keep the text reads it from the reply's own text. The value is of any
+ *   depth n8n sent: JSON.parse takes one 100,000 deep, and a sender's own
+ *   recursive walk of it (JSON.stringify, a schema check) may not.
  * - `failed`: the workflow ran and did not answer so. Steps may have
  *   committed.
  * - `unavailable`: nothing was handed to n8n, or n8n said it ran nothing.
@@ -212,6 +215,8 @@ export function readDispatchAnswer(value: unknown): { outcome: "answered"; answe
  *   a run that is its own root (a child's is its parent's remaining time,
  *   which can be longer: the maintainer's choice of 2026-12-31); or it is
  *   further off than any run's may be (RUN_DEADLINE_MAX_S, a child's too).
+ *   A request that names no workflow the coordinator starts is answered
+ *   NO_WORKFLOW before either is looked at.
  * - `RUN_IN_FLIGHT`: an earlier execution of the run still holds its place,
  *   so two are never in flight together. A first dispatch that meets it was
  *   sent twice.

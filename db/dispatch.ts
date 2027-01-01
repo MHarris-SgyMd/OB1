@@ -79,6 +79,14 @@ export const TRIGGER_KEY_ENV = "OB1_TRIGGER_KEY";
 /** A request's deadline may be this much past the workflow's declared one before it is refused: the two are read off one host's clock, a moment apart. */
 export const DEADLINE_SLACK_MS = 1000;
 
+/** A line of the start's log is at most this long: a rule's words quote a plugin's own (a declared name, a workflow's name in n8n). */
+export const START_LINE_MAX = 1000;
+/** One line of the start's log as one line: a plugin's text in it brings no control character, line break or direction mark of its own, and no more than START_LINE_MAX characters. */
+const oneLine = (line: string) => {
+  const clean = line.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "?");
+  return clean.length > START_LINE_MAX ? `${clean.slice(0, START_LINE_MAX)}… (cut)` : clean;
+};
+
 /** A workflow the coordinator may start, as it read the declaration and the file. */
 export type Startable = {
   plugin: string;
@@ -198,7 +206,7 @@ export function readWorkflows(dir: string, plugins: readonly string[]): { starta
     if (why !== undefined) lines.push(`dispatch: ${file} is not started: it breaks the workflow rules: ${why}`);
     else startable.set(startableKey(s.plugin, s.workflow), s);
   }
-  return { startable, lines };
+  return { startable, lines: lines.map(oneLine) };
 }
 
 export type DispatchSettings = { key: string; triggerKey: string; coordinateKey: string };
@@ -450,16 +458,20 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
       try {
         const res = await fetch(`${api}${RUN_END_PATH}`, {
           method: "POST",
-          // The answer is read as it is sent: its bound below is on its length, which an encoded body would not have.
+          // The answer is read as it is sent, and asked for so: its bound below is on its length, and Bun would decode
+          // an encoded body whatever was asked for (804 bytes of br read back as 256 MiB, review pass 5).
           headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json", "accept-encoding": "identity" },
+          decompress: false,
           body: JSON.stringify({ run }),
           redirect: "manual",
           signal: AbortSignal.any([AbortSignal.timeout(reportTimeoutMs), halt.signal]),
         });
         // The code of a small JSON body, which tells the REST core's own answer from another's at that address. Only one
         // of a code's shape is kept: it is said in the log, and what answers there may not be the REST core.
+        // It is read only where its length is said and is the length of what would be read: one sent in chunks
+        // beside a length is not (512 MiB were read so, review pass 5). An encoded body is its own bytes here.
         let code: string | null = null;
-        if (Number(res.headers.get("content-length") ?? "4097") <= 4096) { try { const c = (JSON.parse(await res.text()) as { code?: unknown } | null)?.code; code = typeof c === "string" && RUN_FAILURE_CODE_RE.test(c) ? c : null; } catch { code = null; } }
+        if (!res.headers.has("transfer-encoding") && Number(res.headers.get("content-length") ?? "4097") <= 4096) { try { const c = (JSON.parse(await res.text()) as { code?: unknown } | null)?.code; code = typeof c === "string" && RUN_FAILURE_CODE_RE.test(c) ? c : null; } catch { code = null; } }
         else void res.body?.cancel().catch(() => {});
         got = { status: res.status, code };
       } catch { got = null; }
