@@ -15128,6 +15128,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   const { partsCursor } = await import("./core/list-cursor.ts");
   const { SAID_BY } = await import("./core/filter.ts");
   const { SPECS } = await import("./core/schemas.ts");
+  const { PROPOSAL_STATUS_WORDS } = await import("./store.ts");
   const { z } = await import("zod");
   const gui = await import("../dashboard/src/lib/parts.ts");
   // A row as migration 163's listing gives it: [38]'s, the suite's one fixture (review pass 2: a copy stood here, and
@@ -15435,8 +15436,13 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   const wholeRow = (over: Record<string, unknown>) => ({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older", whole_superseding_id: null, ...over });
   assert(WHOLES.every((over) => blockLines(wholeRow(over)).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, ${whole(over)?.said} — proposal ${W}`)
       && WHOLES.map((over) => whole(over)?.listedUnder).join() === "pending,accepted,accepted,accepted,rejected,stale,pending,pending,rejected"
-      && whole({ whole_status: "a status\nfrom a later core" })?.listedUnder === "all" && whole({ whole_status: "constructor" })?.listedUnder === "all" && whole({ whole_status: "all" })?.listedUnder === "all",
-    `a pair's whole-thought proposal is said in the listing's own words, for each status, each verdict, the side an accept made stand and the pass's own settle, and is listed under its own status where the page knows it, else under all (${WHOLES.length} cases)`);
+      && whole({ whole_status: "a status\nfrom a later core" })?.listedUnder === "all" && whole({ whole_status: "constructor" })?.listedUnder === "all" && whole({ whole_status: "all" })?.listedUnder === "all"
+      // SMD-4787: the statuses the page knows a whole-thought proposal by are the store's own, in its order, and each is
+      // listed under itself and said as itself. They were a part's own statuses, and a status added to the store's list
+      // alone passed this row and the page's test, said to be one the page does not know.
+      && gui.WHOLE_STATUSES.join() === PROPOSAL_STATUS_WORDS.join()
+      && PROPOSAL_STATUS_WORDS.every((st) => whole({ whole_status: st })?.listedUnder === st && whole({ whole_status: st })?.said === `${st} (the newer thought supersedes the older)`),
+    `a pair's whole-thought proposal is said in the listing's own words, for each status, each verdict, the side an accept made stand and the pass's own settle, and is listed under its own status where the page knows it, else under all; the statuses the page knows are the store's (${WHOLES.length} cases; ${gui.WHOLE_STATUSES.join()})`);
   assert(JSON.stringify(whole({})) === JSON.stringify({ id: W, listedUnder: "pending", said: "pending (the newer thought supersedes the older)", settleNote: null })
       && whole({ whole_status: "accepted", whole_superseding_id: N })?.said === "accepted, the newer thought standing" && whole({ whole_status: "accepted", whole_superseding_id: O })?.said === "accepted, the older thought standing"
       && whole({ whole_status: "accepted", whole_superseding_id: W })?.said === "accepted (the newer thought supersedes the older)"
@@ -15723,11 +15729,18 @@ console.log("\n[40c] The GUI's proposals page says a verdict and who decided as 
   // Who decided, as the proposals page says it: a kind then, else now, only where it is one of the registry's words.
   const by = (r: Record<string, unknown> | null) => gui.decidedBy(r as never, "proposal");
   const R = { name: "op-key", agentRecorded: true, kind: "operator", kindNow: "operator" };
+  // The registry's words, the browse page's copy of them and words of neither (SMD-4787).
+  const { TRUST_WORDS } = await import("../dashboard/src/lib/browse.ts");
+  const KIND_WORDS = [...new Set<string>([...SAID_BY, ...TRUST_WORDS, "wizard", "reviewer", "service", "Operator", "constructor"])];
   const longName = `op\nkey ${"k".repeat(200)}`;
   assert(by({ ...R, kind: "wizard", kindNow: "wizard" }) === "op-key (a kind this page does not know)"
       && by({ ...R, kind: null, kindNow: "wizard" }) === "op-key (a kind this page does not know — classified after it decided)"
       && by({ ...R, kind: "constructor", kindNow: null }) === "op-key (a kind this page does not know)" && gui.KIND_UNKNOWN === "a kind this page does not know"
       && SAID_BY.every((k) => by({ ...R, kind: k }) === `op-key (${k})`)
+      // SMD-4787: a kind is one the page knows exactly where it is one of the registry's words, then and now. It read
+      // the browse page's copy of them (TRUST_WORDS), and a word added to that copy alone passed every row.
+      && KIND_WORDS.every((k) => (by({ ...R, kind: k }) === `op-key (${k})`) === SAID_BY.includes(k as never)
+        && (by({ ...R, kind: null, kindNow: k }) === `op-key (${k} — classified after it decided)`) === SAID_BY.includes(k as never))
       && by({ ...R, kind: null, kindNow: "agent" }) === "op-key (agent — classified after it decided)" && by({ ...R, kind: null, kindNow: null }) === "op-key (kind not classified)"
       && by({ name: null, agentRecorded: true, kind: "wizard", kindNow: null }) === "an agent with no name (a kind this page does not know)"
       && by({ ...R, agentRecorded: false }) === "op-key, no agent id recorded"
@@ -15737,7 +15750,7 @@ console.log("\n[40c] The GUI's proposals page says a verdict and who decided as 
       && by({ ...R, name: longName }) === `${`op key ${"k".repeat(200)}`.slice(0, 79)}… (operator)` && by({ ...R, name: `${ch(0x202e)}op${ch(0x1b)}-key` }) === "op-key (operator)"
       && by({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` }) === `${ch(0xab)}op${ch(0xbb)} (operator)` && gui.decidedBy({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` } as never, "part") === `${ch(0x2039)}op${ch(0x203a)} (operator)`
       && /decidedBy: decidedBy\(p\.reviewer, 'proposal'\),/.test(load) && /Decided by \{p\.decidedBy\}/.test(page) && !/r\.kindNow|p\.reviewer\b|Proposal\['reviewer'\]|decidedBy\(/.test(page),
-    `who decided a proposal: its key's kind then, else now, said so, only where it is one of the registry's words, and wizard or constructor "a kind this page does not know", then and now; a name with no agent, an agent with no name, and nobody; the name on one line and cut; the proposals page's load prints it through the shared function and the page prints that (${by({ ...R, kind: "wizard", kindNow: "wizard" })}; ${by({ ...R, kind: null, kindNow: "wizard" })})`);
+    `who decided a proposal: its key's kind then, else now, said so, only where it is one of the registry's words, and wizard or constructor "a kind this page does not know", then and now; of ${KIND_WORDS.length} words, the registry's, the browse page's and others, a kind known exactly where it is one of the registry's; a name with no agent, an agent with no name, and nobody; the name on one line and cut; the proposals page's load prints it through the shared function and the page prints that (${by({ ...R, kind: "wizard", kindNow: "wizard" })}; ${by({ ...R, kind: null, kindNow: "wizard" })})`);
 }
 
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");

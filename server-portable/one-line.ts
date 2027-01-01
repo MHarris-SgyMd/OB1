@@ -10,6 +10,11 @@
  * the readers that still take it there: of the server's, consolidate-decide.ts, subject.ts and
  * core/provider-refusal.ts; db/'s scripts; the evals; and the suites (review pass 7: this named the first two and
  * db/'s scripts). render.ts reads it here (review pass 6: this said its readers are as they were).
+ *
+ * SMD-4787: a reply's cut (snipText), a text's own guillemets shown single (ownMarks) and a settled part's quote in
+ * its pieces (quotePieces) are made here too. render.ts's block and the settled parts page each kept a copy of the
+ * last two, which test-server [40] held to each other by value: the listing's line for a quote is now a join of the
+ * pieces, and the page's a call.
  */
 
 /**
@@ -85,7 +90,7 @@ export const UNSHOWN = new RegExp(String.raw`[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x
  * Untrusted text on one line: every LINE_BREAK a space, cleanForDisplay's
  * controls and UNSHOWN's dropped (HIDDEN among them, SMD-5257), whitespace
  * collapsed (SMD-2510's rule; `\s` matches none of NEL, FS, GS and RS).
- * consolidate.ts's snipText cuts it for a reply, and parseJudgement for the row
+ * snipText, below, cuts it for a reply, and parseJudgement for the row
  * it stores (SMD-2536). quote-fold.ts's foldLine runs these steps on the same
  * patterns, so a quote is found in the text a reply shows.
  */
@@ -128,4 +133,100 @@ export function cutByCodePoint(t: string, max: number): string {
     n++;
   }
   return t;
+}
+
+/**
+ * Untrusted text — a thought's, a citation's, a judge's reason — on one line
+ * of a reply: oneLine's cleaner, whitespace collapsed, cut with an ellipsis
+ * past `max` characters, counted by code point. One spelling for every place
+ * a reply quotes a thought. Every break fenceText splits on is a space here,
+ * NEL and FS/GS/RS among them (`\s` matches none of the four), and what
+ * fenceText drops from a line is dropped (SMD-2510). It lived in render.ts,
+ * which the core does not import, then in consolidate.ts, so plan_context's
+ * kept statement is cut by the line's own function (core/plan.ts; SMD-4446
+ * PR 3c-2's review pass 5). Here since SMD-4787, so a settled part's quote is
+ * cut by it on the settled parts page too (quotePieces); consolidate.ts and
+ * render.ts export it as before.
+ */
+export function snipText(text: string, max: number): string {
+  const t = oneLine(text);
+  const cut = cutByCodePoint(t, max);
+  return cut === t ? t : cut + "…";
+}
+
+/**
+ * A text's own guillemets, shown as single ones: between « and » stands a part's quote and nothing else (render.ts's
+ * review pass 1). Left as they were, a text that holds either mark showed several spans alike, or closed the quote
+ * early and opened one of its own after a forged label. The listing's block and the settled parts page show a
+ * thought's, a judge's and a reviewer's words through it; each leaves the writer's word, which keeps its own, and the
+ * judge's key, printed whole or escaped. Here since SMD-4787: each kept a copy of the one line.
+ */
+export const ownMarks = (s: string): string => s.replace(/«/g, "‹").replace(/»/g, "›");
+
+/**
+ * A thought's words as a quote: read as one line and cut to `max` (snipText), their own guillemets shown as single
+ * ones (ownMarks). The caller sets them between « and ». One owner for the steps, for the listing's block, a page's
+ * settled line and the settled parts page (PR 3c-2's review pass 2: the line retyped the block's expression, once
+ * before it had the swap; SMD-4787: the settled parts page cut its quote by a cut of its own).
+ */
+export const quotedWords = (text: string, max: number): string => ownMarks(snipText(text, max));
+
+/**
+ * How much of a part's quote a block prints: all of it. The store keeps a statement, and the words that show it, to
+ * 2,000 characters each (migration 151), and the run the pass records holds the markup and the link targets inside
+ * it, so it can be several times the quote a model typed (render.ts's review pass 2: the block cut a quote at the
+ * 400 code points that bound a typed quote, and a statement across a link lost its last words, which no other line
+ * of the block shows). One number for the listing's block and the settled parts page since SMD-4787: each typed it,
+ * and a suite held the two equal (SMD-4446 PR 3d-1's fourth review, whose mutant raised the listing's alone).
+ */
+export const PART_QUOTE_MAX = 2000;
+
+/**
+ * What a reply says before a quote, by where the listing found it (PR 3a-2's review pass 1): `in`, the text holds the
+ * row's characters; `folded`, the text holds the quote only in other capitals or spacing than the part recorded;
+ * `gone`, the text no longer holds it as whole words. Each opens with words of its own, so the first words of a
+ * quote's line are always these, never the thought's: a held quote's context is the thought's own text, and one that
+ * read "no longer in its text: " printed the very line a gone quote prints. The settled parts page says them with a
+ * capital first.
+ */
+export const QUOTE_SAID = {
+  in: "in its text",
+  folded: "in other capitals or spacing than the part recorded",
+  gone: "no longer in its text",
+} as const;
+
+/**
+ * One of a settled part's two quotes, as its thought holds it now (part-listing.ts's PartQuote, typed here by its
+ * shape, as this file imports nothing).
+ */
+export type QuoteIn = { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean };
+
+/**
+ * A quote in its pieces: where the listing found it (`state`, and `said`, QUOTE_SAID's words for it), the text
+ * before it (`lead`), its own words (`words`, to be set between « and ») and the text after it (`trail`).
+ */
+export type QuotePieces = { state: keyof typeof QUOTE_SAID; said: string; lead: string; words: string; trail: string };
+
+/**
+ * One of a settled part's two quotes in its thought's text, in the pieces a line is made of (SMD-4446 PR 3a; SMD-4787
+ * made them here once, for render.ts's partQuoteText, which joins them, and the settled parts page's quoteShown, which
+ * each kept a copy of the expressions). The quote whole (PART_QUOTE_MAX), one line (quotedWords). In place, the text
+ * either side as the listing gave it, each cleaned as every quoted thought text is, with its own guillemets shown as
+ * single ones. A context the listing says was cut from a longer text (`moreBefore`, `moreAfter`) is marked so with an
+ * ellipsis; one that reached the text's edge is not. The space between a context and its quote is the cleaned text's
+ * own: each context is cleaned with a letter standing where the quote does, so what the cleaner reads as a break or
+ * drops beside the quote (NEL, the separators, a direction mark) leaves the one space a reader of the text sees
+ * there, and no other (render.ts's review pass 1: the space was told from the uncleaned context). Neither is cut: a
+ * cut at a length no context reaches would have taken the end beside the quote and left no mark (the settled parts
+ * page's review pass 2). Where the text holds the quote only as a part's identity reads it, or no longer holds it
+ * as whole words, there is no context, and that is said.
+ */
+export function quotePieces(q: QuoteIn): QuotePieces {
+  const words = quotedWords(q.text, PART_QUOTE_MAX);
+  if (q.before === null || q.after === null) {
+    const state = q.inText ? "folded" : "gone";
+    return { state, said: QUOTE_SAID[state], lead: "", words, trail: "" };
+  }
+  const before = ownMarks(oneLine(`${q.before}x`).slice(0, -1)), after = ownMarks(oneLine(`x${q.after}`).slice(1));
+  return { state: "in", said: QUOTE_SAID.in, lead: `${q.moreBefore ? "…" : ""}${before}`, words, trail: `${after}${q.moreAfter ? "…" : ""}` };
 }
