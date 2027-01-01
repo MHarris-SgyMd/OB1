@@ -610,6 +610,121 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 				&& unmarked(repeated.pieces.map((l) => l.replace(`${NEWER_SAID}: `, 'Reason: '))).join('|') === `Reason: ${REPEATS}`,
 			`where a side of a proposal is outside text the page's reason label says so before the reason, naming that side, or either, in the notice's own mark and rule, so every piece of the row that holds the outside thought's words has the mark before it, with a reason that repeats them and with one that does not; each side's notice stays on it; a pair of no outside text, or of no writer read, keeps the plain label (${repeated.threw || repeated.reason?.slice(0, 124)}; ${JSON.stringify(labels.map((l) => l.slice(0, 40)))})`);
 	}
+
+	// SMD-5414: three shapes the settled parts page mended in SMD-4446 PR 3d-2's review pass 1, held here for this page.
+	// A refusal beside a row far down a long list is said at the top too, with a link to the row (the answer to a refused
+	// post opens at its top); "Accept anyway" is a button of the row's own form, so the forced accept carries the note as
+	// the row's field holds it, and an undirected verdict's the side its refused accept chose; and the flash cookie is
+	// cleared once the list has answered, so a load whose read failed leaves it for the next.
+	{
+		const LONG = 'status=all&lineage=none&limit=30';
+		const undirected = { ...proposalRow(80), verdict: 'conflict_undirected' };
+		const withUndirected: typeof core.reply = (op, input) => {
+			const r = listing(op, input) as { status: number; body: { proposals: unknown[] } };
+			return { ...r, body: { ...r.body, proposals: [...r.body.proposals, undirected] } };
+		};
+		/** The page a reviewer sees at LONG, with what a refused decision handed it. */
+		const reviewed = async (form: unknown, reply: typeof core.reply = listing) => {
+			core.reply = reply;
+			core.may = new Set(['review_supersession_proposal']);
+			try {
+				const data = await server.load(eventAt(`/dashboard/proposals?${LONG}`) as never);
+				return render(Proposals, { props: { data, form } as never }).body.replace(/<!--[\s\S]*?-->/g, '');
+			} catch (e) {
+				return `the load threw: ${(e as Error).message}`;
+			} finally {
+				core.reply = null;
+			}
+		};
+		/** A decision posted as the page's form posts it, and what the action answered: a refusal's data, or the redirect's status. */
+		const decided = async (name: 'accept' | 'reject', action: string, fields: Record<string, string>, writes: typeof core.writes) => {
+			const body = new FormData();
+			for (const [k, v] of Object.entries(fields)) body.set(k, v);
+			core.may = new Set(['review_supersession_proposal']);
+			core.writes = writes;
+			core.wrote = [];
+			try {
+				const r = (await server.actions[name](eventAt(`/dashboard/proposals${action}`, body) as never)) as { status: number; data: Record<string, unknown> };
+				return { status: r.status, data: r.data, wrote: core.wrote.map((w) => w.input) };
+			} catch (e) {
+				return { status: Number((e as { status?: unknown }).status ?? 0), data: null, wrote: core.wrote.map((w) => w.input) };
+			}
+		};
+		const rowIn = (html: string, id: string) => new RegExp(`<li[^>]*id="proposal-${id}"[\\s\\S]*?<\\/li>`).exec(html)?.[0] ?? '';
+		const formIn = (row: string) => /<form[^>]*data-testid="review"[^>]*>[\s\S]*?<\/form>/.exec(row)?.[0] ?? '';
+		const anywayIn = (form: string) => /<button type="submit" formaction="([^"]*)" name="force" value="([^"]*)"[^<>]*>(Accept anyway[^<]*)<\/button>/.exec(form);
+		const EDITED = { status: 409, ok: false, body: { code: 'REFUSED_EDITED_SINCE' } };
+		const LANDS = { status: 200, ok: true, body: { written: true, lapsed: [] } };
+
+		// The ticket's first Verify item: on a list of 30, the refused accept of the 28th row.
+		const low = ROWS[27].id;
+		const refusal = await decided('accept', `?/accept&${LONG}`, { id: low, note: 'first note' }, EDITED);
+		const refusedPage = await reviewed(refusal.data);
+		const top = /<p [^>]*data-testid="review-refused"[^>]*>([\s\S]*?)<\/p>/.exec(refusedPage);
+		const lowForm = formIn(rowIn(refusedPage, low));
+		const anyway = anywayIn(lowForm);
+		assert(refusal.status === 409 && refusal.data?.forceable === true && refusal.data?.unsure === false && refusal.wrote.length === 1
+				&& top !== null && top[0].includes(`href="#proposal-${low}"`) && unescaped(top[1].replace(/<[^<>]+>/g, '')) === `That post changed nothing: the row of proposal ${low.slice(0, 8)} says why.`
+				&& refusedPage.search(/data-testid="review-refused"/) < refusedPage.search(/data-testid="filters"/) && listed(refusedPage).length === 30,
+			`SMD-5414: on a list of 30 proposals, an accept of the 28th that the core refuses is said at the top of the page, above the filters, with a link to its row (${top ? unescaped(top[1].replace(/<[^<>]+>/g, '')) : refusedPage.slice(0, 80)})`);
+		assert(anyway !== null && unescaped(anyway[1]) === `?/accept&${LONG}` && anyway[2] === '1' && anyway[3] === 'Accept anyway' && !has(refusedPage, 'force')
+				&& /<input name="note"[^>]*value="first note"/.test(lowForm) && !anywayIn(formIn(rowIn(refusedPage, ROWS[0].id))),
+			`SMD-5414: "Accept anyway" is a button of the refused row's own form, with the accept's formaction and force=1, its note field holding the refused post's note; no form of its own, and no other row offers it (${anyway?.[0] ?? 'no button'})`);
+
+		// The second: the note changed in the row's field after the refusal is the note the forced accept records.
+		const forced = await decided('accept', unescaped(anyway?.[1] ?? '?/accept'), { id: low, note: 'a reason typed after the refusal', force: anyway?.[2] ?? '' }, LANDS);
+		assert(forced.status === 303 && JSON.stringify(forced.wrote) === JSON.stringify([{ id: low, decision: 'accept', note: 'a reason typed after the refusal', force: true }]),
+			`SMD-5414: "Accept anyway" clicked under a note changed in the row's field posts that note, with force (${JSON.stringify(forced.wrote)})`);
+
+		// An undirected verdict's: its button's force value is the side the refused accept chose, and names it; the row's
+		// accept buttons keep theirs. A post naming two sides is refused, nothing written; a reject takes no side or force.
+		const WRITER = { status: 409, ok: false, body: { code: 'REFUSED_WRITER', flags: [{ stands: 'older' }] } };
+		const undRefusal = await decided('accept', `?/accept&${LONG}`, { id: undirected.id, direction: 'older', note: 'n' }, WRITER);
+		const undForm = formIn(rowIn(await reviewed(undRefusal.data, withUndirected), undirected.id));
+		const undAnyway = anywayIn(undForm);
+		const bySide = await decided('accept', `?/accept&${LONG}`, { id: undirected.id, note: 'changed', force: 'older' }, LANDS);
+		const unplacedForce = await decided('accept', `?/accept&${LONG}`, { id: undirected.id, force: '1', direction: 'newer' }, LANDS);
+		const bothSides = await decided('accept', `?/accept&${LONG}`, { id: undirected.id, force: 'older', direction: 'newer' }, LANDS);
+		const rejected = await decided('reject', `?/reject&${LONG}`, { id: undirected.id, force: 'older', direction: 'newer' }, { status: 200, ok: true, body: { previousStatus: 'pending' } });
+		assert(undAnyway !== null && undAnyway[2] === 'older' && undAnyway[3] === 'Accept anyway: older stands' && /name="direction" value="newer"/.test(undForm) && !/<input type="hidden" name="direction"/.test(undForm)
+				&& JSON.stringify(bySide.wrote) === JSON.stringify([{ id: undirected.id, decision: 'accept', direction: 'older', note: 'changed', force: true }])
+				&& JSON.stringify(unplacedForce.wrote) === JSON.stringify([{ id: undirected.id, decision: 'accept', direction: 'newer', force: true }])
+				&& bothSides.status === 400 && bothSides.wrote.length === 0 && JSON.stringify(rejected.wrote) === JSON.stringify([{ id: undirected.id, decision: 'reject' }]),
+			`SMD-5414: an undirected verdict's "Accept anyway" carries the side its refused accept chose as its force value and names it, which posts that side with force; the force form's force=1 with the side as direction is as it was; a post naming two sides is refused, nothing written; a reject takes neither (${undAnyway?.[0] ?? 'no button'}; ${bothSides.status})`);
+
+		// A decision the brain did not confirm is said at the top as one that may have been made, with no "Accept anyway";
+		// one never sent is not. A refusal of a proposal no row lists keeps the force form of its own, and no line to a row.
+		const timedOut = await decided('accept', `?/accept&${LONG}`, { id: low }, { status: 504, ok: false, body: { code: 'GUI_TIMEOUT' } });
+		const unsent = await decided('accept', `?/accept&${LONG}`, { id: low }, { status: 502, ok: false, body: { code: 'GUI_UNREACHABLE' } });
+		const unsurePage = await reviewed(timedOut.data);
+		const unplacedPage = await reviewed({ ...refusal.data, id: '54140000-0000-4000-8000-000000000099' });
+		assert(timedOut.data?.unsure === true && unsent.data?.unsure === false
+				&& said(unsurePage, 'review-refused')?.startsWith('That decision may have been made, though the brain did not confirm it: the row of proposal') === true && !anywayIn(unsurePage)
+				&& has(unplacedPage, 'force') && !has(unplacedPage, 'review-refused') && !anywayIn(unplacedPage),
+			`SMD-5414: an accept the brain did not confirm is said at the top as one that may have been made, with no "Accept anyway", and one never sent is not; a refusal of a proposal no row lists keeps its force form at the top and no line to a row (${said(unsurePage, 'review-refused')?.slice(0, 60) ?? 'no line'})`);
+
+		// The third: a load whose list read fails leaves the flash cookie, and the next load says what the decision did.
+		const deleted: string[] = [];
+		const flashed = (address: string) => ({
+			...eventAt(address),
+			cookies: { get: (name: string) => (name === 'sid_proposals' ? `${TAG}.accept.${low}.1.2` : undefined), delete: (name: string) => { deleted.push(name); }, set: () => {} },
+		});
+		core.may = new Set();
+		core.reply = () => ({ status: 500, body: { code: 'INTERNAL' } });
+		let threw = '';
+		try { await server.load(flashed('/dashboard/proposals') as never); } catch (e) { threw = (e as Error).message; }
+		const afterFailure = deleted.length;
+		core.reply = listing;
+		let done: unknown = null;
+		try { done = (await server.load(flashed('/dashboard/proposals') as never)).done; } catch (e) { done = `the load threw: ${(e as Error).message}`; }
+		core.reply = null;
+		assert(threw !== '' && afterFailure === 0
+				&& done === `Accepted proposal ${low}: the side it names now supersedes the other. It also cleared 2 capture-only pointers onto the side that stands, which a reject does not restore.` && deleted.join() === 'sid_proposals',
+			`SMD-5414: a load whose list read fails leaves the flash cookie, and the next load says what the accept did and clears it (${threw ? 'threw' : 'did not throw'}, ${afterFailure} cleared; ${String(done).slice(0, 60)})`);
+		core.may = new Set();
+		core.writes = { status: 200, ok: true, body: {} };
+		core.wrote = [];
+	}
 }
 
 // ── The filter menus (SMD-4612) ──────────────────────────────────────────────────────────────────────────────────
