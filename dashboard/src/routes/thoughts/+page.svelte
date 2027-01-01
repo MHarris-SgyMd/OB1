@@ -35,16 +35,19 @@
 		<label class="flex flex-col gap-1">Topic<input name="topic" value={data.q.topic ?? ''} class="field" autocomplete="off" /></label>
 		<label class="flex flex-col gap-1">Person<input name="person" value={data.q.person ?? ''} class="field" autocomplete="off" /></label>
 		<label class="flex flex-col gap-1">Written by key<input name="actor" value={data.q.actor ?? ''} class="field" autocomplete="off" /></label>
+		<!-- Each menu's value on the select, not `selected` on an option: a choice the visitor made is kept by the browser
+		     over a changed attribute, so after Back the menu named another choice than the rows (SMD-4612). A filter
+		     not set is the empty value, its "any". -->
 		<label class="flex flex-col gap-1">Key kind
-			<select name="said_by" onchange={apply} class="field">
-				<option value="" selected={!data.q.said_by}>any</option>
-				{#each TRUST_WORDS as w (w)}<option value={w} selected={data.q.said_by === w}>{w}</option>{/each}
+			<select name="said_by" onchange={apply} class="field" value={data.q.said_by ?? ''}>
+				<option value="">any</option>
+				{#each TRUST_WORDS as w (w)}<option value={w}>{w}</option>{/each}
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">Trust at least
-			<select name="min_trust" onchange={apply} class="field">
-				<option value="" selected={!data.q.min_trust}>any</option>
-				{#each TRUST_WORDS as w (w)}<option value={w} selected={data.q.min_trust === w}>{w}</option>{/each}
+			<select name="min_trust" onchange={apply} class="field" value={data.q.min_trust ?? ''}>
+				<option value="">any</option>
+				{#each TRUST_WORDS as w (w)}<option value={w}>{w}</option>{/each}
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">Last N days<input name="days" type="number" min="1" max="365000" step="1" value={data.q.days ?? ''} class="field" /></label>
@@ -52,14 +55,14 @@
 		<label class="flex flex-col gap-1">Metadata key<input name="has_metadata" value={data.q.has_metadata ?? ''} class="field font-mono" autocomplete="off" spellcheck="false" /></label>
 		<div class="grid grid-cols-2 gap-3">
 			<label class="flex flex-col gap-1">Order
-				<select name="sort" onchange={apply} class="field">
-					<option value="newest" selected={data.q.sort === 'newest'}>newest first</option>
-					<option value="oldest" selected={data.q.sort === 'oldest'}>oldest first</option>
+				<select name="sort" onchange={apply} class="field" value={data.q.sort}>
+					<option value="newest">newest first</option>
+					<option value="oldest">oldest first</option>
 				</select>
 			</label>
 			<label class="flex flex-col gap-1">Per page
-				<select name="limit" onchange={apply} class="field">
-					{#each sizes as n (n)}<option value={n} selected={data.q.limit === n}>{n}</option>{/each}
+				<select name="limit" onchange={apply} class="field" value={data.q.limit}>
+					{#each sizes as n (n)}<option value={n}>{n}</option>{/each}
 				</select>
 			</label>
 		</div>

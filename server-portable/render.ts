@@ -87,7 +87,8 @@ import type { CapturedWindow, EditedWindow } from "./core/windows.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
 import { PART_REVIEW_MISSING } from "./part-review.ts";
-import { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } from "./store.ts";
+import { PROPOSAL_STATUS_WORDS } from "./store.ts";
+import { PROPOSAL_VERDICT_SAID, proposalVerdictOf, proposalVerdictSaid, proposalVerdictWords, VERDICT_UNKNOWN_WORDS } from "./proposal-verdict.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
 /** A tool's reply: the text a model reads and the typed answer a program reads (SMD-1978's `structuredContent`, now every tool's). */
@@ -1052,27 +1053,9 @@ export function headShown(head: string, more: boolean): string {
   return `${ownMarks(cut)}${cut !== t || more ? "…" : ""}`;
 }
 
-// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here. The typecheck
-// reaches this table and no further (review pass 6: this read as if it held every wording). The proposals' listing
-// below, db/consolidate.ts --list and db/board-findings.ts each word a verdict by an else-chain of their own, where
-// a word they do not know still reads as the conflict with no direction: one table for them all is SMD-4826.
-const WHOLE_VERDICT_WORDS: Record<(typeof PROPOSAL_VERDICT_WORDS)[number], string> = {
-  newer_supersedes_older: "the newer thought supersedes the older",
-  older_supersedes_newer: "the older thought supersedes the newer",
-  conflict_undirected: "one is out of date, which not stated",
-};
-/**
- * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
- * listing names the side in capitals, and adds what an accept of the third needs). One this server does not know is
- * said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch, so any other word read as
- * the conflict with no direction, beside a null verdict in the value). The word is taken by the value's own picker
- * (review pass 6: asked as a key of the table, a list of one known word read as that word here and as no verdict in
- * the value).
- */
-const wholeVerdictWords = (v: unknown): string => {
-  const known = oneOf(PROPOSAL_VERDICT_WORDS, v);
-  return known === null ? "a verdict this server does not know" : WHOLE_VERDICT_WORDS[known];
-};
+// A whole-thought proposal's verdict in words: proposal-verdict.ts's one table (SMD-4826), a module of its own since
+// db/board-findings.ts reads it too, and board-sync, which loads that, must not load the plugins this file's imports reach.
+export { PROPOSAL_VERDICT_SAID, proposalVerdictSaid, proposalVerdictWords, VERDICT_UNKNOWN_WORDS };
 
 /**
  * Whether a part waits for the pass: undecided, and stale or at a text that has moved since it was judged. Undecided
@@ -1164,7 +1147,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
   const settleNote = w?.byPass && typeof w.note === "string" ? ownMarks(snipText(w.note, PROPOSAL_TEXT_MAX)) : "";
   const wholeSays = !w ? ""
     : w.byPass ? "rejected by the pass's own settle, which no reviewer decided"
-    : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${wholeVerdictWords(w.verdict)})`}`;
+    : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${proposalVerdictWords(w.verdict)})`}`;
   return [
     // The status on one line and cut, and the group's words by the words' own keys (review pass 2 of PR 3a-2, which
     // hands this block a value off the wire: a status holding a line break started a line of its own, and a group
@@ -2254,10 +2237,10 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
     // Thought content and the judge's reason are untrusted text; snipText
     // is the one cleaner every reply quotes a thought through.
     const snip = (c: string) => snipText(c, 200);
-    const phrase = (v: string) =>
-      v === "newer_supersedes_older" ? "the NEWER thought supersedes the older"
-      : v === "older_supersedes_newer" ? "the OLDER thought supersedes the newer"
-      : "one is out of date, which not stated — accepting needs --direction newer or older";
+    // The verdict in the one table's words, the side in capitals (SMD-4826: an else-chain read any word it did not
+    // know as the conflict with no direction); the conflict adds what its accept needs.
+    const phrase = (v: unknown) =>
+      `${proposalVerdictWords(v, true)}${proposalVerdictSaid(v)?.stands === null ? " — accepting needs --direction newer or older" : ""}`;
     // SMD-2707: each side under its text — the ID line first, as before, then
     // who wrote it (094) and what supersedes it. An ingested side's notice
     // goes before its text (SMD-1724's rule), the text then behind a label
@@ -2363,7 +2346,7 @@ const safeParts: Safe<PartsResult> = (v) => ({
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt, reviewNote: p.reviewNote,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, sideQuote(p, "older").inText), newer: side(p.newer, sideQuote(p, "newer").inText),
-      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(PROPOSAL_VERDICT_WORDS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
+      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: proposalVerdictOf(p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
       // Who decided: the key's name, whether an agent was recorded, and the kinds.
       reviewer: partReviewerField(p.reviewer),
     };
@@ -3909,6 +3892,12 @@ export const recordMentionsHint = (msg: string): string =>
 
 /** What a decided row that names nobody says, in every listing and reply. The proposals' listing adds a second cause to it. */
 const NO_ACTOR = "not recorded — no actor named the decision";
+/**
+ * Why a proposal's listed decision names a key with no agent (reviewerText), and the CLI's decision of a part
+ * (db/consolidate.ts --accept-part, whose row says no more): the one sentence of it, the replies' (SMD-4825: the CLI
+ * held its own, "run with no key, or a key that did not resolve").
+ */
+export const NO_AGENT_CAUSE = "run with no key — the CLI's or a worker's — or a key that did not resolve";
 /** The listing's word for a brain short of 114: its decided rows record no reviewer (SMD-2608). */
 export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain is short of migration 114 (cd db && bun migrate.ts --url <url>).";
 
@@ -3916,8 +3905,9 @@ export const REVIEWERS_UNREAD = "Who decided each row is not shown: this brain i
  * A recorded name as a line prints it: on one line and cut at 80 characters, or "" for a name that shows nothing,
  * which names nobody: white space, controls, zero-width characters or direction marks alone. The question is
  * one-line.ts's visibleIn, asked of the name as the row holds it, so every reader of who decided answers alike:
- * the listing's row (part-listing.ts's normalisePart), the proposals' value (store-sql.ts), the sentence below and
- * db/consolidate.ts --list's own (SMD-4446 PR 3a-1, review pass 6: after pass 5 these were three rules, the
+ * the listing's row (part-listing.ts's normalisePart), the proposals' value (proposal-review.ts's listedReviewer,
+ * which store-sql.ts and db/consolidate.ts --list read), the sentence below, which --list prints since SMD-4825 in
+ * place of a sentence of its own (SMD-4446 PR 3a-1, review pass 6: after pass 5 these were three rules, the
  * sentence below asking whether the cleaned name was empty and the proposals' value whether the raw one was), and
  * the validity read's review line (reviewRecordLine; review pass 7: a fifth reader, which asked the raw name).
  * The name is asked whole and not what is kept of it: a name whose first 80 characters show nothing and a later
@@ -3968,8 +3958,9 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
   // A name with no agent: why, where the listing can say. No worker decides a part, and until SMD-4446 PR 3b-3 no
   // CLI did (review pass 5: a part's line named both), so a part's says no more than the row does. The CLI's own
-  // decision says its cause on its own line (db/consolidate.ts).
-  const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
+  // decision of a part says this cause on its own line (db/consolidate.ts), and of a proposal prints this sentence
+  // in the listing's form (SMD-4825).
+  const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : ` (${NO_AGENT_CAUSE})`;
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
 

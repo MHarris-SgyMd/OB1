@@ -17887,21 +17887,23 @@ if (want("16")) {
   const consolidateKeyless = (...extra: string[]) => runScript(["bun", join(HERE, "consolidate.ts"), "--url", URL_!, ...extra], { env: keyless, cwd: HERE });
   /** The decided-by lines a run printed, trimmed. */
   const decidedBy = (out: string) => out.split("\n").filter((l) => /decided by:/.test(l)).map((l) => l.trim());
-  assert(/decided by: consolidator \(/.test(forced.out) && /decided by: consolidator \(/.test(unforced.out)
+  // SMD-4825: in the replies' sentence (render.ts's reviewerText), "name, kind"; the CLI's own said "name (kind)".
+  assert(/decided by: consolidator, /.test(forced.out) && /decided by: consolidator, /.test(unforced.out)
       && JSON.stringify(await reviewerOf(directed.id)) === JSON.stringify({ by: "consolidator", agent: agent.id }),
     `the accept and the reject each say who decided, and the row records the worker's key and agent (${decidedBy(unforced.out)[0]})`);
   const noKeyReject = await consolidateKeyless("--reject", undirected.id, "--note", "no key");
-  assert(noKeyReject.code === 0 && /decided by: consolidate, no agent id recorded \(run with no key, or a key that did not resolve\)/.test(noKeyReject.out)
+  const NO_KEY_DECIDED = "decided by: consolidate, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)";
+  assert(noKeyReject.code === 0 && decidedBy(noKeyReject.out).includes(NO_KEY_DECIDED)
       && JSON.stringify(await reviewerOf(undirected.id)) === JSON.stringify({ by: "consolidate", agent: null }),
     `a reject run with no key records 'consolidate' and no agent, and says so (${decidedBy(noKeyReject.out)[0]})`);
   const listRejected = await consolidate("--list", "rejected");
   const decidedLines = decidedBy(listRejected.out);
-  assert(decidedLines.length === 2 && decidedLines.includes("decided by: consolidator (a key the registry has not classified)") && decidedLines.includes("decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)"),
+  assert(decidedLines.length === 2 && decidedLines.includes("decided by: consolidator, a key the registry has not classified") && decidedLines.includes(NO_KEY_DECIDED),
     `--list rejected shows who decided each row (${decidedLines.join(" | ")})`);
   await sql`UPDATE ob1_agents SET kind = 'operator' WHERE canonical_agent_id = ${agent.id}::uuid`;
   const listClassified = await consolidate("--list", "rejected");
   await sql`UPDATE ob1_agents SET kind = NULL WHERE canonical_agent_id = ${agent.id}::uuid`;
-  assert(listClassified.out.includes("decided by: consolidator (operator — classified after it decided)") && listClassified.out.includes("decided by: consolidate, no agent id recorded"),
+  assert(listClassified.out.includes("decided by: consolidator, operator — classified after it decided") && listClassified.out.includes("decided by: consolidate, no agent id recorded"),
     `a key classified after it decided reads the registry's kind now, said so; a decision with no agent lends none (${decidedBy(listClassified.out).join(" | ")})`);
   // SMD-4446 PR 3a-1, review pass 5: a name that shows nothing names nobody on this line, as on the replies' since
   // that change's fourth pass (this door alone still tested the raw name and printed "decided by: , no agent id
@@ -17925,25 +17927,27 @@ if (want("16")) {
     try { unseenPage = await unseenStore.listSupersessionProposals({ status: "rejected" }); } finally { await unseenStore.close(); }
     const valued = unseenPage.proposals.find((x) => x.id === undirected.id);
     const told = decidedBy(renderSupersessionProposals({ ok: true, value: { status: "rejected", proposals: unseenPage.proposals, cursor: null, remaining: 0, pastCursor: false, reviewersRead: unseenPage.reviewersRead } } as never).content[0].text);
+    // SMD-4825: --list prints the tool's sentence of the tool's value, so the two print each row in the same words.
     unseenRead.push([blankNamed.by === unseen && blankNamed.agent === null,
-      listBlank.length === 2 && listBlank.includes(NOBODY_LISTED) && listBlank.includes("decided by: consolidator (a key the registry has not classified)"),
+      listBlank.length === 2 && listBlank.includes(NOBODY_LISTED) && listBlank.includes("decided by: consolidator, a key the registry has not classified"),
       unseenPage.reviewersRead === true && valued !== undefined && valued.reviewer === null,
-      told.length === 2 && told.includes(NOBODY_LISTED) && told.includes("decided by: consolidator, a key the registry has not classified")].map((ok) => (ok ? "y" : "n")).join(""));
+      told.length === 2 && told.includes(NOBODY_LISTED) && told.includes("decided by: consolidator, a key the registry has not classified"),
+      [...listBlank].sort().join("\n") === [...told].sort().join("\n")].map((ok) => (ok ? "y" : "n")).join(""));
   }
-  assert(unseenRead.join() === "yyyy,yyyy,yyyy",
-    `a decision recorded under a name that shows nothing — white space, a zero-width space, a word joiner and a soft hyphen — names nobody at every reader: --list, the store's value and the tool's text (the row as stamped, --list, the value, the text, a name each: ${unseenRead.join()})`);
+  assert(unseenRead.join() === "yyyyy,yyyyy,yyyyy",
+    `a decision recorded under a name that shows nothing — white space, a zero-width space, a word joiner and a soft hyphen — names nobody at every reader: --list, the store's value and the tool's text, and --list and the text say each row's reviewer in the same words (the row as stamped, --list, the value, the text, the two alike, a name each: ${unseenRead.join()})`);
   const reAccepted = await consolidate("--accept", undirected.id, "--direction", "newer");
   assert(reAccepted.code === 0 && (await supersedesOf(green)) === blue && (await reviewerOf(undirected.id)).by === "consolidator",
     "…and accepted again under the key, the reviewer replaced and the pointer back as the cells below expect it");
   const listAccepted = await consolidate("--list", "accepted");
   const acceptedLines = decidedBy(listAccepted.out);
-  assert(listAccepted.code === 0 && acceptedLines.length === 1 && acceptedLines[0] === "decided by: consolidator (a key the registry has not classified)",
+  assert(listAccepted.code === 0 && acceptedLines.length === 1 && acceptedLines[0] === "decided by: consolidator, a key the registry has not classified",
     `--list accepted shows who decided the accepted row (${acceptedLines.join(" | ")})`);
   // A key classified before it decides: its kind at the decision, with no "since" (the reject clears nothing).
   await sql`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = ${agent.id}::uuid`;
   const classifiedReject = await consolidate("--reject", directed.id, "--note", "classified first");
   await sql`UPDATE ob1_agents SET kind = NULL WHERE canonical_agent_id = ${agent.id}::uuid`;
-  assert(classifiedReject.code === 0 && classifiedReject.out.includes("decided by: consolidator (agent)\n"),
+  assert(classifiedReject.code === 0 && classifiedReject.out.includes("decided by: consolidator, agent\n"),
     `a key classified before it decides is recorded with its kind then, and still says it once the registry forgets it (${decidedBy(classifiedReject.out)[0]})`);
   // A brain short of 114 (its columns gone, the trigger with them): a decision still lands, says the row records no
   // reviewer, and rolls nothing back; --list says once that it cannot show who decided. Keyless, so the worker's
@@ -22053,7 +22057,8 @@ if (want("16")) {
                 && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.")
                 && cliBeside.code === 0 && c3r.status === "rejected" && cliBeside.out.indexOf(`  rejected part ${c3}`) >= 0 && cliBeside.out.indexOf(`  rejected part ${c3}`) < cliBeside.out.indexOf("rejected settled part(s)")
                 && cliBeside.out.includes(`part ${c3} `) && c4Still.status === "pending"
-                && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)\n"),
+                // SMD-4825: the cause in the replies' sentence (render.ts's NO_AGENT_CAUSE), as a proposal's decision says it.
+                && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)\n"),
               `over a text that moved, --accept-part is refused, exit 1, naming the side and the listing that shows the part, the part left pending, and for a rejected part offering no reject; with --force it is made and the part records that it was forced; --force on a part's reject is a usage refusal; and a part's decision beside --parts, run with no key, says that cause on its line and is written before the page is listed, which shows it (exit ${cliEdited.code}, ${cliForced.code}, ${cliForceOnReject.code}, ${cliBeside.code}; forced ${c2f.forced})`);
             // (end of SMD-4446 PR 3b-3's rows)
             // SMD-4446 PR 3b-5: an accept checks who wrote the thought that shows the part settled, the proposals' WRITER
@@ -22090,27 +22095,35 @@ if (want("16")) {
                 && tiedWalk.join() === tiedStored.map((r) => r.id).join() && tiedPages.join() === "2+5,2+3,2+1,1+0",
               `the place the read goes on from carries a row's time to the microsecond and its id: seven parts in two instants, each at a fraction of a second, are walked two a page through it, each once and in the listing's order, every page's edge inside a tie (${tiedPages.join()}; ${tiedWalk.length} listed, ${new Set(tiedWalk).size} of them distinct)`);
             // Review pass 2. A refused run that takes the pass's place writes no follower's row. On a brain without one
-            // of the pass's tables a listing beside `follow` is refused, and the followers' rows are as they were; a
-            // follower's own run, refused the same way, ends its row with the kind, as before. The rows are put back
-            // as they stood: preflight's workers row reads them.
+            // of the pass's tables a decision beside `follow` is refused at the start, and the followers' rows are as
+            // they were; a follower's own run, refused the same way, ends its row with the kind, as before. Since
+            // SMD-4611 a listing or --stale beside `follow` is refused before the start, by the review flags' rule
+            // (`follow` goes with a run of the pass): it reaches no start, and leaves the rows as they were too. Which
+            // refused each is read off its words. The rows are put back as they stood: preflight's workers row reads them.
             const beatRows = (await sql`SELECT key, value, updated_at::text AS at FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%' ORDER BY key`) as { key: string; value: string; at: string }[];
             const beats = async () => JSON.stringify(await sql`SELECT key, value FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%' ORDER BY key`);
             const kinds = async () => ((await sql`SELECT value FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`) as { value: string }[]).map((r) => (JSON.parse(r.value) as { refused?: string }).refused ?? "none");
             const beatsBefore = await beats();
-            let refusedListing = -1, beatsAfterListing = "not read", refusedFollower = -1, beatsAfterFollower = "not read", kindsAfterFollower: string[] = [];
+            let refusedListing = -1, listingRefusedBy = "not run", beatsAfterListing = "not read", refusedFollower = -1, beatsAfterFollower = "not read", kindsAfterFollower: string[] = [];
+            /** What refused a run, by its words: the review flags' rule (SMD-4611), or the start's missing table. */
+            const refusedBy = (place: string, errs: string[]) => errs.join("\n").startsWith(`--follow goes with a run of the pass, and ${place} takes the pass's place`) ? "the rules"
+              : /The lease table, the entity tables or the proposal table are missing/.test(errs.join("\n")) ? "the start" : "neither";
             // Review pass 4. The rule is asked of every run that takes the pass's place, not of --parts alone: the
-            // proposals' listing, --stale and a decision beside `follow`, each refused the same way, leave the rows
-            // too. (Narrowed to --parts the rule passed every suite, and a refused --reject beside --follow ended a
-            // live follower's row again.)
+            // proposals' listing, --stale and a decision beside `follow`, each refused, leave the rows too. (Narrowed
+            // to --parts the rule passed every suite, and a refused --reject beside --follow ended a live follower's
+            // row again.) Since SMD-4611 the decision's is the one of them that reaches the start.
             const placeTakers: [string, { list?: string; stale?: number; reject?: string }][] = [["--list", { list: "pending" }], ["--stale", { stale: 14 }], ["a decision", { reject: besideWhole }]];
             const refusedOthers: string[] = [];
             await sql.unsafe(`ALTER TABLE thought_entities RENAME TO thought_entities_away_16d`);
             try {
-              refusedListing = await runConsolidate({ url: URL_!, env: denv, parts: "pending", follow: 15, writer: { out: () => {}, err: () => {} } });
+              const listingErrs: string[] = [];
+              refusedListing = await runConsolidate({ url: URL_!, env: denv, parts: "pending", follow: 15, writer: { out: () => {}, err: (l) => listingErrs.push(l) } });
+              listingRefusedBy = refusedBy("--parts", listingErrs);
               beatsAfterListing = await beats();
               for (const [name, o] of placeTakers) {
-                const code = await runConsolidate({ url: URL_!, env: denv, ...o, follow: 15, writer: { out: () => {}, err: () => {} } });
-                refusedOthers.push(`${name}: exit ${code}, ${(await beats()) === beatsBefore ? "unchanged" : "changed"}`);
+                const errs: string[] = [];
+                const code = await runConsolidate({ url: URL_!, env: denv, ...o, follow: 15, writer: { out: () => {}, err: (l) => errs.push(l) } });
+                refusedOthers.push(`${name}: exit ${code}, by ${refusedBy(name, errs)}, ${(await beats()) === beatsBefore ? "unchanged" : "changed"}`);
               }
               refusedFollower = await runConsolidate({ url: URL_!, env: denv, follow: 15, writer: { out: () => {}, err: () => {} } });
               beatsAfterFollower = await beats();
@@ -22120,9 +22133,9 @@ if (want("16")) {
               await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:consolidate:%'`;
               for (const r of beatRows) await sql`INSERT INTO ob1_config (key, value, updated_at) VALUES (${r.key}, ${r.value}, ${r.at}::timestamptz)`;
             }
-            assert(refusedListing === 2 && beatsAfterListing === beatsBefore && refusedFollower === 2 && beatsAfterFollower !== beatsBefore && kindsAfterFollower.includes("tables") && (await beats()) === beatsBefore
-                && refusedOthers.join("; ") === "--list: exit 2, unchanged; --stale: exit 2, unchanged; a decision: exit 2, unchanged",
-              `a listing beside follow, refused for a missing table, leaves the followers' rows as they were (exit ${refusedListing}, ${beatsAfterListing === beatsBefore ? "unchanged" : "changed"}), and so do the proposals' listing, --stale and a decision (${refusedOthers.join("; ")}), where a follower's own run refused the same way ends its row with the kind (exit ${refusedFollower}: ${kindsAfterFollower.join() || "no row"}); the rows are put back`);
+            assert(refusedListing === 2 && listingRefusedBy === "the rules" && beatsAfterListing === beatsBefore && refusedFollower === 2 && beatsAfterFollower !== beatsBefore && kindsAfterFollower.includes("tables") && (await beats()) === beatsBefore
+                && refusedOthers.join("; ") === "--list: exit 2, by the rules, unchanged; --stale: exit 2, by the rules, unchanged; a decision: exit 2, by the start, unchanged",
+              `--parts beside follow, refused by the review flags' rule before the start (SMD-4611), leaves the followers' rows as they were (exit ${refusedListing}, by ${listingRefusedBy}, ${beatsAfterListing === beatsBefore ? "unchanged" : "changed"}), and so do the proposals' listing and --stale, refused so too, and a decision, refused at the start for a missing table (${refusedOthers.join("; ")}), where a follower's own run refused at the start ends its row with the kind (exit ${refusedFollower}: ${kindsAfterFollower.join() || "no row"}); the rows are put back`);
             await sql`DELETE FROM thoughts WHERE id = ${pagedThird}::uuid`;
             await sql`DELETE FROM thoughts WHERE id IN (${pagedOld}::uuid, ${pagedNew}::uuid)`;
             await sql`DELETE FROM ob1_agents WHERE label = '[16d] parts reviewer'`;
@@ -31643,6 +31656,27 @@ if (want("38")) {
     const downCode = await Promise.race([downRun, Bun.sleep(15_000).then(() => -1)]);
     assert(downCode === 130 && lines.some((l) => /not answering/.test(l)) && (await beat()) === null,
       `a stop while the start waits on the database ends it with 130, no row stamped (exit ${downCode})`);
+
+    // SMD-4521: the consolidation key's file under --dump-dir there already at 644 is refused at the scheduler's start
+    // (its consolidation check is handed the dump, as each period's pass is): 2, the file named with its mode, no
+    // period, and the file left as it was. Its connections are let go before the period's case counts its own.
+    const clientSessions = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'`)[0].c);
+    const sessionsBeforeOpen = await clientSessions();
+    const openDumps = mkdtempSync(join(tmpdir(), "ob1-sleep-dump-"));
+    const openDump = passDumpFile(openDumps, CO);
+    const OPEN_TEXT = "{\"kept\":\"a line a run before wrote\"}\n";
+    writeFileSync(openDump, OPEN_TEXT);
+    chmodSync(openDump, 0o644);
+    lines.length = 0;
+    const acOpen = new AbortController();
+    const openCode = await bounded(sleepRun({ ...ONE_SHOT, signal: acOpen.signal, dumpDir: openDumps }), acOpen);
+    const openText = lines.join("\n");
+    const openKept = readFileSync(openDump, "utf8") === OPEN_TEXT, openMode = statSync(openDump).mode & 0o777;
+    rmSync(openDumps, { recursive: true, force: true });
+    await pollUntil(async () => (await clientSessions()) <= sessionsBeforeOpen, 3_000);
+    assert(openCode === 2 && openText.includes(`--dump ${openDump} is a file already there at mode 644`) && openText.includes("consolidate's start is refused (usage) — the scheduler does not start")
+        && !/^ {2}working:/m.test(openText) && openKept && openMode === 0o644,
+      `a --dump-dir whose consolidation file is there at 644 is refused at the scheduler's start, naming the file, and the file is left as it was (exit ${openCode}, ${openKept ? "text kept" : "text changed"}, mode ${openMode.toString(8)}: ${lines.filter((l) => /--dump|refused/.test(l)).join(" | ").trim().slice(0, 300)})`);
 
     // One period: extraction alone, drained, then consolidation, then done.
     lines.length = 0;

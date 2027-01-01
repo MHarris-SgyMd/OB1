@@ -40,7 +40,7 @@
  */
 
 import { SQL } from "bun";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "./env.ts";
@@ -241,7 +241,11 @@ if (FULL || REPLAY) {
   let wall = 0;
   let out = "";
   if (FULL) {
-    writeFileSync(DUMP, "");
+    // The eval's own dump, made afresh and the owner's alone: the pass refuses a file already there with a group or
+    // other bit (SMD-4521), and a file this made by the umask, or an earlier run's at 644, would be one. Removed first,
+    // then made exclusively at 0600, so a file put back between the two is refused here rather than written.
+    rmSync(DUMP, { force: true });
+    writeFileSync(DUMP, "", { mode: 0o600, flag: "wx" });
     const t = Date.now();
     const run = await runScript(["bun", join(HERE, "..", "db", "consolidate.ts"), "--url", URL_, "--k", String(K), "--min-sim", String(MIN_SIM), "--workers", "2", "--dump", DUMP],
       { cwd: join(HERE, "..", "db"), env: { ...process.env, DATABASE_URL: URL_ } as Record<string, string> });
@@ -249,6 +253,9 @@ if (FULL || REPLAY) {
     out = run.out;
     for (const line of out.split("\n").filter((l) => /judged|proposal\(s\) recorded|model time per pair|pair\(s\) judged|queue:/.test(l))) console.log(`  worker: ${line.trim()}`);
     console.log(`  wall clock ${(wall / 60).toFixed(1)} min (exit ${run.code}); verdicts dumped to ${DUMP}`);
+    // Exit 2 is a refusal (usage, configuration, the provider's): say its first line, rather than read a dump it left
+    // empty below as a pass with no verdicts without a word.
+    if (run.code === 2) console.log(`  worker: refused (exit 2), so the dump below may hold none of the pass's verdicts — ${run.stderr.trim().split("\n")[0]}`);
   } else {
     // Replay: re-record the dump's conflicts so the queue below is the pass's.
     for (const l of replayLines) {
