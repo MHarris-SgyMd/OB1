@@ -405,32 +405,79 @@ const relationsField = (relations: readonly RelationShown[] | null | undefined) 
 const relationsFields = (h: { relations?: readonly RelationShown[] | null; relationsMore?: number }) =>
   ({ relations: relationsField(h.relations), relationsMore: h.relationsMore ?? 0 });
 /**
- * A part as a page reads one off the wire: everything its line, its marks and the notes read of it. Its statement a
- * text, its two flags booleans, and the thought that shows it an object with an id for its id and, for the thought
- * superseding it, an id or none. Review pass 4: a part was taken on its statement and its `by` alone. The line read
- * the flags by truth and printed the ids as they came, so a part of another core's shape printed a mark it does not
- * have ("its text no longer holds the words", for a part with no such flag), "shown by ID undefined" with no note,
- * or threw for the whole page; the note and the value read the same flags by `=== true` and disagreed with the line.
+ * An id as a core writes one: a uuid, in lower case. PR 3c-2's review pass 5: each id of a part is asked to be an
+ * id. A text was enough, and the line prints both as they come: an id of another core's shape that held a line
+ * break began lines of its own in the reply, and an empty one printed "shown by ID " with no note, while the value's
+ * guard gave null for the same field. Its pass 6: in lower case. The pattern took capitals, and the line looks an id
+ * up as written, so a showing thought that is Result 2 was named by its id, and one this very result supersedes read
+ * as superseded by an id.
  */
-const isSettledMark = (p: unknown): p is SettledMark => {
-  const m = p as { id?: unknown; statement?: unknown; otherIs?: unknown; acceptedAt?: unknown; editedSince?: unknown; shownByInText?: unknown; by?: unknown } | null;
-  if (typeof m !== "object" || m === null || typeof m.statement !== "string" || typeof m.editedSince !== "boolean" || typeof m.shownByInText !== "boolean") return false;
-  const by = m.by as { id?: unknown; supersededBy?: unknown; trust?: unknown; created_at?: unknown } | null | undefined;
-  // Review pass 5: each id is asked to be an id. A text was enough, and the line prints both as they come: an id
-  // of another core's shape that held a line break began lines of its own in the reply, and an empty one printed
-  // "shown by ID " with no note, while the value's guard gave null for the same field.
-  // Review pass 6: an id as the core writes one, in lower case. The pattern took capitals, and the line looks an id
-  // up as written, so a showing thought that is Result 2 was named by its id, and one this very result supersedes
-  // read as superseded by an id.
-  const id = (v: unknown): v is string => typeof v === "string" && UUID_AS_SENT.test(v);
-  if (typeof by !== "object" || by === null || !id(by.id) || !(by.supersededBy == null || id(by.supersededBy))) return false;
-  // …and the half the value gives without the line reading it: the part's own id, which of the pair the showing
-  // thought is, and the two times and the trust as texts or none. They rode into the value as sent, where the reply's
-  // guard holds a text by its key's name and lets a number or an object through (a part's `id: 5`; `otherIs` of a
-  // third word).
-  const textOrNone = (v: unknown) => v == null || typeof v === "string";
-  return id(m.id) && (m.otherIs === "older" || m.otherIs === "newer") && textOrNone(m.acceptedAt) && textOrNone(by.created_at) && textOrNone(by.trust);
+const partIdAsSent = (v: unknown): v is string => typeof v === "string" && UUID_AS_SENT.test(v);
+/** A time or a trust as a part carries one: a text, or none. */
+const partTextOrNone = (v: unknown): boolean => v == null || typeof v === "string";
+/**
+ * A part as a REST core sends one, clause by clause, each named by the field it asks: the one reading of a part off
+ * the wire, from which both replies' guards are made (partGuard). SMD-4854: the pages' guard and the validity
+ * reply's typed the same clauses twice, and three rules each reached the second copy a pass or two late (the time a
+ * text or none, an id an id in lower case, and the list's rule below, partsRead). A clause here is asked by both
+ * unless a guard names its field as one it leaves out.
+ *
+ * PR 3c-2's review pass 4: a part was taken on its statement and its `by` alone. The line read the flags by truth
+ * and printed the ids as they came, so a part of another core's shape printed a mark it does not have ("its text no
+ * longer holds the words", for a part with no such flag), "shown by ID undefined" with no note, or threw for the
+ * whole page; the note and the value read the same flags by `=== true` and disagreed with the line. Its pass 6: and
+ * the half the value gives without the line reading it, the part's own id, which of the pair the showing thought is,
+ * and the two times and the trust as texts or none. They rode into the value as sent (a part's `id: 5`; `otherIs` of
+ * a third word). The validity reply's PR 3c-3 asked the time first (its pass 4), and each id an id (its pass 6).
+ *
+ * Neither guard asks the group: each reply reads it through the list of groups (partGroupOf, settledSaid).
+ */
+const PART_CLAUSES = {
+  id: partIdAsSent,
+  word: (v: unknown) => typeof v === "string",
+  statement: (v: unknown) => typeof v === "string",
+  otherIs: (v: unknown) => v === "older" || v === "newer",
+  acceptedAt: partTextOrNone,
+  editedSince: (v: unknown) => typeof v === "boolean",
+  shownByInText: (v: unknown) => typeof v === "boolean",
+} satisfies { [F in keyof SettledMark]?: (v: unknown) => boolean };
+/** The thought that shows a part, clause by clause as PART_CLAUSES: an object, with an id for its id. */
+const PART_BY_CLAUSES = {
+  id: partIdAsSent,
+  supersededBy: (v: unknown) => v == null || partIdAsSent(v),
+  trust: partTextOrNone,
+  created_at: partTextOrNone,
+} satisfies { [F in keyof SettledMark["by"]]?: (v: unknown) => boolean };
+type PartField = keyof typeof PART_CLAUSES;
+type PartByField = keyof typeof PART_BY_CLAUSES;
+/**
+ * A guard of a part made from the one list of clauses: every clause but the fields `leaves` names, of the part and
+ * of the thought that shows it. A clause added to the list, or a rule added to one, reaches every guard from the one
+ * edit; a guard that does not ask it says so here by name.
+ */
+const partGuard = <P,>(leaves: { part: readonly PartField[]; by: readonly PartByField[] }) => {
+  const part = (Object.keys(PART_CLAUSES) as PartField[]).filter((f) => !leaves.part.includes(f));
+  const by = (Object.keys(PART_BY_CLAUSES) as PartByField[]).filter((f) => !leaves.by.includes(f));
+  return (p: unknown): p is P => {
+    if (typeof p !== "object" || p === null) return false;
+    const m = p as Record<string, unknown>, b = m.by as Record<string, unknown> | null | undefined;
+    return typeof b === "object" && b !== null && part.every((f) => PART_CLAUSES[f](m[f])) && by.every((f) => PART_BY_CLAUSES[f](b[f]));
+  };
 };
+/**
+ * A part as a page reads one off the wire: everything its line, its marks and the notes read of it, and the half its
+ * value gives as sent; fetch's guard asks this and the words of the thought that shows it (isSettledShown). Every
+ * clause but the writer's word, which no page's line prints and a page's value reads through the list of words
+ * (oneOf PART_WORDS): asking it would make a part not read on a page that reads it now.
+ */
+const isSettledMark = partGuard<SettledMark>({ part: ["word"], by: [] });
+/**
+ * A part of the validity read's mark as its line reads one (SMD-4446 PR 3c-3): a page's part less its statement,
+ * with the id alone of the thought that shows it (validity.ts, ValidityPart), so every clause but those. Its line
+ * prints the writer's word, so the word is asked. Such a part makes the mark a shape this server does not read, as
+ * on a page.
+ */
+const isValidityPart = partGuard<ValidityPart>({ part: ["statement"], by: ["supersededBy", "trust", "created_at"] });
 /**
  * How many more parts stand than a result shows, as the reply reads it: a whole number from none up, and none where
  * the core sent no count. Anything else is null, and the result's parts are then not read (review pass 4: the count
@@ -439,6 +486,15 @@ const isSettledMark = (p: unknown): p is SettledMark => {
 const settledMoreRead = (more: unknown): number | null => (more === undefined ? 0 : typeof more === "number" && Number.isSafeInteger(more) && more >= 0 ? more : null);
 /** What settledRead gives where a result's parts are read: the parts, and the count of the rest. */
 type SettledReading = { parts: readonly SettledMark[]; more: number };
+/**
+ * A list of parts with a count of the rest, as both replies read one: every element a part by the reply's guard,
+ * the count a count (`more`, null where the reply read none), and no count of more beside no part. The parts and the
+ * count, else null, not read. SMD-4854: the validity reply's reading typed these again, and the last rule reached it
+ * a pass late (PR 3c-2's review pass 6, PR 3c-3's pass 7). What each reply reads beside it is its own: settledRead's
+ * absent field and absent count, markRead's absent count and its causes of a mark not read.
+ */
+const partsRead = <P,>(settled: unknown, more: number | null, isPart: (p: unknown) => p is P): { parts: P[]; more: number } | null =>
+  Array.isArray(settled) && settled.every(isPart) && more !== null && !(settled.length === 0 && more > 0) ? { parts: settled, more } : null;
 /**
  * A result's `settled` as the reply reads it, for its line, its notes and its value alike: the parts, where every one
  * is a part (isSettledMark) and the count of the rest is a count; undefined where the core sent no field, an older
@@ -459,12 +515,10 @@ type SettledReading = { parts: readonly SettledMark[]; more: number };
  * which keeps one part a hit (core/plan.ts's HIT_LABELS.settled, which test-server [37] pins). A budget that kept
  * none would send `settled: []` beside the count of what it left out, from a core of this very build, and this rule
  * would answer it with the note for a core of another build: a change of that budget changes this rule with it.
+ * The list's rules are partsRead's, which the validity reply reads by too (SMD-4854).
  */
-const settledRead = (h: { settled?: unknown; settledMore?: unknown }): SettledReading | null | undefined => {
-  if (h.settled === undefined) return undefined;
-  const more = settledMoreRead(h.settledMore);
-  return Array.isArray(h.settled) && h.settled.every(isSettledMark) && more !== null && !(h.settled.length === 0 && more > 0) ? { parts: h.settled, more } : null;
-};
+const settledRead = (h: { settled?: unknown; settledMore?: unknown }): SettledReading | null | undefined =>
+  h.settled === undefined ? undefined : partsRead(h.settled, settledMoreRead(h.settledMore), isSettledMark);
 /**
  * A result's settled parts as a typed field (SMD-4446 PR 3c-2): each part's id, group and word, which of its pair the
  * thought that shows it is, that thought's id, trust, time and superseding thought, when the part was accepted and
@@ -5696,22 +5750,11 @@ const TEXT_RECORDS = 3;
 const newestFirst = (rs: ValidityRecord[]): ValidityRecord[] =>
   [...rs].sort((a, b) => (a.at == null ? 0 : 1) - (b.at == null ? 0 : 1) || String(b.at ?? "").localeCompare(String(a.at ?? "")));
 const orphanCount = (t: ValidityFound): number => t.freshness.records.filter((r) => r.state === "orphaned").length;
-/**
- * A part of the mark as its line reads one: its id, its word, which of the pair the other thought is and that
- * thought's id, when it was accepted (a text, or none), and its two flags. Review pass 4: the time was not asked, and
- * the line printed it, so one that was a number or an object printed as one under a count that said the mark was read.
- * Review pass 6: each id is asked to be an id as a core writes one, by the pattern the pages' guard asks theirs by
- * since PR 3c-2's sixth pass. A text was enough: an empty one printed "shown by , the newer of the pair" under a
- * count that said the mark was read, and free text printed its first 80 characters as an id. Such a part makes the
- * mark a shape this server does not read, as on a page.
- */
-const isValidityPart = (p: unknown): p is ValidityPart => {
-  const m = p as { id?: unknown; word?: unknown; otherIs?: unknown; by?: { id?: unknown } | null; acceptedAt?: unknown; editedSince?: unknown; shownByInText?: unknown } | null;
-  const id = (x: unknown): x is string => typeof x === "string" && UUID_AS_SENT.test(x);
-  return typeof m === "object" && m !== null && id(m.id) && typeof m.word === "string" && (m.otherIs === "older" || m.otherIs === "newer")
-    && typeof m.by === "object" && m.by !== null && id(m.by.id) && (m.acceptedAt == null || typeof m.acceptedAt === "string")
-    && typeof m.editedSince === "boolean" && typeof m.shownByInText === "boolean";
-};
+// A part of the mark is read by isValidityPart, made from the pages' clauses (PART_CLAUSES, SMD-4854). Review pass 4:
+// the time was not asked, and the line printed it, so one that was a number or an object printed as one under a count
+// that said the mark was read. Review pass 6: each id is asked to be an id as a core writes one. A text was enough: an
+// empty one printed "shown by , the newer of the pair" under a count that said the mark was read, and free text
+// printed its first 80 characters as an id.
 /**
  * Why a found thought's mark was not read: the causes the core names (validity.ts's MarkUnread), and three only the
  * reply can tell: `read`, a value that names no cause; `older_core`; `shape`. Each has a note of its own, below,
@@ -5747,10 +5790,12 @@ const markRead = (t: ValidityFound, said: unknown): MarkReading => {
   // again). An absent one is no count here, where a page reads it as none: this release's core always sends it.
   const more = v.settledMore === undefined ? null : settledMoreRead(v.settledMore);
   // Review pass 7: a count beside no part is not read, by the clause the pages' reading has for it since PR 3c-2's
-  // sixth pass (settledRead). `settled: []` beside `settledMore: 2`, from a core or a database function of another
-  // build, printed "partly settled (2 parts)" and a line for two more of which the value lists none, where a page
-  // and fetch say the same pair was sent in a form this server does not read. It gets the note for a shape.
-  if (Array.isArray(v.settled) && v.settled.every(isValidityPart) && more !== null && !(v.settled.length === 0 && more > 0)) return { parts: v.settled, more };
+  // sixth pass. `settled: []` beside `settledMore: 2`, from a core or a database function of another build, printed
+  // "partly settled (2 parts)" and a line for two more of which the value lists none, where a page and fetch say the
+  // same pair was sent in a form this server does not read. It gets the note for a shape. The list is read by the
+  // pages' one reading of it (partsRead, SMD-4854), which held that clause a second time here.
+  const read = partsRead(v.settled, more, isValidityPart);
+  if (read) return read;
   const role: MarkCause[] = t.unread.includes("part") ? ["role"] : [];
   if (v.settled === undefined) return { unread: [...role, "settledMore" in v ? "no_mark" : "older_core"] };
   if (v.settled === null) return { unread: role.length ? role : [(Array.isArray(said) ? MARK_READ_FAILED.find((c) => said.includes(c)) : undefined) ?? "read"] };
@@ -5784,7 +5829,7 @@ const validityPartLine = (p: ValidityPart): string => {
   // the time, where the first read as the showing thought's edit. Each by the pages' own function for it.
   const own = settledOwnMark(p), by = settledByMarks(p);
   // The time on one line (review pass 4: printed as it came, so a line break in it, from a core of another release,
-  // began a line that read as another thought's). The two ids are ids since review pass 6 (isValidityPart), and are
+  // began a line that read as another thought's). The two ids are ids since review pass 6 (partIdAsSent), and are
   // cut as the time is all the same.
   return `  - settled part ${snipText(p.id, 80)}: a statement of it ${settledSaid(p.group)} (the writer's word: ${snipText(p.word, 40)})${own ? ` (${own})` : ""}, shown by ${snipText(p.by.id, 80)}${by ? ` (${by})` : ""}, the ${p.otherIs} of the pair`
     + `${p.acceptedAt ? `, accepted ${snipText(p.acceptedAt, 80)}` : ""}`;
