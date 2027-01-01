@@ -516,6 +516,23 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 			&& pages[0].first === null && pages[1].first === START && pages[2].first === START,
 		`the proposals page: from the first page of 60 proposals, Next follows the core's cursor with the same status and lineage, each proposal listed once in the listing's order, in pages of 25, 25 and 10, how many more follow said beside Next, the last page with no Next, and First page on a page past a cursor (${pages.map((p) => `${p.ids.length}${p.threw ? ` threw ${p.threw}` : ''}`).join(', ')}; ${pages.map((p) => p.remaining ?? 'none').join(' | ')})`);
 
+	// SMD-5237: a proposal's reason is the judge's or the pass's writer's, who was asked about THOUGHT A, the older, and
+	// THOUGHT B, the newer; each side's first line names its letter beside its label, as the listing's reply does
+	// (render.ts's sideName, through $lib/parts's sideNamed), the newer side first and the one that stands said after it.
+	{
+		const sideLines = (html: string) => [...html.matchAll(/<div class="text-text-muted">((?:newer|older)[^<]*)<\/div>/g)].map((m) => unescaped(m[1]).replace(/\s+/g, ' ').trim());
+		const first = await shown(START);
+		const lines = sideLines(first.html);
+		const stood = await shown(START, (op, input) => {
+			const r = listing(op, input) as { status: number; body: { proposals: Record<string, unknown>[] } };
+			return { ...r, body: { ...r.body, proposals: r.body.proposals.slice(0, 1).map((p) => ({ ...p, status: 'accepted', reviewedAt: AT, supersedingId: (p.older as { id: string }).id })) } };
+		});
+		const stoodLines = sideLines(stood.html);
+		assert(!first.threw && lines.length === 50 && lines.every((l, i) => l.startsWith(i % 2 === 0 ? 'newer (B) · ' : 'older (A) · '))
+				&& !stood.threw && stoodLines.length === 2 && stoodLines[0].startsWith('newer (B) · ') && stoodLines[1].startsWith('older (A) — stands · '),
+			`the proposals page: each side's first line names its letter beside its label, newer (B) then older (A), on every row, and the side that stands says so after its letter (${lines.length} lines: ${lines.slice(0, 2).join(' | ')}; ${stoodLines.join(' | ')}${first.threw || stood.threw})`);
+	}
+
 	// The second Verify item, offline: the status changed in an address that keeps its cursor is the core's
 	// REFUSED_CURSOR, said with the first page of the filters the address asks for, not the error page; an altered cursor
 	// is said as one the brain does not read.

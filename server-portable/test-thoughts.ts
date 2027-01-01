@@ -171,8 +171,8 @@ console.log("\n[5c] A reply's day is the UTC date of the instant, whatever the s
   assert(said.every((s) => s.days.join() === "2026-12-14,2026-12-13" && s.title === "2026-12-14 - x"),
          `each instant's day is its UTC date in every zone (${said.map((s) => s.days.join(" ")).join("; ")})`);
   assert(decidedAt === AT && lines[0].startsWith(`1. [accepted ${decidedAt.slice(0, 10)}] `)
-      && lines.includes(`   older [${THEN.slice(0, 10)}] holds the statement: no longer in its text: «s»`)
-      && lines.includes(`   newer [${AT.slice(0, 10)}] shows it: no longer in its text: «t»`)
+      && lines.includes(`   older (A) [${THEN.slice(0, 10)}] holds the statement: no longer in its text: «s»`)
+      && lines.includes(`   newer (B) [${AT.slice(0, 10)}] shows it: no longer in its text: «t»`)
       && lines.some((l) => l.endsWith(` — judged by consolidate:a+b@p4d6 on ${THEN.slice(0, 10)}`)),
          `a settled part's block gives each day as the date part of the instant's ISO time, its decision's as its own decided at: line's (${lines[0]})`);
   assert(said.every((s) => s.block === utc.block),

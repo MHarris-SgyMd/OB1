@@ -1151,6 +1151,18 @@ export const partWaits = (p: SettledPart): boolean =>
 export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for.";
 
 /**
+ * The letter each side of a pair had in the pass's prompts, which name the older thought THOUGHT A and the newer
+ * THOUGHT B (consolidate.ts's CONSOLIDATE_PROMPT, consolidate-decide.ts's writer prompts). A reason is the writer's
+ * own sentence and names its thoughts by letter, and the listings call the sides older and newer: each side's line
+ * says its letter beside its name (SMD-5237, the maintainer's choice of 2026-12-30), so a reason reads the same
+ * whichever thought holds the statement. The reason itself is printed as it was judged. The dashboard's lib keeps a
+ * copy for its two pages (PART_SIDE_LETTER), which test-server [40] holds to this.
+ */
+export const SIDE_LETTER = { older: "A", newer: "B" } as const;
+/** A side's name on its line in every listing of a pair's two thoughts: `older (A)`, `newer (B)`. */
+export const sideName = (label: "older" | "newer"): string => `${label} (${SIDE_LETTER[label]})`;
+
+/**
  * The label a part's reason stands behind: `reason`, and where a thought of the pair is outside text (`trust:
  * ingested`), that said before the reason. A reason is the pass's writer's words, written after it read both
  * thoughts, and a writer says why by repeating what a thought says. The block prints it on its second line, above
@@ -1208,7 +1220,9 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     const holds = holderOf(p) === label;
     const head = headShown(s.head, s.headMore);
     const notice = ingestedNotice({ trust: s.trust });
-    const first = `${indent}   ${label} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""}`;
+    // The side's letter beside its name (sideName, SMD-5237): the reason above names the thoughts by the letters the
+    // writer was asked about.
+    const first = `${indent}   ${sideName(label)} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""}`;
     const quote = `${holds ? "holds the statement" : "shows it"}: ${partQuoteText(sideQuote(p, label))}`;
     return [
       ...(notice ? [`${first} ${notice}`, `${indent}      ${quote}`] : [`${first} ${quote}`]),
@@ -2331,7 +2345,8 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
     // of its own, so no line of it is an `ID:` line.
     const side = (label: "newer" | "older", s: ProposalSide) => {
       const notice = s.writer ? ingestedNotice({ trust: s.writer.trust }) : null;
-      const head = `   ${label} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""}`;
+      // SMD-5237: the judge's or writer's reason names the thoughts by the prompt's letters, so each side says its own.
+      const head = `   ${sideName(label)} [${day(s.created_at)}]${s.edited ? " (edited since judged)" : ""}`;
       return `\n${notice ? `${head} ${notice}\n      text: ${snip(s.content)}` : `${head}: ${snip(s.content)}`}\n      ID: ${s.id}` +
         (s.writer ? `\n      ${proposalWriterLine(s.writer)}` : "") +
         (s.supersededBy ? `\n      ${supersededLine(s.supersededBy)}` : "") +
@@ -2400,6 +2415,14 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
 /** What decides a part, said under the listing's first line since the decision shipped (SMD-4446 PR 3b-2): the tool and what it takes from this page. */
 export const PARTS_DECIDED_BY = "review_settled_part, a write key's tool, decides one: it takes the part's id (its `part` line's, not an `ID:` line's), its status here as was and, for a decided part, its `decided at:` time as was_at.";
 export const PARTS_ARE = "Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought";
+/**
+ * A parts page's count, first on its first line, the CLI's --parts and the tool's reply alike (SMD-5237): the page's,
+ * and where more follow, of how many the listing counted from the page's first part on: on a first page the
+ * selection's total ("3 of 83 pending settled part(s)"), past a cursor the parts past it, as the line goes on to say.
+ * The count is the listing's own `remaining`: no query is added for it. Where none follow, the page's count is that
+ * total. Until SMD-5237 the reply's line counted the page alone, and the total waited at its foot ("80 more follow").
+ */
+export const partsCount = (shown: number, remaining: number): string => (remaining > 0 ? `${shown} of ${shown + remaining}` : `${shown}`);
 
 /**
  * list_settled_parts: per part its ids, status, holder, word and group, dates and the pass that judged it, whether
@@ -2456,7 +2479,7 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
     // What WAITS means, once a page that shows a waiting part (review pass 2: every waiting part's block carried the
     // sentence, a fifth of a stale page's text at the default ten).
     const waits = parts.some(partWaits) ? ` ${PARTS_WAIT_KEY}` : "";
-    return `${parts.length} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. ${PARTS_DECIDED_BY}${waits}\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${nextPageLine(cursor, remaining)}`;
+    return `${partsCount(parts.length, remaining)} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. ${PARTS_DECIDED_BY}${waits}\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${nextPageLine(cursor, remaining)}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "filters" && r.made && r.made.list === "parts"
       ? `Refused: that cursor was made with \`status: ${r.made.status}\`${r.made.judgeKey === null ? " and no other filter" : `, \`judge_key: ${judgeKeyText(r.made.judgeKey)}\``} — pass the same filters with it, or leave out \`after\` to start the list again.`
