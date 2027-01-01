@@ -277,7 +277,9 @@ type Outcome = { ok: true; value: unknown } | { ok: false; refusal: Refusal } | 
  * capture's STORE_UNAVAILABLE — as the error its message names, so the tool's
  * fault words say it as they always have. Anything else (a refusal of the
  * key mid-call, an input the client answered itself) is a fault naming its
- * code. No success carries a refusal since SMD-3153 took the 201 that did.
+ * code — a tool's call asks refusedBeforeSending first, so it says the last
+ * as the input refusal it is (SMD-5316); a keyed route still has it as a
+ * fault. No success carries a refusal since SMD-3153 took the 201 that did.
  */
 export function outcomeOf(a: Answer): Outcome {
   if (a.ok) return { ok: true, value: a.body };
@@ -288,6 +290,23 @@ export function outcomeOf(a: Answer): Outcome {
   if ((body.code === "FAILED" || body.code === "STORE_UNAVAILABLE") && typeof body.message === "string") return { fault: new Error(body.message) };
   if (body.code === "REFUSED_INPUT" && body.issues?.length) return { fault: new Error(body.issues.map((i) => `${i.path || "input"}: ${i.message}`).join("; ")) };
   return { fault: new Error(`the REST core answered ${a.status}${codeWord(body.code) ? ` ${codeWord(body.code)}` : ""}`) };
+}
+
+/**
+ * An input the REST client refused before it sent anything (its refusedHere: `sent: false`): its issues, or null
+ * for any other answer. A value no URL can carry — `.`, `..` or an empty id in a route's path, a lone surrogate in a
+ * query — is the caller's input refused, said as an input refusal the REST core carries back is, not as a fault
+ * (SMD-5316): `isError`, the code REFUSED_INPUT, each issue naming its argument, and the call's line `refused`. A
+ * core tool says it by render.ts's renderUnsentInput, whose value guard holds as it holds every core refusal's; a
+ * plugin tool by renderPluginUnsentInput, the facts whole as renderPlugin carries a plugin's. Both registrations
+ * below ask it of every answer, so every tool whose route has an id in its path, a plugin's and a tool added later
+ * included, is answered so, with no refinement on any tool's schema.
+ */
+function refusedBeforeSending(a: Answer): { path: string; message: string }[] | null {
+  if (a.sent || a.ok) return null;
+  const body = (a.body ?? {}) as { code?: unknown; issues?: unknown };
+  if (body.code !== "REFUSED_INPUT" || !Array.isArray(body.issues) || body.issues.length === 0) return null;
+  return (body.issues as { path?: unknown; message?: unknown }[]).map((i) => ({ path: String(i.path ?? ""), message: String(i.message ?? "") }));
 }
 
 /** Two calls of one request under one JSON-RPC id: which arguments are whose cannot be told (review pass 3). */
@@ -545,7 +564,10 @@ function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller
       // session hook reads (review pass 1: a throw past it reached the SDK as an
       // uncoded error).
       try {
-        let outcome = outcomeOf(await rest.call(name as never, input, credOf(caller)));
+        const answered = await rest.call(name as never, input, credOf(caller));
+        const unsent = refusedBeforeSending(answered);
+        if (unsent) return ended(say.renderUnsentInput(unsent), "refused", span);
+        let outcome = outcomeOf(answered);
         if ("fault" in outcome) return faulted(outcome.fault, () => words.fault((outcome as { fault: Error }).fault, input), span);
         if (name === "scan_thoughts" && outcome.ok) {
           // The handle's links under this server's endpoint, as atEndpoint puts them (jobs.ts): its /jobs routes, not the REST core's /v1/jobs.
@@ -576,7 +598,10 @@ function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller
         // Never the SDK's parse in its place, which the REST core would parse again (review pass 4: a body the SDK read and this server did not).
         if (!given) return faulted(null, () => say.failed(new Error(`this server could not read the arguments of call ${id} from its request`)), span);
         const sent = Object.fromEntries(Object.entries(given).filter(([field]) => Object.hasOwn(op.shape, field)));
-        const outcome = outcomeOf(await rest.callPath(op.method, op.path, sent, credOf(caller)));
+        const answered = await rest.callPath(op.method, op.path, sent, credOf(caller));
+        const unsent = refusedBeforeSending(answered);
+        if (unsent) return ended(say.renderPluginUnsentInput(unsent), "refused", span);
+        const outcome = outcomeOf(answered);
         if ("fault" in outcome) return faulted(outcome.fault, () => say.failed(outcome.fault), span);
         const reply = say.renderPlugin(outcome as never);
         return ended(reply, reply.isError ? "refused" : "ok", span);

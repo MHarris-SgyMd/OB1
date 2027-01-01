@@ -10021,6 +10021,15 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
       && / an operator decided override finding 4444\S+ \(rejected\) at these same levels, so it is not raised again until a level changes\.$/.test(held)
       && / Override finding 4444\S+ no longer holds \(no agent's level is outvoted by the source's now\), so it is moot\.$/.test(ended),
     `set_priority and clear_priority say the override step: opened, pending, held back by a decision, moot (${opened.slice(-120)} | ${ended.slice(-90)})`);
+  // SMD-5445: the two steps the row above reads no words of, each its own row, so a render that drops either fails it
+  // by name. Reopened is the earlier moot finding open again (the same id); refreshed is a pending one whose
+  // statements moved, rewritten and still pending. Each names review_priority_finding, as found and unchanged do.
+  const reopened = words({ id: F172, status: "pending", step: "reopened" });
+  assert(/ An agent's level here differs from the source's, which wins: override finding 4444\S+ is open again, and an operator can accept it with review_priority_finding \(stating the level\), or reject it\.$/.test(reopened),
+    `set_priority says a reopened override finding is open again and names review_priority_finding (${reopened.slice(-150)})`);
+  const refreshed = words({ id: F172, status: "pending", step: "refreshed" });
+  assert(/ An agent's level here differs from the source's, which wins: override finding 4444\S+ stays pending, and an operator can accept it with review_priority_finding \(stating the level\), or reject it\.$/.test(refreshed),
+    `set_priority says a refreshed override finding stays pending and names review_priority_finding (${refreshed.slice(-150)})`);
   assert(!/override|review_priority_finding/i.test(quiet) && !/override/i.test(text(capture)),
     `no word of an override where the value holds none (${quiet.slice(-60)})`);
   // 136 (SMD-3711): a statement closed when its item was deleted is read, and said so in a history; a close reason no
