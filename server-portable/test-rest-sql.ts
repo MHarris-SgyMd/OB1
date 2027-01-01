@@ -5533,13 +5533,12 @@ console.log("\n[28d] The eligible mode through both doors (SMD-3900 PR 3): a fix
       `a ranked search the mode emptied read its window's priorities (read 1, as leftOut's) and kept none, its leftOut the one superseded thought (${JSON.stringify(ep)} ${JSON.stringify(el)})`);
 
     // fetch takes no mode (the maintainer, 2026-12-21): it keeps ChatGPT's exact shape. REST refuses `eligible` by the
-    // input's own rule; MCP, whose tool lists `id` alone, drops an argument it does not list, and answers no verdict.
-    // revalidate gives a thought's verdict.
+    // input's own rule, and MCP, whose tool lists `id` alone, refuses it too, naming it, as every tool refuses an argument
+    // its schema does not name (SMD-5564: it was dropped, and the read answered). revalidate gives a thought's verdict.
     const fetchMode = await rest("GET", `/v1/thoughts/${old}?eligible=true`, undefined, KEYS.reader);
     const mcpFetch = await mcp("fetch", { id: old, eligible: true }, KEYS.reader);
-    const mcpValue = JSON.parse(mcpFetch.text) as Record<string, unknown>;
-    assert(fetchMode.status === 400 && fetchMode.body.code === "REFUSED_INPUT" && !mcpFetch.isError && mcpValue.id === old && !("eligibility" in mcpValue) && !String(mcpValue.title).includes("fit to act on"),
-      `fetch keeps ChatGPT's exact shape: \`eligible\` refused over REST (400 REFUSED_INPUT), dropped over MCP with no verdict (${fetchMode.status} ${String(fetchMode.body.code)}, ${mcpFetch.isError} ${Object.keys(mcpValue).join(",")})`);
+    assert(fetchMode.status === 400 && fetchMode.body.code === "REFUSED_INPUT" && mcpFetch.isError && /^Input validation error/.test(mcpFetch.text) && mcpFetch.text.includes('Unrecognized key: "eligible"') && !mcpFetch.text.includes("fit to act on"),
+      `fetch keeps ChatGPT's exact shape: \`eligible\` refused over REST (400 REFUSED_INPUT) and over MCP, naming it, with no verdict (${fetchMode.status} ${String(fetchMode.body.code)}, ${mcpFetch.isError} ${mcpFetch.text.slice(0, 120)})`);
 
     // Over MCP: the line and the value, the same count as REST's.
     const viaMcp = await mcp("list_thoughts", { has_metadata: "c28d", limit: 50, eligible: true }, KEYS.reader);

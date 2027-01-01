@@ -127,6 +127,17 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   whole, as `renderPlugin` does. Both registrations, the core tools' and the plugin
   tools', answer it this way, so every tool with an id in its route's path does.
 
+  An argument a tool's schema does not name is refused, naming it (SMD-5564), as the
+  REST core refuses it in a body or a query. Handed a raw shape, the SDK makes a plain
+  object of it, which drops such an argument unread, so a misspelt filter or pin, or an
+  argument meant for another tool, answered as if it had not been sent. `app.ts` hands
+  the SDK `z.object(shape).strict()` instead (`closedInput`), the expression the REST
+  core holds its input to. That happens in the one registration every tool goes
+  through, a plugin's included. The reply is the SDK's input refusal
+  (`Input validation error: … Unrecognized key: "tpye"`), and the REST core's
+  `REFUSED_INPUT` has the same words. Nothing is sent. tools/list's schemas say
+  `additionalProperties: false`, as the REST core's OpenAPI document does.
+
   A forwarded capture is answered the whole value, whatever the key's scope, so a
   capture-only key's capture is said as `index.ts` said it. A reply `render.ts` cannot
   say is the tool's fault, coded, never the SDK's uncoded error. tools/list keeps
@@ -140,7 +151,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
 - **Plugin tools** (SMD-2310). The entry reads `OB1_PLUGINS` as the REST core does, for
   each enabled plugin's operations: their names, schemas and routes. An operation is
   a tool, `<plugin>_<operation>`, after the core's, where whoami names it among the
-  caller's operations. The SDK holds its input and answer to the manifest's schemas;
+  caller's operations. The SDK holds its input and answer to the manifest's schemas,
+  the input strict as the core tools' is;
   the arguments its client sent go to its route through `rest-client`'s `callPath`, for
   the REST core to parse once as `index.ts`'s SDK did (none is `{}`; two calls of a
   batch under one id are refused, their arguments no one's to pick), and its answer is
