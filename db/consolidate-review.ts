@@ -47,13 +47,13 @@ import { isDecideKey, pairHoldsPartSql, PARTS_LISTING_HINT, PARTS_STORE_SQL, typ
 import { type JevConfig } from "../server-portable/jev.ts";
 import { staleStandings, staleStandingsText, staleStandingText, PASS_SETTLED_PREFIX, STALE_STANDING_ROWS_SQL, STALE_WHY, type StaleStandingRow } from "../server-portable/consolidate.ts";
 import { actorPayload, isoDay, normaliseProposal, timeCastFailed, withWriters, WRITERS_MISSING, type ProposalSide } from "../server-portable/store.ts";
-import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/proposal-review.ts";
+import { listedReviewer, reviewersOf, reviewProposal } from "../server-portable/proposal-review.ts";
 import { PART_REVIEW_MISSING, reviewPart } from "../server-portable/part-review.ts";
 import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
-import { ingestedNotice, lapsesLine, nameShown, partBlock, partWriterWhy, reviewerText as partReviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalVerdictWords, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { describeHolder, leaseHolders } from "./lease.ts";
 import { type Writer } from "./cli.ts";
 import { printFailures } from "./claim-loop.ts";
@@ -199,31 +199,15 @@ export const snippet = (s: string, n = 160) => snipText(s, n);
 // 1970-01-01 on a NULL created_at and THREW on an infinity-dated one, taking
 // the whole listing down.
 export const day = (d: Stamp) => isoDay(d) ?? "undated";
-export const verdictPhrase = (v: string) =>
-  v === "newer_supersedes_older" ? "the NEWER thought supersedes the older"
-  : v === "older_supersedes_newer" ? "the OLDER thought supersedes the newer"
-  : "one is out of date, which not stated";
+// A verdict in the replies' one table's words, the side in capitals, and one outside the store's three said to be a
+// verdict this server does not know (SMD-4826: an else-chain here read any other word as the conflict with no direction).
+export const verdictPhrase = (v: unknown) => proposalVerdictWords(v, true);
 
 export const SHORT_OF_114 = "this brain is short of migration 114 (cd db && bun migrate.ts --url <url>)";
-/**
- * SMD-2608: a decided row's reviewer — the key's name and its kind (the
- * kind it had when it decided, else the registry's now, said so), a
- * decision with no agent said so, and none recorded said so. The name
- * through the replies' cleaner: a key's name is the operator's, but one line.
- */
-export const reviewerText = (r: Reviewer | undefined): string => {
-  const kind = (k: Reviewer) => k.kind ?? (k.kindNow ? `${k.kindNow} — classified after it decided` : "a key the registry has not classified");
-  // A name that shows nothing names nobody, by the replies' own reading of a name (render.ts's nameShown). SMD-4446
-  // PR 3a-1, review pass 5: the raw name was tested here, so a decision under a name of white space printed
-  // "decided by: , no agent id recorded" from this door alone, once pass 4 had mended the replies' line. Review
-  // pass 6: pass 5 wrote the rule out here, and the replies still asked whether the cleaned name was empty, so a
-  // name of a zero-width space alone was nobody at this door and a name to list_supersession_proposals.
-  const name = nameShown(r?.name);
-  return r && name && r.agentId ? `${name} (${kind(r)})`
-    : name ? `${name}, no agent id recorded (run with no key, or a key that did not resolve)`
-    : r?.agentId ? `agent ${r.agentId} (${kind(r)}), no name`
-    : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
-};
+// SMD-2608: a decided row's reviewer is said by render.ts's reviewerText, the replies' sentence, in its form for a
+// proposal (SMD-4825: this file held a copy of its own, older than the replies', so --list said "op-key (operator)"
+// where --parts and the tool said "op-key, operator"; SMD-4446 PR 3a-1's review passes 5 and 6 had given the two the
+// one reading of a name, nameShown, and nothing else).
 
 export async function printList(ctx: ReviewContext, status: string | undefined, limit = 50): Promise<number> {
   const { sql, job: JOB, out, key: KEY, after: AFTER } = ctx;
@@ -313,7 +297,8 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
     out(sideLines("older", np.older, p.older_created_at));
     // The key through the replies' cleaner: a recorded one holding a newline starts no line of its own (review pass 2).
     out(`     proposal ${p.id}  cosine ${p.similarity === null ? "?" : Number(p.similarity).toFixed(3)}  judged by ${judgeKeyText(p.judge_key)} on ${day(p.judged_at)}`);
-    if (reviewers !== "no-114" && decided(p)) out(`     decided by: ${reviewerText(reviewers.get(p.id))}`);
+    // The row's reviewer as the tool's listing gives it (listedReviewer), so the two print one row in the same words (SMD-4825).
+    if (reviewers !== "no-114" && decided(p)) out(`     decided by: ${reviewerText(listedReviewer(reviewers.get(p.id)))}`);
     // 070: a lineage pair — one side derived from the other — is never
     // proposed since 066; a row standing on one is said so, with the reject
     // while the row is the reviewer's.
@@ -845,7 +830,8 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
         out(`  rejected ${id}${res.cleared ? `: the supersedes pointer this proposal had set is cleared` : ""}`);
       }
       // SMD-2608: what the row records as its reviewer — a brain short of 114 records none, said so.
-      out(res.reviewer === "no-114" ? `  the ${decision} records no reviewer on the row: ${SHORT_OF_114}` : `  decided by: ${reviewerText(res.reviewer ?? undefined)}`);
+      // In the replies' sentence, its form for a proposal (SMD-4825).
+      out(res.reviewer === "no-114" ? `  the ${decision} records no reviewer on the row: ${SHORT_OF_114}` : `  decided by: ${reviewerText(res.reviewer ?? null)}`);
     } else {
       code = 1;
       const why: Record<string, string> = {
@@ -961,9 +947,10 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
         ? `  accepted part ${id}${res.was === "rejected" ? ", which was rejected" : res.was === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written${res.forced ? " (forced over a text edited since the part was judged, which the part records)" : ""}${res.writerForced ? ` (forced over who wrote the ${res.writerForced.shownBy} thought, whose words show the part settled: ${partWriterWhy(res.writerForced)}; the part's row does not record that)` : ""}`
         : `  rejected part ${id}${res.was === "accepted" ? ", which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared" : res.was === "stale" ? ", which was stale" : ""}`);
       // Who the row records, in the listing's words, and for a name with no agent this door's cause, as a
-      // proposal's decision says it here (reviewerText above). Review pass 1: the line gave none.
-      const by = partReviewerText(res.reviewer, undefined, "part");
-      out(`  decided by: ${by}${by.endsWith(", no agent id recorded") ? " (run with no key, or a key that did not resolve)" : ""}`);
+      // proposal's decision says it here (reviewerText, NO_AGENT_CAUSE: the replies' sentence since SMD-4825).
+      // Review pass 1: the line gave none.
+      const by = reviewerText(res.reviewer, undefined, "part");
+      out(`  decided by: ${by}${by.endsWith(", no agent id recorded") ? ` (${NO_AGENT_CAUSE})` : ""}`);
       out(`  to decide it again: --was ${res.status} --was-at ${res.reviewedAt}`);
     } else {
       code = 1;

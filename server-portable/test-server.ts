@@ -997,9 +997,12 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   let partsAnswer: Record<string, unknown> = { pending: 3, stale: 1, oldest_s: 2 * 86400 + 5.4 };
   const slow = new Set<string>();
   let censusValues: unknown[] = [];
+  // Each catalog statement's text and the values bound to it, as sent (SMD-4674: the tables it asks after are a bound value).
+  const catalogSent: { text: string; values: unknown[] }[] = [];
   const tag = (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join("?");
     if (text.includes("WITH s_all AS")) censusValues = values;
+    if (text.includes("server_version")) catalogSent.push({ text, values });
     for (const h of hang) if (text.includes(h)) return new Promise<unknown[]>(() => {});
     for (const h of slow) if (text.includes(h)) return Bun.sleep(150).then(() => answer(text));
     return Promise.resolve().then(() => answer(text));
@@ -1117,11 +1120,13 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // The settled parts' queue (SMD-4446 PR 3a-3): read where 151's table resolves, with the stats or without, for
   // preflight's settled parts row; null and unnamed without the table; invisible, and not queried, where the table is
   // out of this role's reach; an answer that is not counts, unread with the rest standing.
-  const partsFrom = statements.length;
+  const partsFrom = statements.length, partsCatalogFrom = catalogSent.length;
   catalogParts = true;
   const withParts = await readDatabaseFacts(fake), leanParts = await readDatabaseFacts(fake, { stats: false });
   const partsSent = statements.slice(partsFrom).filter((t) => /FROM settled_parts s\b/.test(t));
   const partsCatalog = statements.slice(partsFrom).find((t) => /server_version/.test(t)) ?? "";
+  // The two reads' catalog statements: the list each was sent, split as the statement's string_to_array splits it.
+  const partsAsked = catalogSent.slice(partsCatalogFrom).map((c) => c.values.length === 1 && typeof c.values[0] === "string" ? c.values[0].split(",") : []);
   partsAnswer = { pending: 1, stale: "two", oldest_s: 1 };
   const oddParts = await readDatabaseFacts(fake);
   partsAnswer = { pending: 3, stale: 1, oldest_s: 2 * 86400 + 5.4 };
@@ -1147,7 +1152,8 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const partsRead = unheld({
     "null and unnamed without the table": facts.settledParts === null && !("settledParts" in facts.unread),
     "read with the stats and without": JSON.stringify(withParts.settledParts) === JSON.stringify({ pending: 3, stale: 1, oldestPendingS: 172805 }) && JSON.stringify(leanParts.settledParts) === JSON.stringify(withParts.settledParts),
-    "the catalog asked whether it resolves and where it is": /'settled_parts', to_regclass\('settled_parts'\) IS NOT NULL/.test(partsCatalog) && /c\.relname IN \([^)]*'settled_parts'/.test(partsCatalog),
+    // SMD-4674: the statement names no table; it is asked after as a name in the one list the catalog statement is sent.
+    "the catalog asked whether it resolves and where it is": partsAsked.length === 2 && partsAsked.every((names) => names.includes("settled_parts")) && /string_to_array\(\?::text, ','\)/.test(partsCatalog),
     "one statement a read, of the undecided alone": partsSent.length === 2 && partsSent.every((t) => t.includes(`WHERE ${partUndecidedSql("s")}`)),
     "the pending counted by its status": partsSent.every((t) => /count\(\*\) FILTER \(WHERE s\.status = 'pending'\)::int AS pending/.test(t)),
     "the stale counted by its status": partsSent.every((t) => /count\(\*\) FILTER \(WHERE s\.status = 'stale'\)::int AS stale/.test(t)),
@@ -1836,21 +1842,33 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const SINCE_220 = ["Settled parts:", "Subject repository:"];
   assert(V220_KEYS.every((k) => k in (partsInfo.database as Record<string, unknown>)) && from220.join("\n") === less(...SINCE_220),
     `the record the last release sends, cut to that release's ${V220_KEYS.length} keys, gives the table without the rows of the facts added since and every other row as it was (${from220.length} of ${partsTable.length} lines; ${from220[0].slice(0, 80)})`);
-  // The tables the read asks after are one list: the statement's keys and its IN list are KNOWN_TABLES, each name once.
-  // Read with its comments taken out, by db/sql-rules.mjs's stripper (review pass 2: a name commented out of the
-  // statement still counted; review pass 4: a pattern typed here took out line comments alone, so a name inside a
-  // block comment counted again).
-  // Review pass 5: both through one reader. The literal's cells stood beside the statement's own read, so a
-  // statement read by another pattern passed with the literal still read by that stripper.
+  // The tables the read asks after are one list (SMD-4674): the catalog statement is sent KNOWN_TABLES as its one bound
+  // value, which it splits on commas, and both its answers read that. It replaces a row that held two lists typed into
+  // the statement to the constant by reading the statement's text: a name commented out, moved into a second object or
+  // given a wider predicate passed it, and a line wrapped after a comma failed it with two counts and no table's name.
+  // A name added to the constant is asked after with no edit to the statement: the same text, sent a list holding it.
+  const sentBefore = catalogSent.slice();
+  const knownList = KNOWN_TABLES as unknown as string[];
+  knownList.push("added_table");
+  try { await readDatabaseFacts(fake, { stats: false }); } finally { knownList.pop(); }
+  const addedSent = catalogSent.slice(sentBefore.length);
+  // What the statement still types of a known table's name, its comments taken out by db/sql-rules.mjs's stripper: the
+  // ledger's rules (its sha256 column, where the path reaches it) and 120's schema read schema_migrations and
+  // thought_facets by name. A table named anywhere else is a list typed into it again.
   const { stripSqlComments } = await import("../db/sql-rules.mjs");
-  const uncommented = (sqlText: string) => stripSqlComments(sqlText) as string;
-  const catalogSql = uncommented(partsCatalog);
-  const blockedOut = uncommented("SELECT jsonb_build_object('a', to_regclass('a') IS NOT NULL /*, 'b', to_regclass('b') IS NOT NULL */) -- 'c', to_regclass('c') IS NOT NULL");
-  const catalogKeys = [...catalogSql.matchAll(/'(\w+)', (?:to_regclass\('\1'\) IS NOT NULL|EXISTS \(SELECT 1 FROM pg_attribute a\s+WHERE a\.attrelid = to_regclass\('\1'\))/g)].map((m) => m[1]);
-  const catalogIn = (/c\.relname IN \(([^)]*)\)/.exec(catalogSql)?.[1] ?? "").split(",").map((n) => n.trim().replace(/^'|'$/g, ""));
-  assert([...catalogKeys].sort().join() === [...KNOWN_TABLES].sort().join() && [...catalogIn].sort().join() === [...KNOWN_TABLES].sort().join() && new Set(KNOWN_TABLES).size === KNOWN_TABLES.length
-      && blockedOut.includes("'a'") && !blockedOut.includes("'b'") && !blockedOut.includes("'c'"),
-    `the catalog statement asks whether each known table resolves, and where each is, of one list: its keys and its IN list are KNOWN_TABLES, ${KNOWN_TABLES.length} names each once (${catalogKeys.length}, ${catalogIn.length})`);
+  const RULE_TABLES = ["schema_migrations", "thought_facets"];
+  const typedTables = [...new Set(sentBefore.flatMap((c) => [...(stripSqlComments(c.text) as string).matchAll(/'([a-z_][a-z0-9_]*)'/g)].map((m) => m[1])))]
+    .filter((n) => (KNOWN_TABLES as readonly string[]).includes(n) && !RULE_TABLES.includes(n));
+  const badNames = KNOWN_TABLES.filter((n, i) => !/^[a-z_][a-z0-9_]*$/.test(n) || KNOWN_TABLES.indexOf(n) !== i);
+  const oneList = unheld({
+    "every catalog statement sent KNOWN_TABLES as its one value": sentBefore.length > 0 && sentBefore.every((c) => c.values.length === 1 && c.values[0] === KNOWN_TABLES.join(",")),
+    "each name a bare lower-case table name, once": badNames.length === 0,
+    "no table's name typed into the statement but its rules'": typedTables.length === 0,
+    "a name added to KNOWN_TABLES asked after, the statement's text unchanged": addedSent.length === 1 && addedSent[0].text === sentBefore[0]?.text
+      && addedSent[0].values.length === 1 && addedSent[0].values[0] === `${KNOWN_TABLES.join(",")},added_table`,
+  });
+  assert(oneList.length === 0,
+    `the catalog statement asks whether each known table resolves, and where each is, of one list: KNOWN_TABLES, sent as its one bound value, ${KNOWN_TABLES.length} bare names each once, none typed into its text but its rules', and a name added to the list asked after with the text unchanged (${oneList.length ? `NOT HELD: ${oneList.join("; ")}; typed ${JSON.stringify(typedTables)}; bad ${JSON.stringify(badNames)}; sent ${JSON.stringify(sentBefore.map((c) => c.values))}` : `${sentBefore.length} statements sent the list`})`);
   // The census's row: one whose wanted edges are not its thoughts less its threads lost members to its join — a
   // thoughts table earlier on the role's search_path — and is an error, not every thread unlinked (review pass 3).
   {
@@ -13181,6 +13199,32 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && decider({ reviewed_by: lateName, reviewed_by_agent: false })?.name === lateName && decidedBy({ reviewed_by: lateName, reviewed_by_agent: false }) === `   decided by: ${cutOf(lateName)}, no agent id recorded`
       && [...cleanedLine(longUnseen)].length > 80 && nameShown(longUnseen) === "" && decider({ reviewed_by: longUnseen, reviewed_by_agent: false }) === null && decidedBy({ reviewed_by: longUnseen, reviewed_by_agent: false }) === NOBODY,
     `a name is asked whole and printed cut: one that shows a letter past its 80th character is a reviewer to the row and to the line, and one of ${[...cleanedLine(longUnseen)].length} unseen characters is nobody to both`);
+  // SMD-4825. db/consolidate.ts --list and a proposal's decision printed who decided by a sentence of their own,
+  // db/consolidate-review.ts's reviewerText, older than the replies': "op-key (operator)" where --parts and the tool
+  // said "op-key, operator", and of a name with no agent "run with no key, or a key that did not resolve". --list
+  // prints the replies' sentence now, of the row as the tool's listing reads it (proposal-review.ts's
+  // listedReviewer), so --list and --parts say one reviewer in the same words, and the CLI writes no sentence of its own.
+  const { listedReviewer } = await import("./proposal-review.ts");
+  const { NO_AGENT_CAUSE } = await import("./render.ts");
+  const AGENT_ID = "00000000-0000-4000-8000-0000000048a5";
+  const rowBy = (name: string | null, agentId: string | null, kind: string | null, kindNow: string | null = null) => ({ name, agentId, kind, kindNow });
+  /** --list's line, as db/consolidate-review.ts's printList writes it of what reviewersOf read, at the parts' indent. */
+  const listLine = (r: ReturnType<typeof rowBy> | undefined) => `   decided by: ${reviewerText(listedReviewer(r))}`;
+  const cliSource = await Bun.file(new URL("../db/consolidate-review.ts", import.meta.url)).text();
+  assert(listLine(rowBy("op-key", AGENT_ID, "operator")) === "   decided by: op-key, operator"
+      && listLine(rowBy("op-key", AGENT_ID, "operator")) === decidedBy({ reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind: "operator" })
+      && listLine(rowBy("op-key", AGENT_ID, null, "operator")) === "   decided by: op-key, operator — classified after it decided"
+      && listLine(rowBy("op-key", AGENT_ID, null, "operator")) === decidedBy({ reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind_now: "operator" })
+      && listLine(rowBy(null, AGENT_ID, "agent")) === "   decided by: an agent with no name, agent"
+      && listLine(rowBy(null, AGENT_ID, "agent")) === decidedBy({ reviewed_by: null, reviewed_by_agent: true, reviewed_by_kind: "agent" })
+      && listLine(rowBy("op-key", null, null)) === `   decided by: op-key, no agent id recorded (${NO_AGENT_CAUSE})`
+      && NO_AGENT_CAUSE === "run with no key — the CLI's or a worker's — or a key that did not resolve"
+      && listLine(undefined) === `   decided by: ${NOBODY_SAID} (a raw call), or it was made before migration 114 and wrote no pointer`
+      && UNSEEN_NAMES.every((n) => listedReviewer(rowBy(n, null, null)) === null) && listedReviewer(rowBy(null, null, null)) === null
+      && JSON.stringify(listedReviewer(rowBy(" op-key ", AGENT_ID, "agent"))) === JSON.stringify({ name: " op-key ", agentRecorded: true, kind: "agent", kindNow: null })
+      && !/reviewerText\s*=|function reviewerText|reviewerText as /.test(cliSource) && !cliSource.includes("run with no key, or a key")
+      && cliSource.includes("reviewerText(listedReviewer(reviewers.get(p.id)))") && cliSource.includes("(${NO_AGENT_CAUSE})"),
+    `--list says who decided in the replies' sentence, of the row as the tool's listing reads it, so --list and --parts say one reviewer in the same words (${listLine(rowBy("op-key", AGENT_ID, "operator")).trim()}); a row naming nobody, or a name that shows nothing with no agent, reads as none recorded; and db/consolidate-review.ts writes no sentence of its own`);
   // Review pass 7. The validity read's review line is a fifth reader of who decided: 154 hands it a proposal's
   // reviewed_by, and a verification's actor, as a name. It asked whether the raw name was empty and printed the
   // cleaned one, the replies' rule before review pass 4, so a proposal decided under a name that shows nothing read
@@ -13447,6 +13491,34 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   reads(() => [["newer_supersedes_older"], "constructor", "toString", 7, null].every((v) => wholeLine(listed6(v)).includes("pending (a verdict this server does not know)") && verdictOf(listed6(v)) === null)
       && wholeLine(listed6("newer_supersedes_older")).includes("pending (the newer thought supersedes the older)") && verdictOf(listed6("newer_supersedes_older")) === "newer_supersedes_older",
     `a verdict's words and its value come from one picker: a list of a known word, a name every object has, a number and null are each no verdict in both, and a known one is itself in both (${wholeLine(listed6(["newer_supersedes_older"])).trim().slice(0, 90)})`);
+  // SMD-4826. A verdict is worded from one table, keyed by the store's list (proposal-verdict.ts's PROPOSAL_VERDICT_SAID): the
+  // parts' WHOLE line, the proposals' listing and db/consolidate.ts --list (consolidate-review.ts's verdictPhrase) say
+  // a verdict this server does not know in the same words. The listing and --list worded a verdict by an else-chain
+  // each, so any other word read there as "one is out of date, which not stated", the listing adding that an accept
+  // needs --direction. A known verdict is the table's words in each, the side in capitals in the listing and --list.
+  const { PROPOSAL_VERDICT_SAID, VERDICT_UNKNOWN_WORDS, renderSupersessionProposals } = await import("./render.ts");
+  const { verdictPhrase } = await import("../db/consolidate-review.ts");
+  const PSIDE = (id: string, content: string, at: string) => ({ id, content, created_at: at, edited: false });
+  const listingLine = (verdict: unknown) => renderSupersessionProposals({ ok: true, value: { status: "pending", cursor: null, remaining: 0, pastCursor: false, proposals: [{
+    id: W, status: "pending", verdict, confidence: 0.9, reason: null, similarity: 0.9, judgeKey: "consolidate:stub@p2", judgedAt: "2026-09-25T00:00:00.000Z",
+    reviewedAt: null, reviewNote: null, supersedingId: null, lineage: false, older: PSIDE(O, "the plan was A", "2026-09-20T00:00:00.000Z"), newer: PSIDE(N, "the plan is B", "2026-09-25T00:00:00.000Z") }] } } as never)
+    .content[0].text.split("\n").find((l) => l.startsWith("1. [confidence 0.90] ")) ?? "no line";
+  const UNKNOWN_VERDICTS: unknown[] = ["sideways", "constructor", "__proto__", ["conflict_undirected"], 7, null];
+  reads(() => VERDICT_UNKNOWN_WORDS === "a verdict this server does not know"
+      && UNKNOWN_VERDICTS.every((v) => listingLine(v) === `1. [confidence 0.90] ${VERDICT_UNKNOWN_WORDS}` && verdictPhrase(v) === VERDICT_UNKNOWN_WORDS
+        && wholeLine(listed6(v)).includes(`pending (${VERDICT_UNKNOWN_WORDS})`))
+      && !UNKNOWN_VERDICTS.some((v) => listingLine(v).includes("which not stated") || verdictPhrase(v).includes("which not stated")),
+    `a verdict this server does not know reads the same in the parts' line, the proposals' listing and --list, and none of them reads it as the conflict with no direction (${listingLine("sideways").slice(0, 80)}; ${verdictPhrase("sideways")})`);
+  const SAID_AS: Record<string, [lower: string, capitals: string, listing: string]> = {
+    newer_supersedes_older: ["the newer thought supersedes the older", "the NEWER thought supersedes the older", "the NEWER thought supersedes the older"],
+    older_supersedes_newer: ["the older thought supersedes the newer", "the OLDER thought supersedes the newer", "the OLDER thought supersedes the newer"],
+    conflict_undirected: ["one is out of date, which not stated", "one is out of date, which not stated", "one is out of date, which not stated — accepting needs --direction newer or older"],
+  };
+  reads(() => Object.keys(PROPOSAL_VERDICT_SAID).sort().join() === [...PROPOSAL_VERDICT_WORDS].sort().join() && Object.keys(SAID_AS).sort().join() === [...PROPOSAL_VERDICT_WORDS].sort().join()
+      && PROPOSAL_VERDICT_WORDS.every((v) => PROPOSAL_VERDICT_SAID[v].words === SAID_AS[v][0] && wholeLine(listed6(v)).includes(`pending (${SAID_AS[v][0]})`)
+        && verdictPhrase(v) === SAID_AS[v][1] && listingLine(v) === `1. [confidence 0.90] ${SAID_AS[v][2]}`)
+      && PROPOSAL_VERDICT_SAID.newer_supersedes_older.stands === "newer" && PROPOSAL_VERDICT_SAID.older_supersedes_newer.stands === "older" && PROPOSAL_VERDICT_SAID.conflict_undirected.stands === null,
+    `each of the store's three verdicts is the one table's words: in lower case on the parts' line, the side in capitals on --list and in the proposals' listing, which adds what an accept of the conflict needs (${PROPOSAL_VERDICT_WORDS.map((v) => verdictPhrase(v)).join("; ")})`);
   // Review pass 2. What WAITS means is said once a page that shows a waiting part, after what a part is, and each
   // part's block carries its short line alone; a page with no waiting part says nothing of it.
   const waiting = normalisePart(row({ newer_edited: true })), staleOne = normalisePart(row({ id: W, status: "stale" }));
@@ -15503,6 +15575,12 @@ console.log("\n[40c] The GUI's proposals page says a verdict and who decided as 
       && gui.VERDICT_UNKNOWN === "a verdict this page does not know" && NOT_WORDS.every((v) => gui.verdictSaid(v) === "a verdict this page does not know")
       && /verdict: verdictSaid\(p\.verdict\),/.test(load) && !/VERDICT\[/.test(load) && /import \{ decidedBy, verdictSaid \} from '\$lib\/parts';/.test(load),
     `a proposal's verdict is one of the three in the tool's words, and any other, constructor, __proto__ and a text the table lacks among them, is "a verdict this page does not know", the proposals page's load printing it so (${JSON.stringify(gui.verdictSaid("constructor"))})`);
+  // SMD-4826: the page's table is a copy of the server's one table of verdicts (proposal-verdict.ts's PROPOSAL_VERDICT_SAID, keyed
+  // by the store's list), which the GUI's image cannot import: the same verdicts, each in the same words.
+  const { PROPOSAL_VERDICT_SAID } = await import("./render.ts");
+  assert(Object.keys(gui.PART_VERDICT_WORDS).sort().join() === Object.keys(PROPOSAL_VERDICT_SAID).sort().join()
+      && Object.entries(PROPOSAL_VERDICT_SAID).every(([v, said]) => gui.PART_VERDICT_WORDS[v] === said.words && gui.verdictSaid(v) === said.words),
+    `the GUI's verdicts are the server's table's, each in its words (${Object.keys(gui.PART_VERDICT_WORDS).join(", ")})`);
   // Who decided, as the proposals page says it: a kind then, else now, only where it is one of the registry's words.
   const by = (r: Record<string, unknown> | null) => gui.decidedBy(r as never, "proposal");
   const R = { name: "op-key", agentRecorded: true, kind: "operator", kindNow: "operator" };
