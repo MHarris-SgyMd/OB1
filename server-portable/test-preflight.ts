@@ -5828,6 +5828,7 @@ else {
       };
       const pvOneAway = await away191([PROVENANCE_OBJECTS[2]], false);
       const pvReadAway = await away191([PROVENANCE_OBJECTS[0]], false);
+      const pvTwoAway = await away191([PROVENANCE_OBJECTS[0], PROVENANCE_OBJECTS[2]], false);
       const pvAllAway = await away191(PROVENANCE_OBJECTS, false);
       const pvAllAwayRecorded = await away191(PROVENANCE_OBJECTS, true);
       const pvBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
@@ -5835,6 +5836,8 @@ else {
              // Review pass 1: a missing function names what it costs — the backup's filter, not the reads.
              && /^✗\s+derivation read\s+migration 191's ob1_upstream_forgotten_ref\(text\) missing beside the others: db\/backup\.ts passes over thought_upstreams$/.test(provenanceLine(pvOneAway.out))
              && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\) missing beside the others: thought_support and thought_impact answer without how their thoughts were obtained \(provenance null\)$/.test(provenanceLine(pvReadAway.out))
+             // Both costs where both are missing (review pass 5).
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\), ob1_upstream_forgotten_ref\(text\) missing beside the others: thought_support and thought_impact answer without how their thoughts were obtained \(provenance null\), and db\/backup\.ts passes over thought_upstreams$/.test(provenanceLine(pvTwoAway.out))
              && /Apply db\/migrations\/191_thought_provenance\.sql\./.test(fix(pvOneAway.out, "derivation read"))
              && /^·\s+derivation read\s+not checked — thought_provenance does not exist \(migration 191 not applied\)/.test(provenanceLine(pvAllAway.out))
              && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\), ob1_thought_acquisition\(uuid\[\]\), ob1_upstream_forgotten_ref\(text\) missing though the ledger records 191/.test(provenanceLine(pvAllAwayRecorded.out))

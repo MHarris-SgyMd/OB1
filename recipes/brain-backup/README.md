@@ -72,7 +72,10 @@ cd ~/brain-backup && bun /path/to/checkout/db/backup.ts --out ~/brain-backups
 ## What changed
 
 - **The tables.** Always the core's `thoughts`, `ob1_entities`,
-  `thought_entities` and `ob1_entity_edges` (migrations 001 and 016). The
+  `thought_entities` and `ob1_entity_edges` (migrations 001 and 016), and on a
+  brain at migration 191 or later `thought_upstreams` (190), less every import
+  entry naming a source a forget recorded that no source row holds again (the
+  run says how many it left out). The
   companion tables the recipe exported — `entities` and `edges`
   (`schemas/entity-extraction`) and `ingestion_jobs` and `ingestion_items` (the
   retired smart-ingest schema's, in `public`) — are exported when the brain has
@@ -135,4 +138,5 @@ compose`) from the repo root, with the stack's own `-f` files. That is
 `deploy/README.md`'s "What is reachable from where", where the command is the
 `postgres` service row's. The dump has every table the export leaves out:
 `thought_audit`, the sources and facets, the claims, the plugins' schemas and
-the rest.
+the rest, and it keeps, in plain text, the import entries naming a forgotten
+source that the export leaves out.

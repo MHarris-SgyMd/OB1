@@ -8696,7 +8696,7 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
   }
 }
 
-console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thought_provenance and its two helpers commented naming 191, every one run as its caller, and the ledger's hash index; a thought's acquisition the newest declared, text_changed_since after a later edit of its text and not after a whitespace-only one, a new declaration winning, none declared null; its open and unavailable upstream entries in the order written, the first 20 and a count of the rest, a replaced or withdrawn one not listed; an id that is no standing thought no key; a role that cannot read thought_upstreams nor thought_audit answered with neither, not refused, and refused the backup's filter; more than 1000 thoughts raised; an import ref naming a forgotten source, until a source row holds it again, another system of the same length never; a re-apply of 191 replacing each function as it was");
+console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thought_provenance and its two helpers commented naming 191, every one run as its caller, and the ledger's hash index; a thought's acquisition the newest declared, text_changed_since after a later edit of its text and not after a whitespace-only one, a new declaration winning, none declared null; its open and unavailable upstream entries in the order written, the first 20 and a count of the rest, a replaced or withdrawn one not listed; an id that is no standing thought no key; a role that cannot read thought_upstreams nor thought_audit answered with neither, not refused, and refused the backup's filter; the first 1000 standing thoughts read in the order asked, each once, more_thoughts counting the rest; an import ref naming a forgotten source, until a source row holds it again, another system of the same length never; a re-apply of 191 replacing each function as it was");
 {
   // 191 by its number: 025 is a thought_provenance.sql too, and sorts first (review pass 1).
   const file = files.find((f) => f.startsWith("191_")) ?? "no 191_*.sql";
@@ -8742,6 +8742,9 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     const pOne = await prov([a]);
     await q(`SELECT update_thought($1::uuid, p_event => $2::jsonb)`, [a, J_({ acquisition: "observed" })]);
     const p2 = await prov([a]);
+    const declaredObserved = (await one<{ t: string }>(`SELECT to_jsonb(created_at) #>> '{}' AS t FROM thought_audit WHERE thought_id = $1::uuid AND acquisition = 'observed' ORDER BY seq DESC LIMIT 1`, [a])).t;
+    // STABLE holds the read to its statement's snapshot (the migration's comment): VOLATILE would split it.
+    const stable = (await one<{ v: string }>(`SELECT provolatile::text AS v FROM pg_proc WHERE oid = 'thought_provenance(uuid[])'::regprocedure`)).v;
     // A metadata edit is no change of text, and nor is a whitespace-only one, which update_thought calls the same text
     // (003's fingerprint; review pass 1): the flag stays false through both.
     await q(`SELECT update_thought($1::uuid, p_metadata_patch => $2::jsonb)`, [a, J_({ topic: "[173]" })]);
@@ -8756,6 +8759,15 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     await q(`UPDATE thoughts SET content = '[173] a note copied from the report, rewritten by a raw write' WHERE id = $1::uuid`, [a]);
     const pRaw = await prov([a]);
     await q(`UPDATE thoughts SET content = '[173] a note copied from the report, rewritten' WHERE id = $1::uuid`, [a]);
+    // An id captured again after a delete (055's second incarnation, which the importer makes) starts a new life: the
+    // first life's declaration is not its acquisition (review pass 5).
+    const again = "00000000-0000-4000-8000-000000000173";
+    await q(`INSERT INTO thoughts (id, content, metadata) VALUES ($1::uuid, '[173] the first life of a re-used id', '{}'::jsonb)`, [again]);
+    await q(`SELECT update_thought($1::uuid, p_event => $2::jsonb)`, [again, J_({ acquisition: "observed" })]);
+    const firstLife = (await prov([again])).thoughts[again]?.acquisition?.word ?? null;
+    await q(`DELETE FROM thoughts WHERE id = $1::uuid`, [again]);
+    await q(`INSERT INTO thoughts (id, content, metadata) VALUES ($1::uuid, '[173] the second life, another text', '{}'::jsonb)`, [again]);
+    const secondLife = (await prov([again])).thoughts[again];
     assert(p0.upstreams_read === true && p0.thoughts[a]?.acquisition?.word === "copied" && p0.thoughts[a].acquisition?.text_changed_since === false
         && p0.thoughts[b] !== undefined && p0.thoughts[b].acquisition === null && J_(p0.thoughts[b].upstreams) === "[]" && p0.thoughts[b].more_upstreams === 0
         && !(gone in p0.thoughts) && Object.keys(p0.thoughts).length === 2
@@ -8765,7 +8777,11 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
         && ws.same_text === true && p3.thoughts[a].acquisition?.word === "observed" && p3.thoughts[a].acquisition?.text_changed_since === false
         && pMid.thoughts[a].acquisition?.text_changed_since === true && pBack.thoughts[a].acquisition?.text_changed_since === false
         && pRaw.thoughts[a].acquisition?.text_changed_since === true
-        && p0.acquisition_read === true,
+        && firstLife === "observed" && secondLife !== undefined && secondLife.acquisition === null
+        && p0.acquisition_read === true
+        // The time is the declaring event's, not the thought's (review pass 5).
+        && p2.thoughts[a].acquisition?.declared_at === declaredObserved && p2.thoughts[a].acquisition?.declared_at !== p0.thoughts[a]?.acquisition?.declared_at
+        && stable === "s",
       `a thought's acquisition is the newest declared, flagged once a later edit changes its text, neither a metadata edit nor a whitespace-only one (same_text) counting, a new declaration winning; none declared reads null; an id that is no thought, or a deleted one, has no key (${J_({ p0: p0.thoughts[a]?.acquisition, b: p0.thoughts[b], keys: Object.keys(p0.thoughts).length, p1: p1.thoughts[a].acquisition, p2: p2.thoughts[a].acquisition, ws: ws.same_text, p3: p3.thoughts[a].acquisition })})`);
 
     // The entries: two keys' 22 open, in the order written, the first 20 and a count of the rest; one withdrawn and one

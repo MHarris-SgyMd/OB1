@@ -3144,15 +3144,14 @@ argument writes it and two tools read it, over REST and MCP alike:
   is none, and a text put back reads unchanged; null where none was declared) and
   `upstreams` (its open entries and those marked
   unavailable, as `thought_upstreams` lists them, the first 20, `moreUpstreams` the
-  rest). It is read in the statement that reads `support_of`, one snapshot. Nothing
-  counts two sources copied from one report as one: that is SMD-3905's. The MCP text
+  rest). It is read in the statement that reads `support_of`, one snapshot. Nothing counts them as independent, nor folds them into one (SMD-3905). The MCP text
   gives a line a source (its acquisition, its entries counted by kind and by mark; past
   ten, those with nothing on one line), names each upstream two or more of them share,
   and each source whose upstream entry is another of them, and says a source in no such
   line is not thereby independent; a `moved` source's line says it is of its text now;
   the value holds every entry. `upstreamsRead`
-  false (a role that cannot read `thought_upstreams`, or `thought_sources` and
-  `thought_forgotten`): each `upstreams` and `moreUpstreams` null;
+  false (a role that cannot read `thought_upstreams`, or either of `thought_sources`
+  and `thought_forgotten`): each `upstreams` and `moreUpstreams` null;
   `acquisitionRead` false (a role that cannot read `thought_audit`): each
   `acquisition` null. At most 1000 sources are read, the first distinct ones in the
   entries' order, `moreThoughts` counting the rest. A brain before 191: `provenance`

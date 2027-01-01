@@ -63,7 +63,7 @@ import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./cor
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
 import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
-import type { ProvenanceRead } from "./provenance.ts";
+import type { ThoughtProvenanceRead } from "./thought-provenance.ts";
 import type { UpstreamEntry, UpstreamsFault, UpstreamsWrite } from "./upstreams.ts";
 import type { ThoughtUpstreamsCode, ThoughtUpstreamsResult, WithdrawUpstreamCode, WithdrawUpstreamResult } from "./core/upstreams.ts";
 import type { ThoughtImpactCode, ThoughtImpactResult } from "./core/impact.ts";
@@ -2938,7 +2938,7 @@ const BARE_SHOWN = 10;
 /**
  * The derivation read's provenance (SMD-3895 PR 3, migration 191), as lines after thought_support's or thought_impact's
  * entries (the maintainer, 2026-12-31: one line an entry ran to 1,400 lines at 200 sources):
- * - one line for each thought listed that stands, in the order first listed: its acquisition (the newest declared, and
+ * - one line for each thought listed that stands, in the order first listed (those with nothing last): its acquisition (the newest declared, and
  *   whether its text changed since) and its upstream entries counted by kind, the marked ones counted by mark. Past
  *   ten, those with neither an acquisition nor an entry are counted on one line (review pass 3: 1,000 such lines);
  * - each upstream two or more of them name, with who names it (the first ten ids);
@@ -2952,16 +2952,16 @@ const BARE_SHOWN = 10;
  * The value holds every entry; thought_upstreams reads a thought's whole. Said once when the brain has no 191 (only
  * where something is listed), or the server's role cannot read the entries or the acquisitions.
  */
-function provenanceLines(p: ProvenanceRead | undefined, ids: readonly string[], what: "sources" | "thoughts", opts: { root?: string; moved?: ReadonlySet<string> } = {}): string[] {
+function provenanceLines(p: ThoughtProvenanceRead | undefined, ids: readonly string[], what: "sources" | "thoughts", opts: { root?: string; moved?: ReadonlySet<string> } = {}): string[] {
   if (p === undefined || ids.length === 0) return [];
   if (p === null) return [`How these ${what} were obtained is not read: this brain has no migration 191 (or not all of it: preflight's derivation read row says which).`];
-  const listed: string[] = [];
+  const inList = new Set<string>();
   for (const raw of ids) {
     const id = raw.toLowerCase();
-    if (p.thoughts[id] && !listed.includes(id)) listed.push(id);
+    if (p.thoughts[id]) inList.add(id);
   }
+  const listed = [...inList];
   if (!listed.length) return [];
-  const inList = new Set(listed);
   const lines: string[] = [];
   const bare: string[] = [];
   /** Each upstream (kind and ref) the listed thoughts name, with the thoughts naming it, in the order first named. */
@@ -3007,12 +3007,12 @@ function provenanceLines(p: ProvenanceRead | undefined, ids: readonly string[], 
     (n) => `- ${n.kind} ${quoted(n.ref, 200)}: named by ${n.by.length} (${n.by.slice(0, NAMED_BY_SHOWN).join(", ")}${n.by.length > NAMED_BY_SHOWN ? `, and ${n.by.length - NAMED_BY_SHOWN} more` : ""})`);
   const copyLines = list(`Copied within these ${what}${page} — an upstream entry (among each one's first 20) names another of them, so the two are not independent:`, copies,
     (c) => `- ${c.id} names ${c.of} as its upstream`);
-  const rootLines = root ? list(`Copied from the thought being corrected — an upstream entry (among each one's first 20) names ${root}:`, rootCopies,
+  const rootLines = root ? list(`Copied from the thought being corrected${page} — an upstream entry (among each one's first 20) names ${root}:`, rootCopies,
     (id) => `- ${id} names it as its upstream`) : [];
   const unread = [!p.upstreamsRead ? "upstream entries not read: the server's role cannot read thought_upstreams, thought_sources or thought_forgotten (preflight's upstreams row says which)" : null,
     !p.acquisitionRead ? "acquisitions not read: the server's role cannot read thought_audit" : null].filter((x) => x !== null);
   const more = p.moreThoughts ? [`- and ${p.moreThoughts} more of these ${what}, the last listed above, past the first 1000: not read here (thought_upstreams reads one by its id)`] : [];
-  const none = `${what === "sources" ? "A source" : "A thought"} named in no such line is not thereby independent: a derived_from, support or cites link between two, and a copy with no upstream entry, are not read here.`;
+  const none = `${what === "sources" ? "A source" : "A thought"} not named as shared or copied here is not thereby independent: a derived_from, support or cites link between two, and a copy with no upstream entry, are not read.`;
   return [`How the ${what} were obtained, and where their content came from, as each stands now${unread.length ? ` (${unread.join("; ")})` : ""}:`, ...lines, ...more, ...rootLines, ...sharedLines, ...copyLines,
     ...(p.upstreamsRead ? [none, "Each thought's entries are in the value's provenance, and thought_upstreams (its id as `id`) reads them whole."] : [])];
 }

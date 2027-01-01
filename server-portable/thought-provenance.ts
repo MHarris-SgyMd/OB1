@@ -31,12 +31,12 @@ export type ThoughtProvenance = {
  * thought_forgotten, which the marks read) and the acquisitions (thought_audit): a role that cannot read one gets it
  * null for every thought, not a refusal. Null on a read where the brain has no migration 191.
  */
-export type ProvenanceRead = { upstreamsRead: boolean; acquisitionRead: boolean; moreThoughts: number; thoughts: Record<string, ThoughtProvenance> } | null;
+export type ThoughtProvenanceRead = { upstreamsRead: boolean; acquisitionRead: boolean; moreThoughts: number; thoughts: Record<string, ThoughtProvenance> } | null;
 
 const fail = (what: string, why: string): never => { throw new Error(`${what} answered ${why}`); };
 
 /** 191's answer read; a shape or a word it does not name throws, naming the call. */
-export function normaliseProvenance(r: unknown, what: string): Exclude<ProvenanceRead, null> {
+export function normaliseThoughtProvenance(r: unknown, what: string): Exclude<ThoughtProvenanceRead, null> {
   if (!isRecord(r) || typeof r.upstreams_read !== "boolean" || typeof r.acquisition_read !== "boolean" || !isRecord(r.thoughts)
       || !Number.isSafeInteger(r.more_thoughts) || (r.more_thoughts as number) < 0) return fail(what, "no provenance this server reads");
   const read = r.upstreams_read, acqRead = r.acquisition_read;
@@ -63,4 +63,4 @@ export function normaliseProvenance(r: unknown, what: string): Exclude<Provenanc
  * Whether a read raised because the brain has no thought_provenance (before 191), or not the helper it calls (a 191
  * applied in part, which preflight's derivation read row fails): the read is then made without it.
  */
-export const noProvenance = (e: unknown): boolean => missingFunction(e, "thought_provenance") || missingFunction(e, "ob1_thought_acquisition");
+export const noThoughtProvenance = (e: unknown): boolean => missingFunction(e, "thought_provenance") || missingFunction(e, "ob1_thought_acquisition");

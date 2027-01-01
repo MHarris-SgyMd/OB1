@@ -40457,11 +40457,16 @@ if (want("50")) {
         const upDir = join(scratch, "upstreams");
         const upLines: string[] = [];
         const upRun = await runBackup({ sql, out: upDir, date: "2026-01-10", writer: { out: (l) => upLines.push(l), err: (l) => upLines.push(l) } });
+        // One row a page: the filter holds across the pages, each row once (review pass 5: every export fitted one page).
+        const upPagedLines: string[] = [];
+        const upPaged = await runBackup({ sql, out: join(scratch, "upstreams-paged"), date: "2026-01-10", pageSize: 1, writer: { out: (l) => upPagedLines.push(l), err: (l) => upPagedLines.push(l) } });
+        const upPagedFile = existsSync(join(scratch, "upstreams-paged", "thought_upstreams-2026-01-10.json")) ? readFileSync(join(scratch, "upstreams-paged", "thought_upstreams-2026-01-10.json"), "utf8") : "no file";
         const upFile = existsSync(join(upDir, "thought_upstreams-2026-01-10.json")) ? readFileSync(join(upDir, "thought_upstreams-2026-01-10.json"), "utf8") : "no file";
         const upRows = (() => { try { return JSON.parse(upFile) as { kind: string; ref: string }[]; } catch { return []; } })();
         const [{ inTable }] = (await sql`SELECT count(*)::int AS "inTable" FROM thought_upstreams WHERE thought_id = ${g}::uuid`) as { inTable: number }[];
         // Two kept and one left out, so a count that swapped the two would not pass (review pass 2).
         assert(upRun === 0 && inTable === 3 && upRows.length === 2 && upRows.every((r) => r.kind === "url") && !upFile.includes("[50]/f.md")
+               && upPaged === 0 && upPagedFile === upFile && upPagedLines.includes("  thought_upstreams: 2 row(s), 1 left out (import entries naming a forgotten source)")
                && upLines.includes("  thought_upstreams: 2 row(s), 1 left out (import entries naming a forgotten source)"),
           `…thought_upstreams: an import entry naming a forgotten source is left out of the file, counted and said, the two urls beside it kept (exit ${upRun}: ${upRows.length} row(s) of ${inTable}; ${upLines.find((l) => /thought_upstreams/.test(l)) ?? "no line"})`);
         await sql`ALTER FUNCTION ob1_upstream_forgotten_ref(text) RENAME TO ob1_upstream_forgotten_ref_away50`;

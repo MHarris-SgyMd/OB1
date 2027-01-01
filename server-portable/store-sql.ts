@@ -38,7 +38,7 @@ import { normaliseProvenanceRead, normaliseRecordTextAnswer, normaliseWithdrawTe
 import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normaliseApprovalsRead, normaliseApproveAnswer, normaliseWithdrawAnswer, type ApprovalsRead, type ApproveAnswer, type TextSource, type WithdrawAnswer } from "./approvals.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { normaliseImpact, type ImpactRead } from "./impact.ts";
-import { noProvenance, normaliseProvenance } from "./provenance.ts";
+import { noThoughtProvenance, normaliseThoughtProvenance } from "./thought-provenance.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { normaliseUpstreamsRead, normaliseUpstreamsWrite, normaliseWithdrawUpstream, type UpstreamInput, type UpstreamsRead, type UpstreamsWrite, type WithdrawUpstreamAnswer } from "./upstreams.ts";
 import { visibleIn } from "./one-line.ts";
@@ -2350,9 +2350,9 @@ export class SqlStore implements ThoughtStore {
                     WHERE e->>'source_id' ~* ${UUID_SHAPE_SQL} ORDER BY n)) AS p
             FROM support_of(${thought}::uuid) s`;
         const read = normaliseSupportOf(rows[0]?.r, "support_of");
-        return read.found ? { ...read, provenance: normaliseProvenance(rows[0]?.p, "thought_provenance") } : read;
+        return read.found ? { ...read, provenance: normaliseThoughtProvenance(rows[0]?.p, "thought_provenance") } : read;
       } catch (e) {
-        if (!noProvenance(e)) throw e;
+        if (!noThoughtProvenance(e)) throw e;
         const read = await this.supportOf(thought);
         return read.found ? { ...read, provenance: null } : read;
       }
@@ -2373,6 +2373,7 @@ export class SqlStore implements ThoughtStore {
   // without it (provenance null).
   async thoughtImpact(thought: string, opts: { fingerprint: string | null; maxDepth: number; workCap: number; after: string | null; limit: number }): Promise<ImpactRead> {
     let rows;
+    let fellBack = false;
     try {
       rows = await this.sql`
         SELECT r, thought_provenance(ARRAY(
@@ -2380,12 +2381,13 @@ export class SqlStore implements ThoughtStore {
                   WHERE e->>'class' = 'thought' AND e->>'id' ~* ${UUID_SHAPE_SQL} ORDER BY n)) AS p
           FROM thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) r`;
     } catch (e) {
-      if (!noProvenance(e)) throw e;
+      if (!noThoughtProvenance(e)) throw e;
+      fellBack = true;
       rows = await this.sql`
         SELECT thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) AS r`;
     }
     const read = normaliseImpact(rows[0]?.r);
-    return read.found ? { ...read, provenance: rows[0]?.p === undefined ? null : normaliseProvenance(rows[0].p, "thought_provenance") } : read;
+    return read.found ? { ...read, provenance: fellBack ? null : normaliseThoughtProvenance(rows[0]?.p, "thought_provenance") } : read;
   }
 
   async derivedFromOf(id: string): Promise<string[] | null> {

@@ -561,7 +561,7 @@ const FUNCTIONS = [
   "ob1_upstream_mine(thought_upstreams, text, uuid)",
   "ob1_upstream_brains(thought_upstreams)",
   "record_import_upstream(uuid)",
-  // 191 (SMD-3895 PR 3): the derivation read and its two owner-run helpers.
+  // 191 (SMD-3895 PR 3): the derivation read and its two helpers, each run as its caller.
   "thought_provenance(uuid[])",
   "ob1_thought_acquisition(uuid[])",
   "ob1_upstream_forgotten_ref(text)",

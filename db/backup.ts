@@ -15,7 +15,7 @@
  *   thoughts, ob1_entities, thought_entities, ob1_entity_edges   always (migrations 001 and 016)
  *   entities, edges                                               when present (schemas/entity-extraction)
  *   ingestion_jobs, ingestion_items                               when present (the retired smart-ingest schema's, in public)
- *   thought_upstreams                                             when present (migration 190), filtered (below)
+ *   thought_upstreams                                             when present with 191's filter (below)
  *
  * A core table missing is a brain not migrated, and the run fails (exit 1). A
  * companion is exported only when a table of its name is there with the key
