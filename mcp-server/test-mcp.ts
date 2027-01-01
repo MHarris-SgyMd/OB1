@@ -30,7 +30,7 @@ import { mcpLine } from "../server-portable/test-support.ts";
 import { visibleToolNames } from "../server-portable/tools.ts";
 import { REVOKED_MESSAGE, BUSY_MESSAGE, MIRROR_BODY_CODE, MIRROR_BODY_WORDS, MIRROR_WORDS, revisionOf, parsedBody } from "../server-portable/mcp-edge.ts";
 import type { AgentOutcome } from "../server-portable/agents.ts";
-import { createRestClient } from "../rest-client/index.ts";
+import { createRestClient, OPERATIONS } from "../rest-client/index.ts";
 import { argumentsById, createMcpApp, LISTEN_GRANT_ENDED_MESSAGE } from "./app.ts";
 import { traceOf } from "../server-portable/telemetry.ts";
 import { createExchanger, exchangeSettings, GRANT_CLAIM, GRANT_DIGEST, grantOf, MAX_ENTRIES } from "./exchange.ts";
@@ -270,6 +270,86 @@ console.log("\n[4] A fault is the tool's fault words: FAILED, capture's STORE_UN
   restDownForCalls = false;
   assert(got.sc.code === "STORE_UNAVAILABLE" && got.sc.retryable === true && /connection refused/.test(got.text), `the REST core away mid-capture: STORE_UNAVAILABLE, retryable (${got.text})`);
   assert(read.isError && /^Error: fetch failed: connection refused/.test(read.text), `…and mid-read: the read's fault words (${read.text})`);
+}
+
+console.log("\n[4b] An id no URL path carries (`\"\"`, `.`, `..`) is an input refusal, nothing sent, on every tool whose route has one in its path (SMD-5316)");
+{
+  const { useRequestLog } = await import("../server-portable/telemetry.ts");
+  const lines: Record<string, unknown>[] = [];
+  const before = useRequestLog((l) => lines.push(JSON.parse(l) as Record<string, unknown>));
+  // What reaches the REST core past the caller's check: a call the REST client refused itself sends nothing.
+  const sentPaths: string[] = [];
+  const counting = createMcpApp({
+    rest: createRestClient({ baseUrl: "http://api.ob1.internal", forwarderKey: "fwd-raw", fetch: async (req) => {
+      const path = new URL(req.url).pathname;
+      if (path !== "/v1/whoami") sentPaths.push(`${req.method} ${path}`);
+      return restApp.fetch(req);
+    } }),
+    edge: () => ({ configured: false, origin: null }),
+    warn: () => {},
+  });
+  const callOn = async (name: string, args: Record<string, unknown>): Promise<Reply> => {
+    const result = ((await rpc("tools/call", { name, arguments: args }, "write-raw", { app: counting })).body?.result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+    return { text: (result.content ?? []).map((c) => c.text).join("\n"), sc: result.structuredContent ?? {}, isError: result.isError === true };
+  };
+  /** A value each required field of a listed tool's JSON Schema takes, so the SDK passes the call on and the path field alone decides it. */
+  type Schema = { type?: string | string[]; enum?: unknown[]; const?: unknown; anyOf?: Schema[]; oneOf?: Schema[]; format?: string; minLength?: number; minimum?: number; exclusiveMinimum?: number; minItems?: number; items?: Schema; properties?: Record<string, Schema>; required?: string[] };
+  const sample = (s: Schema | undefined): unknown => {
+    if (!s) return null;
+    if (s.const !== undefined) return s.const;
+    if (s.enum) return s.enum[0];
+    if (s.anyOf ?? s.oneOf) return sample((s.anyOf ?? s.oneOf)![0]);
+    const type = Array.isArray(s.type) ? s.type[0] : s.type;
+    if (type === "string") return s.format === "uuid" ? "00000000-0000-4000-8000-000000000001" : "x".repeat(Math.max(1, s.minLength ?? 1));
+    if (type === "integer" || type === "number") return s.minimum ?? (s.exclusiveMinimum !== undefined ? s.exclusiveMinimum + 1 : 1);
+    if (type === "boolean") return true;
+    if (type === "array") return Array.from({ length: s.minItems ?? 0 }, () => sample(s.items));
+    if (type === "object") return Object.fromEntries((s.required ?? []).map((k) => [k, sample(s.properties?.[k])]));
+    return null;
+  };
+  try {
+    // The tools the list names whose REST route has a field in its path: read from the list and the REST client's routes, never typed here.
+    const listed = ((await rpc("tools/list", {}, "write-raw", { app: counting })).body?.result as { tools?: { name: string; inputSchema?: Schema }[] } | undefined)?.tools ?? [];
+    const walked = listed.flatMap((t) => {
+      const route = (OPERATIONS as Record<string, { path: string } | undefined>)[t.name];
+      const fields = route ? [...route.path.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]) : [];
+      return fields.length ? [{ name: t.name, fields, base: sample(t.inputSchema) as Record<string, unknown> }] : [];
+    });
+    const wrong: string[] = [];
+    const mapped = new Set<string>();
+    for (const { name, fields, base } of walked) {
+      for (const field of fields) {
+        for (const bad of ["", ".", ".."]) {
+          sentPaths.length = 0;
+          const at = lines.length;
+          const got = await callOn(name, { ...base, [field]: bad });
+          const line = lines.slice(at).find((l) => l.tool === name);
+          // The REST client's refusal said as an input refusal: REFUSED_INPUT naming the argument, its line `refused`.
+          const refusedHere = got.isError && got.sc.code === "REFUSED_INPUT" && got.sc.retryable === false && got.text.startsWith(`Refused: ${field}: `)
+            && same(got.sc.issues, [{ path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` }]) && line?.outcome === "refused" && line?.code === "REFUSED_INPUT";
+          // …or the tool's own schema refusing that argument first (entity's `min(1)`, a uuid, an enum), as the SDK does: an input refusal too.
+          const bySchema = got.isError && got.sc.code === undefined && /Input validation error/.test(got.text) && got.text.includes(`${field}: `);
+          if (refusedHere) mapped.add(name);
+          if (!(refusedHere || bySchema) || sentPaths.length > 0) wrong.push(`${name}.${field}=${JSON.stringify(bad)}: ${got.sc.code ?? "no code"} ${got.text.slice(0, 80)}${sentPaths.length ? ` (sent ${sentPaths.join(", ")})` : ""}`);
+        }
+      }
+    }
+    const names = walked.map((w) => w.name);
+    assert(wrong.length === 0 && ["fetch", "thought_entities", "entity"].every((n) => names.includes(n) && mapped.has(n)) && mapped.size > 3,
+      `each of the ${walked.length} listed tools with an id in its route's path, given "", "." or "..": an input refusal — REFUSED_INPUT naming the argument, its line \`refused\` (${mapped.size} tools), or its schema's — never FAILED, and nothing sent (${wrong.slice(0, 3).join(" | ") || names.join(",")})`);
+    // A fault of the REST core is still FAILED: the same tool, an id the path carries, sent, and the core throwing.
+    answer = () => { throw new Error("the store is down"); };
+    sentPaths.length = 0;
+    const at = lines.length;
+    const faulted = await callOn("fetch", { id: "00000000-0000-4000-8000-000000000001" });
+    const line = lines.slice(at).find((l) => l.tool === "fetch");
+    assert(expectReply(faulted, say.failed(new Error("the store is down"))) && faulted.sc.code === "FAILED" && sentPaths.includes("GET /v1/thoughts/00000000-0000-4000-8000-000000000001")
+      && line?.outcome === "error" && line?.code === "FAILED",
+      `…and a fault of the REST core on that route still FAILED, its line \`error\` (${faulted.text}; ${JSON.stringify(line)})`);
+  } finally {
+    answer = () => ok({});
+    useRequestLog(before);
+  }
 }
 
 console.log("\n[5] A scan's job links sit under the endpoint the call came to, as server-portable's do");
@@ -778,6 +858,29 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   got = await callTool("probe_kit_item", { item_id: "boom" });
   // index.ts says a plugin's throw as say.failed of the error it caught.
   assert(thrown && expectReply(got, say.failed(new Error("the plugin's own fault"))), `a throw: the tool's fault as index.ts says it (${got.text.slice(0, 80)})`);
+  // An id no URL path carries (SMD-5316): each listed plugin tool whose route has a field in its path, read from the
+  // list and the loaded manifest, refused as the core's tools are — REFUSED_INPUT naming the argument, nothing sent.
+  {
+    const routeOf = new Map(loadPlugins("probe-kit", [probe])[0].operations.map((o) => [o.tool, o.path]));
+    const pathTools = (await listOf("write-raw")).flatMap((t) => {
+      const fields = [...(routeOf.get(t.name) ?? "").matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]);
+      return fields.length ? [{ name: t.name, fields }] : [];
+    });
+    const wrong: string[] = [];
+    for (const { name, fields } of pathTools) {
+      for (const field of fields) {
+        for (const bad of ["", ".", ".."]) {
+          sentPaths.length = 0;
+          const said = await callTool(name, { [field]: bad }, "write-raw");
+          const refusedHere = said.isError && said.sc.code === "REFUSED_INPUT" && said.text.startsWith(`Refused: ${field}: `)
+            && same(said.sc.issues, [{ path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` }]);
+          if (!refusedHere || sentPaths.some((p) => !p.endsWith("/whoami"))) wrong.push(`${name}.${field}=${JSON.stringify(bad)}: ${said.sc.code ?? "no code"} ${said.text.slice(0, 80)}`);
+        }
+      }
+    }
+    assert(wrong.length === 0 && pathTools.some((t) => t.name === "probe_kit_item"),
+      `a plugin tool with an id in its route's path, given "", "." or "..": REFUSED_INPUT naming the argument, not FAILED, nothing sent (${wrong.slice(0, 3).join(" | ") || pathTools.map((t) => t.name).join(",")})`);
+  }
   // A body behind two byte-order marks, over HTTP as a client sends it, which the SDK's decoder reads: its arguments
   // read too, the steps' value once, never the SDK's parse in their place (review pass 4: it was parsed again).
   const bomJson = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "probe_kit_shape", arguments: { n: 1, flag: "yes", word: "a" } } });
