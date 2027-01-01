@@ -65,8 +65,8 @@ import {
   COORDINATE_KEY_ENV, DISPATCH_ANSWER_MAX, DISPATCH_BODY_MAX, DISPATCH_HEADER, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT, DISPATCH_REFUSALS, readDispatchRequest, stackKeyProblem,
   type DispatchAnswer, type DispatchRefusal, type DispatchRequest, type RunClass,
 } from "../server-portable/dispatch.ts";
-import { DECLARATIONS_FILE, declaredWorkflows, DEFAULT_DEADLINE_S, NOT_A_FILE, triggerPathOf, unmatchedWorkflows, type DeclaredWorkflows } from "../server-portable/plugin-workflows.ts";
-import { RUN_END_PATH } from "../server-portable/run-shapes.ts";
+import { DECLARATIONS_FILE, declaredWorkflows, DEFAULT_DEADLINE_S, NOT_A_FILE, RUN_DEADLINE_MAX_S, triggerPathOf, unmatchedWorkflows, type DeclaredWorkflows } from "../server-portable/plugin-workflows.ts";
+import { RUN_END_PATH, RUN_FAILURE_CODE_RE } from "../server-portable/run-shapes.ts";
 import { PLUGIN_NAME_RE } from "./plugin-logins.mjs";
 
 /** n8n in the stack, on `egress`: its own port, which the trigger answers on beneath `/webhook/`. */
@@ -109,9 +109,11 @@ const codeOf = (e: unknown): string | undefined => (typeof (e as { code?: unknow
  * declaration (pluginFileProblems, as check 31 and provisioning call it, with
  * no outside credential: no manifest can declare one yet, and the day one
  * can, this read must be handed the same), and that the set rule names no
- * fault of among the files so read (workflowSetProblems: one n8n name for
- * two files). Everything else is left out and said in `lines`, in the rules'
- * own words: a file no declaration names, a declaration with no file, a
+ * fault of among the files so read (workflowSetProblems: one n8n name, or
+ * one trigger path, for two files). Everything else is left out and said in
+ * `lines`, in the rules' own words: a file no declaration names, an entry
+ * with `.json` in its name that is not named as a workflow file is, a
+ * declaration with no file, a
  * declaration that is unsound or unreadable, a file that is no regular file
  * (a link is never followed, nor is a plugin's directory or its `workflows`
  * that is one) or cannot be read, and a file that breaks a rule. A plugin
@@ -229,26 +231,6 @@ export function dispatchSettings(env: Record<string, string | undefined>): Dispa
   const same = ([[DISPATCH_KEY_ENV, key, TRIGGER_KEY_ENV, triggerKey], [DISPATCH_KEY_ENV, key, COORDINATE_KEY_ENV, coordinateKey], [TRIGGER_KEY_ENV, triggerKey, COORDINATE_KEY_ENV, coordinateKey]] as const).find(([, a, , b]) => a === b);
   if (same) return { problem: `coordinator: ${same[0]} and ${same[2]} hold one value: each is a key of its own, and n8n's store holds the trigger key in the clear — ${none}` };
   return { key, triggerKey, coordinateKey };
-}
-
-/**
- * The NO_PROXY value that keeps calls to `origins` off a proxy the process's
- * environment names: the entries of every spelling the environment holds
- * (`current`: NO_PROXY's and no_proxy's), each once, then each origin's host
- * that is not among them. Bun's fetch sends a plain-http call through
- * HTTP_PROXY or ALL_PROXY, headers and body with it (measured on 1.5.0,
- * review pass 1), and an engine's own settings can put one in a container's
- * environment; the trigger key and the `coordinate` key go to n8n and the
- * REST core alone. Pure: the coordinator writes the one value to both
- * spellings before its first call. One value, since Bun reads the lower-case
- * spelling first: a no_proxy made of the two hosts alone would stand in
- * front of an operator's NO_PROXY and put their own exemptions back on the
- * proxy, for this process and each pass it starts (review pass 2).
- */
-export function offProxy(origins: readonly string[], ...current: (string | undefined)[]): string {
-  const have = current.flatMap((c) => (c ?? "").split(",")).map((h) => h.trim()).filter((h, i, all) => h !== "" && all.indexOf(h) === i);
-  const hosts = origins.map((o) => new URL(o).hostname).filter((h, i, all) => all.indexOf(h) === i && !have.includes(h));
-  return [...have, ...hosts].join(",");
 }
 
 /** How one call of a workflow's trigger ended, as far as the coordinator saw. */
@@ -468,14 +450,16 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
       try {
         const res = await fetch(`${api}${RUN_END_PATH}`, {
           method: "POST",
-          headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json" },
+          // The answer is read as it is sent: its bound below is on its length, which an encoded body would not have.
+          headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json", "accept-encoding": "identity" },
           body: JSON.stringify({ run }),
           redirect: "manual",
           signal: AbortSignal.any([AbortSignal.timeout(reportTimeoutMs), halt.signal]),
         });
-        // The code of a small JSON body, which tells the REST core's own answer from another's at that address.
+        // The code of a small JSON body, which tells the REST core's own answer from another's at that address. Only one
+        // of a code's shape is kept: it is said in the log, and what answers there may not be the REST core.
         let code: string | null = null;
-        if (Number(res.headers.get("content-length") ?? "4097") <= 4096) { try { const c = (JSON.parse(await res.text()) as { code?: unknown } | null)?.code; code = typeof c === "string" ? c : null; } catch { code = null; } }
+        if (Number(res.headers.get("content-length") ?? "4097") <= 4096) { try { const c = (JSON.parse(await res.text()) as { code?: unknown } | null)?.code; code = typeof c === "string" && RUN_FAILURE_CODE_RE.test(c) ? c : null; } catch { code = null; } }
         else void res.body?.cancel().catch(() => {});
         got = { status: res.status, code };
       } catch { got = null; }
@@ -490,11 +474,13 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
   };
   const track = (going: Promise<void>) => { const g: Promise<void> = going.finally(() => reports.delete(g)); reports.add(g); };
 
+  /** The runs whose reports the stop cut, for the one line the stop writes of them. */
+  const cut: string[] = [];
   /** Tell the REST core that n8n ended a run and the answer did not carry it: the digest alone. What the REST core did not take is said and left: its sweep closes the run all the same. */
   const report = (p: Place) => track(post(p.run, waits).then((got) => {
     if (got !== null && got !== "stopped" && got.status === 200) return;
-    // Cut by the stop, a report may have been taken all the same: the answer is what was lost.
-    if (got === "stopped") say("report stopped", `the late end of ${named(p)} may not have been recorded: the coordinator stopped while its report was on its way to ${RUN_END_PATH}`);
+    // Cut by the stop, a report may have been taken all the same: the answer is what was lost. The stop says them together.
+    if (got === "stopped") cut.push(named(p));
     else say(`report ${got?.status ?? null}`, `the late end of ${named(p)} was not recorded: the REST core ${got === null ? "did not answer" : `answered ${got.status}`} at ${RUN_END_PATH}${got?.status === 401 ? ` (${COORDINATE_KEY_ENV} is not a \`coordinate\` key it lists, or is revoked)` : ""} — the run is closed by its sweep all the same`);
   }));
 
@@ -525,6 +511,14 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
     if (!s) { say("NO_WORKFLOW", `no workflow an enabled plugin declares, with a file that keeps the rules, is ${JSON.stringify(`${r.plugin}/${r.workflow}`.slice(0, 200).replace(/[^\x20-\x7e]/g, "?"))}, as read at this coordinator's start — the run answers unavailable (NO_WORKFLOW); after a change to OB1_PLUGINS recreate the coordinator, and after one to a declaration or a workflow file rebuild the image first`); return answered({ outcome: "unavailable", code: "NO_WORKFLOW" }); }
     const now = Date.now();
     const asked = { ...s, run: r.run };
+    // No run's deadline is further off than the longest a workflow may declare, a child's included: its parent's
+    // remaining time is under that too. Past it the sender is wrong, and nothing is started on its word. It also keeps
+    // every timer here under two days (the lint holds a file's timeouts under its declared deadline): Bun's setTimeout
+    // fires at once for a wait of 2^31 ms or more, which would answer DEADLINE_PASSED on the spot.
+    if (r.deadlineMs - now > RUN_DEADLINE_MAX_S * 1000 + DEADLINE_SLACK_MS) {
+      say("past any deadline", `${named(asked)}: its deadline is more than ${RUN_DEADLINE_MAX_S} s away, the longest any run may have — refused (REFUSED_INPUT)`);
+      return refusal("REFUSED_INPUT", `deadlineMs is more than ${RUN_DEADLINE_MAX_S} seconds away, the longest a run may have`);
+    }
     // A run that is its own root is held to its workflow's declared deadline. A child run is not: its deadline is its
     // parent's remaining time ("Chained runs"), which can be longer (chosen by the maintainer on 2026-12-31).
     if (r.root === undefined && r.deadlineMs - now > s.deadlineS * 1000 + DEADLINE_SLACK_MS) {
@@ -616,7 +610,8 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
   return {
     port: server.port as number,
     places: () => [...places.values()].map(({ run, plugin, workflow, class: c, since, state }) => ({ run, plugin, workflow, class: c, since, state })),
-    reported: async () => { while (reports.size) await Promise.all([...reports]); },
+    // A turn of the event loop each time round: a set that did not empty would otherwise spin on settled promises, deaf to a signal.
+    reported: async () => { while (reports.size) { await Promise.all([...reports]); await Bun.sleep(0); } },
     quiesce() { closing = true; },
     stop() {
       if (stopping) return stopping;
@@ -627,6 +622,8 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
         // n8n's connection and answers COORDINATOR_STOPPED; a moment for those, and for a report on its way.
         for (const p of [...places.values()]) if (p.state === "held") release(p);
         await Promise.race([Promise.all([server.stop(), ...reports]), Bun.sleep(1000)]);
+        // One line for every report the stop cut: a line a kind a minute would name the first and never count the rest.
+        if (cut.length) log(`dispatch: the late end of ${cut[0]} may not have been recorded: the coordinator stopped before the REST core took its report at ${RUN_END_PATH}${cut.length > 1 ? ` (and ${cut.length - 1} more late end${cut.length === 2 ? "" : "s"} the same)` : ""}`);
         await server.stop(true);
       })();
       return stopping;

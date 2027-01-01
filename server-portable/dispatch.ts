@@ -33,6 +33,14 @@
 // a sender that has heard nothing DISPATCH_ANSWER_MARGIN_MS past it has no
 // answer.
 //
+// The sender's call. It carries the dispatch key and the handle in plain
+// http, so it goes to the coordinator direct and nowhere else: no redirect
+// followed (`redirect: "manual"`), and the coordinator's host kept off any
+// proxy the environment names (offProxy, below, as the coordinator keeps its
+// own two calls). Its wait is bounded by the sender's own clock, to the
+// deadline and the margin; Bun's fetch gives up after five minutes of its
+// own unless told `timeout: false`, which a longer deadline needs.
+//
 // One dispatch a run. The REST core sends each run once: a further execution
 // of it, with a new handle, is the coordinator's own to start (retries,
 // SMD-5504 PR 3), never the REST core's to send again. Whether a workflow may
@@ -121,6 +129,10 @@ export function readDispatchRequest(value: unknown): { request: DispatchRequest 
  * - `answered`: n8n answered 200 with JSON. `answer` is the last node's
  *   output as n8n sent it, text for text: a value for the output schema or a
  *   `{ refusal }` (a PluginRefusal), which is the REST core's to tell apart.
+ *   The coordinator adds no reading of its own. readDispatchAnswer takes a
+ *   parsed body, so a sender that parses the reply reads a number as
+ *   JSON.parse does (one past 2^53 is rounded there): a sender that must
+ *   keep the text reads it from the reply's own text.
  * - `failed`: the workflow ran and did not answer so. Steps may have
  *   committed.
  * - `unavailable`: nothing was handed to n8n, or n8n said it ran nothing.
@@ -195,8 +207,11 @@ export function readDispatchAnswer(value: unknown): { outcome: "answered"; answe
  * statuses with the body `{ "code": … }`, and this request started nothing.
  * - `UNAUTHORIZED`: no dispatch key, or another; asked for before anything
  *   else of the request is read.
- * - `REFUSED_INPUT`: the body is no request (`problem` names the field), or
- *   its deadline is past the workflow's declared one.
+ * - `REFUSED_INPUT`: the body is no request (`problem` names the field); or
+ *   its deadline is more than a second past the workflow's declared one, for
+ *   a run that is its own root (a child's is its parent's remaining time,
+ *   which can be longer: the maintainer's choice of 2026-12-31); or it is
+ *   further off than any run's may be (RUN_DEADLINE_MAX_S, a child's too).
  * - `RUN_IN_FLIGHT`: an earlier execution of the run still holds its place,
  *   so two are never in flight together. A first dispatch that meets it was
  *   sent twice.
@@ -217,4 +232,25 @@ export function readDispatchRefusal(status: number, value: unknown): DispatchRef
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const code = (value as Record<string, unknown>).code;
   return typeof code === "string" && Object.hasOwn(DISPATCH_REFUSALS, code) && DISPATCH_REFUSALS[code as DispatchRefusal] === status ? (code as DispatchRefusal) : null;
+}
+
+/**
+ * The NO_PROXY value that keeps calls to `origins` off a proxy the process's
+ * environment names (the coordinator's two calls, and the sender's one): the entries of every spelling the environment holds
+ * (`current`: NO_PROXY's and no_proxy's), each once, then each origin's host
+ * that is not among them. Bun's fetch sends a plain-http call through
+ * HTTP_PROXY or ALL_PROXY, headers and body with it (measured on 1.5.0,
+ * review pass 1), and an engine's own settings can put one in a container's
+ * environment; the trigger key and the `coordinate` key go to n8n and the
+ * REST core alone, and the dispatch key and the handle to the coordinator
+ * alone. Pure: a process writes the one value to both spellings before its
+ * first call. One value, since Bun reads the lower-case
+ * spelling first: a no_proxy made of the two hosts alone would stand in
+ * front of an operator's NO_PROXY and put their own exemptions back on the
+ * proxy, for this process and each pass it starts (review pass 2).
+ */
+export function offProxy(origins: readonly string[], ...current: (string | undefined)[]): string {
+  const have = current.flatMap((c) => (c ?? "").split(",")).map((h) => h.trim()).filter((h, i, all) => h !== "" && all.indexOf(h) === i);
+  const hosts = origins.map((o) => new URL(o).hostname).filter((h, i, all) => all.indexOf(h) === i && !have.includes(h));
+  return [...have, ...hosts].join(",");
 }

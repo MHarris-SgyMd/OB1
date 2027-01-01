@@ -83,8 +83,8 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { followerKey, STAMP_TIMEOUT_MS, supervise, type FollowerState, type Supervisor } from "./supervise.ts";
 import { RELAY_PATH, RELAY_PORT, serveRelay, startRelay, type Relay, type RelayListener } from "./slot-relay.ts";
-import { API_ORIGIN, dispatchSettings, N8N_ORIGIN, offProxy, readWorkflows, startDispatch, TRIGGER_KEY_ENV, type Dispatcher } from "./dispatch.ts";
-import { COORDINATE_KEY_ENV, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT } from "../server-portable/dispatch.ts";
+import { API_ORIGIN, dispatchSettings, N8N_ORIGIN, readWorkflows, startDispatch, TRIGGER_KEY_ENV, type Dispatcher } from "./dispatch.ts";
+import { COORDINATE_KEY_ENV, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT, offProxy } from "../server-portable/dispatch.ts";
 import { pluginNames } from "../server-portable/plugin-names.ts";
 import { relayKeyProblem } from "../server-portable/slots.ts";
 import { andList, consoleWriter, readNumber, wrapperLine, type Writer } from "./cli.ts";
@@ -628,7 +628,7 @@ function listenForRuns(env: Record<string, string | undefined>, o: NonNullable<C
   const port = o.port ?? DISPATCH_PORT;
   const host = env.OB1_LISTEN_HOST?.trim() || undefined;
   // The two calls it makes go to n8n and the REST core direct, whatever proxy this process's environment names: the
-  // trigger key and the `coordinate` key ride on them (dispatch.ts, offProxy). Bun reads the setting at each call.
+  // trigger key and the `coordinate` key ride on them (server-portable/dispatch.ts, offProxy). Bun reads the setting at each call.
   const origins = [o.n8n ?? N8N_ORIGIN, o.api ?? API_ORIGIN];
   const direct = offProxy(origins, process.env.NO_PROXY, process.env.no_proxy);
   for (const name of ["NO_PROXY", "no_proxy"]) process.env[name] = direct;

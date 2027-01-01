@@ -27,7 +27,7 @@ import { HANDLE_FIELD, keepsEveryRule, TRIGGER_HEADER } from "../deploy/orchestr
 import { KEY_HEADERS } from "../server-portable/auth.ts";
 import {
   COORDINATE_KEY_ENV, DISPATCH_ANSWER_MARGIN_MS, DISPATCH_ANSWER_MAX, DISPATCH_BODY_MAX, DISPATCH_CODES, DISPATCH_HEADER, DISPATCH_KEY_ENV, DISPATCH_NAME_MAX, DISPATCH_PATH, DISPATCH_PORT, DISPATCH_REFUSALS, DISPATCH_URL, MIN_STACK_KEY,
-  readDispatchAnswer, readDispatchRefusal, readDispatchRequest, stackKeyProblem,
+  offProxy, readDispatchAnswer, readDispatchRefusal, readDispatchRequest, stackKeyProblem,
   type DispatchRequest,
 } from "../server-portable/dispatch.ts";
 import { pluginNames } from "../server-portable/plugin-names.ts";
@@ -35,7 +35,7 @@ import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, RUN_DEADLINE_MAX_S, type Workflo
 import { RUN_DIGEST_RE, RUN_END_PATH, RUN_FAILURE_CODE_RE, RUN_SECRET_RE } from "../server-portable/run-shapes.ts";
 import { CHILDREN, COORDINATOR_OWN, childEnv, coordinate } from "./coordinator.ts";
 import {
-  answerOf, answerText, API_ORIGIN, DEADLINE_SLACK_MS, dispatchSettings, endSeen, heldPast, N8N_ORIGIN, nothingSent, offProxy, PROBE_WAITS_MS, readWorkflows, REMEDIES, REPORT_TIMEOUT_MS, REPORT_WAITS_MS, startDispatch, startableKey, TRIGGER_KEY_ENV,
+  answerOf, answerText, API_ORIGIN, DEADLINE_SLACK_MS, dispatchSettings, endSeen, heldPast, N8N_ORIGIN, nothingSent, PROBE_WAITS_MS, readWorkflows, REMEDIES, REPORT_TIMEOUT_MS, REPORT_WAITS_MS, startDispatch, startableKey, TRIGGER_KEY_ENV,
   type Dispatcher, type TriggerEnd,
 } from "./dispatch.ts";
 import { createAssert, type BooleanAssert } from "./test-support.ts";
@@ -339,6 +339,7 @@ try {
       ["a line of another scope there", { ...env, [COORDINATE_KEY_ENV]: line.replace(":coordinate:", ":run:") }, /holds a key's line for MCP_ACCESS_KEYS/],
       ["the line with its hash in capitals, and a comma after it", { ...env, [COORDINATE_KEY_ENV]: `${line.toUpperCase().replace(":COORDINATE:", ":coordinate:")},` }, /holds a key's line for MCP_ACCESS_KEYS/],
       ["two lines pasted together", { ...env, [COORDINATE_KEY_ENV]: `laptop:write:${"ab".repeat(32)},${line}` }, /holds a key's line for MCP_ACCESS_KEYS/],
+      ["the line after other text with a colon in it", { ...env, [COORDINATE_KEY_ENV]: `x:y,${line}` }, /holds a key's line for MCP_ACCESS_KEYS/],
       ["the trigger key's value as the dispatch key", { ...env, [DISPATCH_KEY_ENV]: TRIGGER_KEY }, /OB1_DISPATCH_KEY and OB1_TRIGGER_KEY hold one value/],
       ["the coordinate key's value as the dispatch key", { ...env, [COORDINATE_KEY_ENV]: DISPATCH_KEY }, /OB1_DISPATCH_KEY and OB1_COORDINATE_KEY hold one value/],
       ["the trigger key's value as the coordinate key", { ...env, [COORDINATE_KEY_ENV]: TRIGGER_KEY }, /OB1_TRIGGER_KEY and OB1_COORDINATE_KEY hold one value/],
@@ -401,6 +402,7 @@ try {
     declare("broken", "a-directory", {}, other);
     writeFileSync(join(dir, "Capitals.json"), "{}");
     writeFileSync(join(dir, "old.json.bak"), "{}");
+    writeFileSync(join(dir, "shout.JSON"), "{}");
     // An undeclared file that is a link: said once, as undeclared, and not read through.
     symlinkSync(join(dir, "fine.json"), join(dir, "undeclared-link.json"));
     writeFileSync(join(dir, "notes.txt"), "not a workflow");
@@ -425,7 +427,7 @@ try {
       ["same-name-b.json", /it breaks the workflow rules: workflow: its name \(broken: one name for two\) is plugins\/broken\/workflows\/same-name-a\.json's too/],
       ["not-json.json", /it breaks the workflow rules: workflow: is not JSON /],
       ["a-link.json", /it is no regular file$/], ["a-directory.json", /it is no regular file$/], ["Capitals.json", /it is not named as a workflow file is$/],
-      ["old.json.bak", /it is not named as a workflow file is$/], ["undeclared-link.json", /it is not declared: /],
+      ["old.json.bak", /it is not named as a workflow file is$/], ["shout.JSON", /it is not named as a workflow file is$/], ["undeclared-link.json", /it is not declared: /],
     ];
     for (const [file, why] of expected) ok(said(file, why), `left out, and said once: ${file}`, broken.lines.filter((l) => l.includes(file)));
     const ofDeclarations = (why: RegExp) => broken.lines.filter((l) => l.startsWith("dispatch: plugins/broken/workflows.json ") && why.test(l)).length === 1;
@@ -629,14 +631,22 @@ try {
     // A child run is not held to its own workflow's declared deadline: its deadline is its parent's remaining time.
     const childFar = await ask(d, request("declared", { deadlineMs: Date.now() + 10_000, root: newRun() }));
     ok(childFar.status === 200 && childFar.body?.outcome === "answered", "a run with a root is taken with a deadline past its own workflow's declared one: a child's deadline is its parent's", childFar);
-    ok(n8nSeen.length === before + 4 && seenAt("ok").length === okBefore + 2 && d.places().length === 0, "only the four sound ones reached n8n, and no place is left");
+    // No run's deadline, a child's included, is further off than the longest a workflow may declare. A timer of 2^31 ms or more fires at once: a child 25 days out would be answered DEADLINE_PASSED on the spot.
+    const linesAtCeiling = lines.length;
+    for (const [what, awayMs] of [["just past the longest a run may have", RUN_DEADLINE_MAX_S * 1000 + DEADLINE_SLACK_MS + 2000], ["25 days", 25 * 86_400_000], ["as far as a whole number goes", Number.MAX_SAFE_INTEGER - Date.now() - 1]] as const) {
+      const far = await ask(d, request("declared", { deadlineMs: Date.now() + awayMs, root: newRun() }));
+      ok(far.status === 400 && far.body?.code === "REFUSED_INPUT" && /more than 86400 seconds away/.test(String(far.body?.problem)), `a child run whose deadline is ${what} away is refused (REFUSED_INPUT), not started and not answered as past its deadline`, far);
+    }
+    const underCeiling = await ask(d, request("ok", { deadlineMs: Date.now() + RUN_DEADLINE_MAX_S * 1000 - 5000, root: newRun() }));
+    ok(underCeiling.status === 200 && underCeiling.body?.outcome === "answered" && saidSince(linesAtCeiling, /its deadline is more than 86400 s away, the longest any run may have — refused \(REFUSED_INPUT\)$/) === 1, "one under it is taken, and the refusal is said, once for its kind", { underCeiling, lines: lines.slice(linesAtCeiling) });
+    ok(n8nSeen.length === before + 5 && seenAt("ok").length === okBefore + 3 && d.places().length === 0, "only the five sound ones reached n8n, and no place is left");
     // What a request names reaches the log cut to 200 characters, with nothing in it but printable ASCII.
     const said: string[] = [];
     const fresh = start({ log: (l) => said.push(l) });
     try {
-      await ask(fresh, request(`e\u00e9\u2028\u202e\u0085${"x".repeat(240)}`));
+      await ask(fresh, request(`e\u00e9\u2028\u202e\u0085\n\u001b\u007f${"x".repeat(240)}`));
       const quoted = said[0]?.match(/is ("[^"]*"), as read/)?.[1] ?? "";
-      ok(said.length === 1 && quoted.length === 202 && quoted.startsWith(`"example/e????xxx`) && /^[\x20-\x7e]*$/.test(quoted) && !/[\u00e9\u2028\u202e\u0085]/.test(said[0] ?? "\u2028"), "a name a request gives is said cut to 200 characters, each one outside printable ASCII as a question mark: no line break or direction mark of its own reaches the log", said);
+      ok(said.length === 1 && quoted.length === 202 && quoted.startsWith(`"example/e???????xxx`) && /^[\x20-\x7e]*$/.test(quoted) && !/[\u00e9\u2028\u202e\u0085]/.test(said[0] ?? "\u2028"), "a name a request gives is said cut to 200 characters, each one outside printable ASCII as a question mark: no line break or direction mark of its own reaches the log", said);
     } finally { await fresh.stop(); }
   });
 
@@ -812,7 +822,7 @@ try {
   // ── [14] the report ───────────────────────────────────────────────────────
   await part("[14] a late end's report the REST core does not take", async () => {
     // Seven late ends at once, each with its own answers from the REST core.
-    const plans: Record<string, number[]> = { taken: [503, 503], given_up: [503, 503, 503], unauthorized: [401], no_run: [404], fault: [500], moved: [307], plain: [] };
+    const plans: Record<string, number[]> = { taken: [503, 503], given_up: [503, 503, 503], unauthorized: [401], no_run: [404], fault: [500], moved: [307], accepted: [202], plain: [] };
     const runs = Object.fromEntries(Object.keys(plans).map((k) => [k, request("late-ok", { deadlineMs: Date.now() + 150 })])) as Record<string, DispatchRequest>;
     for (const [k, plan] of Object.entries(plans)) apiPlan.set(runs[k]!.run, [...plan]);
     const linesBefore = lines.length;
@@ -823,6 +833,7 @@ try {
     const tries = (k: string) => reportsOf(runs[k]!.run).length;
     const saidOf = (k: string, re: RegExp) => lines.slice(linesBefore).some((l) => l.includes(`run ${runs[k]!.run.slice(0, 12)}…`) && re.test(l));
     ok(tries("plain") === 1 && tries("taken") === 3 && new Set(reportsOf(runs.taken!.run).map((x) => x.body)).size === 1, "a 503 (the run's calls in flight, or the store away) is tried again, the same words each time, until it is taken", tries("taken"));
+    ok(tries("accepted") === 1 && saidOf("accepted", /was not recorded: the REST core answered 202 at \/v1\/run-end/), "a 2xx that is not the route's 200 is no report taken: said, and not tried again");
     // Over the whole log, not this section's part: a line of one kind is said once a minute, and an earlier section's report would have had it.
     ok(!lines.some((l) => /answered 200 at/.test(l)) && !saidOf("plain", /recorded/), "a report the REST core took writes no line, here or in any section before", lines.filter((l) => /answered 200 at/.test(l)));
     ok(tries("given_up") === 3 && saidOf("given_up", /^dispatch: the late end of example\/late-ok, run [0-9a-f]{12}… was not recorded: the REST core answered 503 at \/v1\/run-end — the run is closed by its sweep all the same$/) && !saidOf("taken", /not recorded/), "after its tries it is left, and said: the sweep closes the run all the same", lines.slice(linesBefore));
@@ -849,13 +860,15 @@ try {
     const stuck = start({ api: `http://127.0.0.1:${mute.port}`, reportWaitsMs: [] });
     try {
       const hitsBefore = mute.hits();
-      await ask(stuck, request("late-ok", { deadlineMs: Date.now() + 150 }));
-      ok(await until(() => mute.hits() === hitsBefore + 1), "a report is on its way to a REST core that does not answer");
+      const linesBeforeStop = lines.length;
+      await Promise.all([1, 2, 3].map(() => ask(stuck, request("late-ok", { deadlineMs: Date.now() + 150 }))));
+      ok(await until(() => mute.hits() === hitsBefore + 3), "three reports are on their way to a REST core that does not answer");
       const t0 = performance.now();
       await stuck.stop();
       await stuck.reported();
-      ok(performance.now() - t0 < 1500 && mute.hits() === hitsBefore + 1 && lines.some((l) => /^dispatch: the late end of example\/late-ok, run [0-9a-f]{12}… may not have been recorded: the coordinator stopped while its report was on its way to \/v1\/run-end$/.test(l)),
-        "a stop ends it, and says the end may not have been recorded: nothing of the dispatch goes on for the report's ten seconds", Math.round(performance.now() - t0));
+      // One line for the three, written by the stop: a line a kind a minute would name the first and never count the others.
+      ok(performance.now() - t0 < 1500 && mute.hits() === hitsBefore + 3 && saidSince(linesBeforeStop, /^dispatch: the late end of example\/late-ok, run [0-9a-f]{12}… may not have been recorded: the coordinator stopped before the REST core took its report at \/v1\/run-end \(and 2 more late ends the same\)$/) === 1 && saidSince(linesBeforeStop, /recorded/) === 1,
+        "a stop ends them, and says in one line that the three ends may not have been recorded: nothing of the dispatch goes on for the report's ten seconds", { ms: Math.round(performance.now() - t0), lines: lines.slice(linesBeforeStop) });
     } finally { await stuck.stop(); mute.close(); }
 
     // A stop ends the waiting between tries.
@@ -870,7 +883,7 @@ try {
       const t0 = performance.now();
       await waiting.stop();
       await waiting.reported();
-      ok(performance.now() - t0 < 1500 && reportsOf(r.run).length === 1 && saidSince(before, /the late end of example\/late-ok, run [0-9a-f]{12}… (was not|may not have been) recorded: /) === 1, "a stop ends that wait: no further try is made, and it is said", { ms: Math.round(performance.now() - t0), tries: reportsOf(r.run).length, lines: lines.slice(before) });
+      ok(performance.now() - t0 < 1500 && reportsOf(r.run).length === 1 && saidSince(before, /the late end of example\/late-ok, run [0-9a-f]{12}… (was not recorded: .*|may not have been recorded: the coordinator stopped before the REST core took its report at \/v1\/run-end)$/) === 1, "a stop ends that wait: no further try is made, and it is said", { ms: Math.round(performance.now() - t0), tries: reportsOf(r.run).length, lines: lines.slice(before) });
     } finally { await waiting.stop(); }
 
     // Nothing of a late end, or of a report tried again, is kept either: 60 of each on, a full collection finds about as many promises as before.
@@ -1075,12 +1088,32 @@ try {
 
       // The stop ends an ask on its way.
       const mute = await rawServer(() => {});
-      const c11 = begin({ dispatch: { ...planted, api: `http://127.0.0.1:${mute.port}` } }, []);
+      const cutAsk: string[] = [];
+      const c11 = begin({ dispatch: { ...planted, api: `http://127.0.0.1:${mute.port}` } }, cutAsk);
       ok(await until(() => mute.hits() === 1), "the start's ask is on its way to a REST core that does not answer");
       const tStop = performance.now();
       c11.stop("SIGTERM");
       await c11.done;
-      ok(performance.now() - tStop < 600, `the stop ends it, and does not wait on it (${Math.round(performance.now() - tStop)} ms)`);
+      ok(performance.now() - tStop < 600 && !cutAsk.some((l) => /`coordinate` key/.test(l)), `the stop ends it, does not wait on it, and says nothing of the key (${Math.round(performance.now() - tStop)} ms)`, cutAsk);
+
+      // What answers at the REST core's address may not be the REST core. Only its own 404 says the key is listed, and of what another says only a code of a code's shape reaches the log.
+      const askAt = async (answer: () => Response) => {
+        const heard: string[] = [], sent: Record<string, string>[] = [];
+        const odd = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { sent.push(Object.fromEntries(req.headers)); return answer(); } });
+        const asking = start({ api: `http://127.0.0.1:${odd.port}`, probeKey: true, probeWaitsMs: [], log: (l) => heard.push(l) });
+        try { await until(() => heard.some((l) => /`coordinate` key/.test(l))); } finally { await asking.stop(); await odd.stop(true); }
+        return { line: heard.find((l) => /`coordinate` key/.test(l)) ?? "", sent };
+      };
+      const said404 = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+      const forged = await askAt(() => said404(404, { code: `X\ndispatch: forged ${"y".repeat(3000)}` }));
+      ok(/the answer was 404, which is not the REST core's/.test(forged.line) && !/forged|\n/.test(forged.line) && forged.line.length < 300, "a code that has no code's shape is not said: what answers there cannot write a line of the log", forged.line.slice(0, 300));
+      const noRoute = await askAt(() => said404(404, { code: "NO_ROUTE" }));
+      ok(/the answer was 404 NO_ROUTE, which is not the REST core's for a run that is not there/.test(noRoute.line), "a REST core from before the route answers 404 NO_ROUTE: said with its code, and no word that the key is listed", noRoute.line);
+      const otherStatus = await askAt(() => said404(400, { code: "RUN_NOT_FOUND" }));
+      ok(/the answer was 400 RUN_NOT_FOUND, which is not/.test(otherStatus.line), "RUN_NOT_FOUND under another status is not the REST core's answer either", otherStatus.line);
+      const unsized = await askAt(() => new Response(new ReadableStream({ async pull(c) { await Bun.sleep(5); c.enqueue(new TextEncoder().encode(JSON.stringify({ code: "RUN_NOT_FOUND" }))); c.close(); } }), { status: 404 }));
+      ok(/the answer was 404, which is not/.test(unsized.line) && unsized.sent.length === 1, "a body that does not say its length is not read: its 404 is no word on the key", unsized.line);
+      ok(forged.sent[0]?.["accept-encoding"] === "identity", "the ask, as a report, asks for its answer as it is sent: the bound on its length is then the bound on what is read", forged.sent[0]);
       mute.close();
       ok(PROBE_WAITS_MS.join() === "1000,2000,4000,8000,15000,30000", "outside a suite the ask is made again over about a minute, while the REST core starts");
 
@@ -1119,7 +1152,8 @@ try {
     const child = join(root, "proxy-child.ts");
     writeFileSync(child, `
 import { coordinate } from ${JSON.stringify(join(import.meta.dir, "coordinator.ts"))};
-import { offProxy, readWorkflows, startDispatch } from ${JSON.stringify(join(import.meta.dir, "dispatch.ts"))};
+import { readWorkflows, startDispatch } from ${JSON.stringify(join(import.meta.dir, "dispatch.ts"))};
+import { offProxy } from ${JSON.stringify(join(import.meta.dir, "../server-portable/dispatch.ts"))};
 const [n8n, api, plugins, guard] = process.argv.slice(2);
 const keys = { key: process.env.OB1_DISPATCH_KEY, triggerKey: process.env.OB1_TRIGGER_KEY, coordinateKey: process.env.OB1_COORDINATE_KEY };
 let stop;

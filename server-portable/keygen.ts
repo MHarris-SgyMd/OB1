@@ -75,10 +75,10 @@ if (minted === "read") {
   console.log(`  run's input. Alone it grants nothing. Never a client's.`);
   console.log(`  List it only for a plugin whose n8n workflows provisioning loads: the key in`);
   console.log(`  OB1_RUN_KEYS as <plugin>=<key>, this line in MCP_ACCESS_KEYS, then recreate the`);
-  console.log(`  REST core (plugins/README.md, "Loading into n8n"). Nothing starts a plugin's`);
-  console.log(`  workflow yet (SMD-5504). A release from before the run scope fails its`);
-  console.log(`  preflight on a run line and its api does not start: take the line out before`);
-  console.log(`  rolling back to one.`);
+  console.log(`  REST core (plugins/README.md, "Loading into n8n"). Nothing asks for a plugin's`);
+  console.log(`  workflow to be started yet (SMD-5503). A release from before the run scope`);
+  console.log(`  fails its preflight on a run line and its api does not start:`);
+  console.log(`  take the line out before rolling back to one.`);
   console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
 } else if (minted === "coordinate") {
   console.log(`  Coordinate: this key calls no tool — every server refuses it as a caller. It is`);

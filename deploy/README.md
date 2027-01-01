@@ -5737,7 +5737,7 @@ twice, and the n8n credential names
 `OB1 run trigger`, `OB1 run — <plugin>` and `OB1 plugin <plugin> — <id>`
 are its own, so a credential of yours under one is deleted at the next
 run and a published workflow that names it unpublished.
-Nothing starts a plugin's workflow yet (SMD-5504).
+Nothing asks for a plugin's workflow to be started yet (SMD-5503).
 
 `--url` names n8n's origin where it is not `http://127.0.0.1:$N8N_PORT`. A
 user and password in it (`http://user:pass@host`, for a front before n8n)
