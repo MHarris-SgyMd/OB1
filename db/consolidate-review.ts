@@ -53,7 +53,7 @@ import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
-import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partsCount, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, sideName, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { describeHolder, leaseHolders } from "./lease.ts";
 import { type Writer } from "./cli.ts";
 import { printFailures } from "./claim-loop.ts";
@@ -178,7 +178,9 @@ export const lineageLine = (p: Listed) =>
  */
 export const sideLines = (label: "newer" | "older", s: ProposalSide, at: Stamp) => {
   const notice = s.writer ? ingestedNotice({ trust: s.writer.trust }) : null;
-  const head = `     ${label} [${day(at)}]${s.edited ? " EDITED SINCE JUDGED" : ""}`;
+  // The side's letter beside its name, as the tool's reply says it (sideName, SMD-5237): the reason names the
+  // thoughts by the letters the judge was asked about.
+  const head = `     ${sideName(label)} [${day(at)}]${s.edited ? " EDITED SINCE JUDGED" : ""}`;
   return `${notice ? `${head} ${notice}\n        text: ${snippet(s.content)}` : `${head} ${snippet(s.content)}`}\n        ID: ${s.id}` +
     (s.writer ? `\n        ${proposalWriterLine(s.writer)}` : "") +
     (s.supersededBy ? `\n        ${supersededLine(s.supersededBy)}` : "") +
@@ -347,7 +349,9 @@ export async function printParts(ctx: ReviewContext, word: PartSelectionWord): P
     out(PARTS_AFTER ? `  no more ${what} past this cursor — the listing ends here` : `  no ${what}`);
     return;
   }
-  out(`  ${page.parts.length} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first${page.remaining > 0 ? ` — the first ${page.parts.length} of ${page.parts.length + page.remaining}` : ""}. ${PARTS_ARE}:\n`);
+  // The page's count and, where more follow, the listing's total from the page's first on, as the tool's reply says
+  // them (partsCount, SMD-5237: "3 of 83 pending settled part(s)"; until then this line ended "— the first 3 of 83").
+  out(`  ${partsCount(page.parts.length, page.remaining)} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}:\n`);
   // What WAITS means, once a page that shows a waiting part, as the tool's reply says it.
   if (page.parts.some(partWaits)) out(`  ${PARTS_WAIT_KEY}`);
   page.parts.forEach((p, i) => out(`${partBlock(p, i + 1, { indent: "  ", day })}\n`));

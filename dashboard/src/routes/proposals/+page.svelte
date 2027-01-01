@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
+	import { sideNamed } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import { ingestedNotice } from '../../../../server-portable/core/filter.ts';
 	import type { ActionData, PageData } from './$types';
@@ -104,7 +105,8 @@
 						{#each [['newer', p.newer], ['older', p.older]] as const as [label, s] (label)}
 							{@const notice = s.writer ? ingestedNotice({ trust: s.writer.trust }) : null}
 							<div class="pl-3 border-l border-white/10 space-y-0.5 [overflow-wrap:anywhere]">
-								<div class="text-text-muted">{label}{p.stands === label ? ' — stands' : ''} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''}</div>
+								<!-- The side's letter beside its name (SMD-5237): the reason above is the judge's or the writer's, who was asked about THOUGHT A, the older, and THOUGHT B. -->
+								<div class="text-text-muted">{sideNamed(label)}{p.stands === label ? ' — stands' : ''} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''}</div>
 								{#if notice}<div class="text-amber-300" role="note">{notice}</div>{/if}
 								<a class="hover:text-primary-light" href="{base}/thoughts/{s.id}">{s.line}</a>
 								{#if by(s)}<div class="text-xs text-text-muted">By: {by(s)}</div>{/if}
