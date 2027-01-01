@@ -60,8 +60,13 @@ const see = (beats: WorkerHeartbeat[], waited: Parameters<typeof seen>[1]) => se
   const one = see([beat(SLEEP, { ...asleep, waiting: ["consolidate"], answered: { extract: T2, consolidate: T1 } })], []);
   ok(kinds(one) === `waiting consolidate@start@${SLEEP}` && one.kind === "waiting" && one.waiters[0].answered === T1,
     "the scheduler's row with a pass waiting at its start: that pass waits, with the row's mark of that pass's last answer, not another's");
-  ok(kinds(see([beat(SLEEP, { ...asleep, waiting: ["extract"], waitingMidPass: ["consolidate", "reembed"] })], [])) === `waiting extract@start@${SLEEP},consolidate@mid-pass@${SLEEP},reembed@mid-pass@${SLEEP}`,
+  ok(kinds(see([beat(SLEEP, { ...asleep, waiting: ["extract"], waitingMidPass: ["consolidate", "retag"] })], [])) === `waiting extract@start@${SLEEP},consolidate@mid-pass@${SLEEP},retag@mid-pass@${SLEEP}`,
     "waits at a start and mid-pass on one row: each named with where it waits");
+  // The scheduler's re-embed is set down within a poll and held out till a rescan: no wait here. A re-embed follower run by hand, on its own row, is one.
+  const REEM = "heartbeat:reembed:stub-embed@1024";
+  ok(kinds(see([beat(SLEEP, { ...asleep, waiting: ["reembed"], waitingMidPass: ["reembed"] })], [])) === "none" && kinds(see([beat(SLEEP, { ...asleep, waiting: ["reembed"], waitingMidPass: ["reembed", "extract"] })], [])) === `waiting extract@mid-pass@${SLEEP}`
+      && kinds(see([beat(REEM, { waitingMidPass: ["reembed"] })], [])) === `waiting reembed@mid-pass@${REEM}`,
+    "re-embed waiting on the scheduler's row is no wait, at its start or mid-pass, and takes no other pass's wait with it; a re-embed follower's own row waiting is one");
   const bare = see([beat(CONS, { waitingMidPass: ["consolidate"] }), beat(EXTR, {})], []);
   ok(kinds(bare) === `waiting consolidate@mid-pass@${CONS}` && bare.kind === "waiting" && bare.waiters[0].answered === null, "a follower waiting mid-pass beside one that runs: a pass waits; a row with no mark has none");
   ok(kinds(see([beat(SLEEP, { ...asleep, waiting: ["consolidate"], paused: { since: "2026-12-28T19:29:00.000Z" } })], [])).startsWith("waiting "), "a wait going on under a live call's pause is still a wait");
@@ -82,12 +87,10 @@ const see = (beats: WorkerHeartbeat[], waited: Parameters<typeof seen>[1]) => se
   ok(kinds(see(row({ answered: { consolidate: "2026-12-28T19:00:00.000Z" } }), w)) === "back", "marks are read for change, not order: an answer stamped by a clock behind is still another answer");
   const never = [{ pass: "consolidate", key: SLEEP, answered: null }];
   ok(kinds(see([beat(SLEEP, asleep)], never)) === "none" && kinds(see([beat(SLEEP, { ...asleep, answered: { consolidate: T1 } })], never)) === "back", "a pass with no answer before the wait is back at its first");
-  // Held out by the scheduler: its own word that the pass is set down, which is no wait.
-  ok(kinds(see(row({ holds: [{ pass: "consolidate", why: "judge", until: null }] }), w)) === "back", "the pass that waited, held out by the scheduler: no longer waiting");
-  ok(kinds(see(row({ holds: [{ pass: "retag", why: "key", until: null }] }), w)) === "none", "another pass held out says nothing of this one");
-  const re = [{ pass: "reembed", key: SLEEP, answered: null }, ...w];
-  ok(kinds(see(row({ holds: [{ pass: "reembed", why: "outage", until: null }], answered: { consolidate: T2 } }), re)) === "back" && kinds(see(row({ holds: [{ pass: "reembed", why: "outage", until: null }] }), re)) === "none",
-    "re-embed set down for its provider and consolidate answered: the outage's passes wait no longer; with consolidate unanswered, not yet");
+  // Held out by the scheduler is not back: it holds a pass whose start the provider refused, for its retry, as it holds one set down.
+  ok(kinds(see(row({ holds: [{ pass: "consolidate", why: "model", until: "2026-12-28T19:35:00.000Z" }], outcome: "failed" }), w)) === "none" && kinds(see(row({ holds: [{ pass: "consolidate", why: "judge", until: null }] }), w)) === "none",
+    "the pass that waited, held out by the scheduler after a refusal or set down: not back, whatever the hold's reason");
+  ok(kinds(see(row({ holds: [{ pass: "consolidate", why: "model", until: null }], answered: { consolidate: T2 } }), w)) === "back", "held out with a newer answer marked: back by the answer");
   // A row that is gone waits on nothing, where the read was whole; a row the read did not take, or took and could not parse, is not gone.
   ok(kinds(seen([], w, new Set())) === "back" && kinds(seen([beat(EXTR, {})], w, new Set([EXTR]))) === "back", "the row gone from a whole read: back");
   ok(kinds(seen([], w, null)) === "none", "a read that met more rows than it takes says nothing of a row it did not take");
@@ -146,7 +149,7 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   ok(over.actions.length === 1 && over.actions[0].s === 6300 && "close" in over.actions[0].action && over.actions[0].action.item === long.state.item && over.state.since === null && over.state.item === null,
     `the pass back closes it once, ${CLEAR_S} s after it was first found back, and no outage is left in hand (${JSON.stringify(over.actions.map((a) => a.s))})`);
   const reason = over.actions[0] && "close" in over.actions[0].action ? over.actions[0].action.close : "";
-  ok(/^consolidate waits no longer since about 2026-12-28 21:10 UTC \(the provider answered, or the scheduler holds the pass out\), after about 99 min seen waiting in all: closed by the coordinator\.$/.test(reason), `the reason says since when and how long it was seen waiting (${reason})`);
+  ok(/^consolidate waits no longer since about 2026-12-28 21:10 UTC \(the provider answered, or the pass's row is gone\), after about 99 min seen waiting in all: closed by the coordinator\.$/.test(reason), `the reason says since when, by which of the two ways a pass is back, and how long it was seen waiting (${reason})`);
   // Back is a fact of the rows, not of how often they are read: found back, then a coordinator away for an hour, the next read closes it.
   const found = step(long.state, back, at(6000), cfg);
   const later = step(found.state, back, at(6000 + 3600), cfg);
@@ -218,6 +221,10 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
     "a time not of the stamp's shape is no time: no outage where it is the first sighting's, and the last sighting falls back to the first");
   const noItem = parseNotice(JSON.stringify({ ...s, item: "not-an-id", waitedS: -5, waited: [{ pass: "a", key: "k" }, { pass: "a", key: "k", answered: "x" }, { pass: "", key: "k" }, 7, { pass: "b" }] }), at(60));
   ok(noItem.item === null && noItem.opened === null && noItem.waitedS === 0 && JSON.stringify(noItem.waited) === JSON.stringify([{ pass: "a", key: "k", answered: null }]), "an id that is no uuid is no item; a count below zero is zero; a pass and its row are kept once, and one without both not at all");
+  const long = (n: number) => "x".repeat(n);
+  const lengths = parseNotice(JSON.stringify({ ...s, waited: [{ pass: long(100), key: long(300), answered: long(40) }, { pass: long(101), key: "k" }, { pass: "p", key: long(301) }, { pass: "q", key: "k", answered: long(41) }] }), at(60)).waited;
+  ok(lengths.length === 2 && lengths[0].pass.length === 100 && lengths[0].key.length === 300 && lengths[0].answered?.length === 40 && lengths[1].pass === "q" && lengths[1].answered === null,
+    "a stored pass is at most 100 characters and its row's key 300, and one past either is not kept; a mark past 40 is no mark");
   const big = parseNotice(JSON.stringify({ ...s, waitedS: 1e308, waited: Array.from({ length: 10_000 }, (_, i) => ({ pass: `p${i}`, key: `k${i}` })) }), at(60));
   ok(big.waitedS === MAX_COUNTED_S && big.waited.length === MAX_WAITED && step(big, waiting, at(120), cfg).state.waited.length === MAX_WAITED && step(big, waiting, at(120), cfg).state.waitedS === MAX_COUNTED_S,
     `a stored count is at most a year and a stored outage at most ${MAX_WAITED} passes, and a read keeps both bounds (${big.waitedS}, ${big.waited.length})`);
@@ -249,7 +256,7 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   ok(calls >= 3 && lines.length === 0, `it reads every period, and a read with nothing to say says nothing (${calls} reads)`);
   answer = async () => { await Bun.sleep(100); return idle(); };
   await Bun.sleep(250);
-  ok(most === 1, "a read that outlasts the period is not joined by a second");
+  ok(most === 1 && lines.length === 0, "a read that outlasts the period is not joined by a second, and one within its bound is not said to be held");
   const state: NoticeState = { ...noOutage(NOW), waitedS: 930, since: NOW, lastWait: NOW, waited: [{ pass: "consolidate", key: SLEEP, answered: null }] };
   answer = async () => { throw new Error("connection refused\nmore"); };
   const failed = (await during(150)).filter((l) => /could not read the passes' rows for an outage \(connection refused\) — the passes run on/.test(l));
@@ -277,6 +284,11 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   once = 0;
   answer = async () => (once++ === 0 ? { did: "closed", item: "11111111-2222-3333-4444-555555555555", outcome: "changed", state: noOutage(NOW) } : idle());
   ok((await during(100)).filter((l) => /^coordinator: the outage is over, and open item 11111111-2222-3333-4444-555555555555 is closed$/.test(l)).length === 1, "an item closed is said, once");
+  // The next outage's close that cannot be made is said for itself: once an outage, not once a coordinator's life.
+  answer = async () => ({ did: "not-closed", item: "11111111-2222-3333-4444-555555555555", why: "canceling statement due to lock timeout", state: back });
+  ok((await during(150)).filter((l) => /could not be closed/.test(l)).length === 1, "a close that could not be made in the next outage is said again, once");
+  answer = async () => idle();
+  await Bun.sleep(60);
   once = 0;
   answer = async () => (once++ === 0 ? { did: "closed", item: "11111111-2222-3333-4444-555555555555", outcome: "left dropped", state: noOutage(NOW) } : idle());
   ok((await during(100)).some((l) => /the outage is over; open item 11111111-2222-3333-4444-555555555555 was not closed by this \(left dropped\)$/.test(l)), "an item the operator had settled is said as left");
@@ -300,6 +312,19 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   await Bun.sleep(400);
   ok(stuckCalls === 1 && stuckLines.length === 1 && /^coordinator: a read of the passes' rows for an outage has not ended in 0 s — the database holds it; no further read starts until it ends$/.test(stuckLines[0]),
     `a read that does not end is said once past its bound, and no second read is begun behind it (${stuckCalls} read(s); ${stuckLines.join(" | ")})`);
+  // Held reads that each end in a failure (a lock's bound, say) are one holding: said once until a read lands, then afresh.
+  const heldLines: string[] = [];
+  let heldMode: "fail" | "land" = "fail";
+  const heldWatch = watchOutages({ sql: null as never, noticeS: 900, everyS: 0.02, err: (l) => heldLines.push(l), timeoutMs: 60,
+    run: async () => { await Bun.sleep(150); if (heldMode === "fail") throw new Error("lock timeout"); return idle(); } });
+  await Bun.sleep(700);
+  const heldSaid = heldLines.filter((l) => /has not ended/.test(l)).length;
+  heldMode = "land";
+  await Bun.sleep(400);
+  heldMode = "fail";
+  await Bun.sleep(500);
+  await heldWatch.stop();
+  ok(heldSaid === 1 && heldLines.filter((l) => /has not ended/.test(l)).length >= 2, `reads the database holds one after another, each failing, are said held once; after a read lands, the next held one is said again (${heldSaid}, then ${heldLines.filter((l) => /has not ended/.test(l)).length})`);
   const t0 = Date.now();
   await stuck.stop();
   ok(Date.now() - t0 < 1000, `a read that never ends holds the stop for its bound and no longer (${Date.now() - t0} ms)`);

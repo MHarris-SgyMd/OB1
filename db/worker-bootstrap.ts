@@ -1123,7 +1123,8 @@ export async function waitAtStart(o: {
   o.writer.err(`  ${o.who} is not answering at start (${o.why.slice(0, 200)}) — the follower ${o.meanwhile} after ${OUTAGE_MS.first / 1000} s and then twice as long each time, up to ${OUTAGE_MS.max / 60_000} min`);
   await o.stamper?.startWait?.(true);
   // Unsaid with whether the provider answered and nothing refuses the start (SMD-5704): read before the word, so a
-  // provider back with a refusal (a key revoked, a model unserved) is not said as an answer. A stop or a wake: not one.
+  // provider back with a refusal (a key revoked, a model unserved) is not said as an answer, and the row says the
+  // pass waits until that is read. A stop or a wake that ends the wait before a probe is answered is no answer.
   let answered: Probe | null = null;
   let refused: FollowerRefusal | null = null;
   let up = false;

@@ -9398,9 +9398,13 @@ async function subjectScaffold(sql: SQL) {
        AND (${event}::text IS NULL OR wait_event = ${event}::text)`) as { n: number }[])[0].n > 0;
   const hearInto = (into: StartResult[]) => (r: StartResult) => { into.push(r); };
   const waited: string[] = [];
+  /** What the row hears of the provider's answers (SMD-5704): a wait unsaid with whether it ended on one, and a start whose first probe got one. */
+  const answers: string[] = [];
   const waitRow = {
     key: "heartbeat:sleep", stamp: async (o: string) => { waited.push(`stamp:${o}`); }, end: async (o: string) => { waited.push(`end:${o}`); },
-    startWait: async (on: boolean) => { waited.push(`startWait:${on}`); }, providerWait: async (on: boolean) => { waited.push(`providerWait:${on}`); },
+    startWait: async (on: boolean, answered?: boolean) => { waited.push(`startWait:${on}`); if (!on) answers.push(`start:${answered}`); },
+    providerWait: async (on: boolean, _byThought?: boolean, answered?: boolean) => { waited.push(`providerWait:${on}`); if (!on) answers.push(`provider:${answered}`); },
+    startAnswered: async () => { answers.push("answered at once"); },
     during: <T,>(p: Promise<T>) => p, alive: async () => {},
   } as unknown as PassStamper;
   const done = async () => {
@@ -9409,12 +9413,12 @@ async function subjectScaffold(sql: SQL) {
     await sql`DELETE FROM thoughts`;
     Object.assign(JUDGE_ALARM, alarmDefaults);
   };
-  return { alarmDefaults, jw, owns, ownEfforts, judgeScript, probeScript, seed, env, caught, extractRun, sweep, BUDGET_MS, BUDGET_SESSION, WATCHED_MS, WATCHED_SESSION, tally, subjects, POOL, claimOf, alarmAt, seedAll, statusOf, drop, caseTrigger, backstop, orHung, settled, waitingOnLock, hearInto, waited, waitRow, done };
+  return { alarmDefaults, jw, owns, ownEfforts, judgeScript, probeScript, seed, env, caught, extractRun, sweep, BUDGET_MS, BUDGET_SESSION, WATCHED_MS, WATCHED_SESSION, tally, subjects, POOL, claimOf, alarmAt, seedAll, statusOf, drop, caseTrigger, backstop, orHung, settled, waitingOnLock, hearInto, waited, waitRow, answers, done };
 }
 
 if (want("10h")) {
   console.log("\n[10h] db/extract-entities.ts: a thought's own subject — the rules' recorded with its entities under each rule's key, no model asked, again at an edited text; a session whose prompts name no ticket, a note's context ticket and a first line's UTF-8 left to the model; --subjects the sweep for the rest, the judge model asked of the thought alone, an unread answer counted, a moved text kept, a subject found under version 1's keys found again; a dry run, the rules alone, a limit, a stop, the egress gate, the provider's refusal and outage, a brain without 130's set close or set door and a role without its grants, as the pass meets each; the sweep from a pool, a claim finished the record of a thought asked, a failed one asked again by --retry-failed, a moved text pooled again by its edit, an out-of-date subject closed, a judge whose answers give no subject stopped (migrations 111, 113 and 130, SMD-3306)");
-  const { alarmDefaults, jw, owns, ownEfforts, judgeScript, probeScript, seed, env, caught, extractRun, sweep, BUDGET_MS, BUDGET_SESSION, WATCHED_MS, WATCHED_SESSION, tally, subjects, POOL, claimOf, alarmAt, seedAll, statusOf, drop, caseTrigger, backstop, orHung, settled, waitingOnLock, hearInto, waited, waitRow, done } = await subjectScaffold(sql);
+  const { alarmDefaults, jw, owns, ownEfforts, judgeScript, probeScript, seed, env, caught, extractRun, sweep, BUDGET_MS, BUDGET_SESSION, WATCHED_MS, WATCHED_SESSION, tally, subjects, POOL, claimOf, alarmAt, seedAll, statusOf, drop, caseTrigger, backstop, orHung, settled, waitingOnLock, hearInto, waited, waitRow, answers, done } = await subjectScaffold(sql);
   /** A session summary as the capture hook writes one (renderSummary): its header, then each part a blank line apart. */
   const summary = (ticket: string, prompt: string, outcome = "The work done in it.") =>
     [`Session summary — ${ticket} — claude-code — ob1 (michaelharris/${ticket.toLowerCase()}-work) — 2026-10-01`, `Title: ${prompt}`, `Asked (1 prompt):\n- ${prompt}`,
@@ -14205,7 +14209,7 @@ if (want("10h")) {
       const restoreOutage = shortenOutage(200, 400);
       const waitHeard: StartResult[] = [], lateHeard: StartResult[] = [];
       let startWaitRun: SweepRun | null = null, stoppedWait: SweepRun | null = null, lateMissing: SweepRun | null = null;
-      let startWaitWords = "", stoppedWaitWords = "", startWaitAsked = 0, startWaitProbes = 0;
+      let startWaitWords = "", stoppedWaitWords = "", startWaitAsked = 0, startWaitProbes = 0, startWaitAnswers = "", stoppedWaitAnswers = "", refusedWaitAnswers = "";
       let lateRefused: SweepRun | null = null;
       const lateRefusedHeard: StartResult[] = [];
       const [startWaitT] = await seedAll(["Start note 2: sweep-pass-good work, claimed once the judge answers."]);
@@ -14213,7 +14217,9 @@ if (want("10h")) {
         probeScript.push("503", "503");
         const askedBefore = jw.ownCalls;
         const probesBefore = jw.probes;
+        answers.length = 0;
         startWaitRun = await orHung(sweep({ follow: 1, limit: 1, stamper: waitRow, onStart: hearInto(waitHeard), signal: backstop() }));
+        startWaitAnswers = answers.splice(0).join();
         startWaitAsked = jw.ownCalls - askedBefore;
         startWaitProbes = jw.probes - probesBefore;
         startWaitWords = waited.join(",");
@@ -14225,6 +14231,11 @@ if (want("10h")) {
         startWaitStop.abort();
         stoppedWait = await startWaitStopping;
         stoppedWaitWords = waited.join(",");
+        stoppedWaitAnswers = answers.splice(0).join();
+        // The start's wait ended on a refusal, the model unserved: unsaid as no answer.
+        probeScript.splice(0, probeScript.length, "503", "404");
+        await orHung(sweep({ follow: 1, stamper: waitRow, signal: backstop() }));
+        refusedWaitAnswers = answers.splice(0).join();
         probeScript.splice(0, probeScript.length, "503", "404");
         lateMissing = await orHung(sweep({ follow: 1, onStart: hearInto(lateHeard), signal: backstop() }));
         // A refusal ends the start's wait as an unserved model does (PR 6b-1's review pass 2, mutant: a wait going on past
@@ -14238,6 +14249,7 @@ if (want("10h")) {
       assert(startWaitRun?.code === 0 && startWaitWords === "startWait:true,startWait:false,end:stopped" && JSON.stringify(waitHeard) === JSON.stringify([{ ok: true, provider: "up" }])
           && /^ {2}stub-judge is not answering at start \(503 .*\) — the run claims nothing until it does;/m.test(startWaitRun.stderr) && /^ {2}stub-judge answers after \d+ s$/m.test(startWaitRun.stdout)
           && startWaitAsked === 1 && (await claimOf(startWaitT))?.status === "succeeded"
+          && startWaitAnswers === "start:true" && stoppedWaitAnswers === "start:false" && refusedWaitAnswers === "start:false"
           && stoppedWait?.code === 0 && stoppedWaitWords === "startWait:true,startWait:false,end:stopped" && /stopped before the pass began/.test(stoppedWait.stderr)
           && lateMissing?.code === 2 && JSON.stringify(lateHeard) === JSON.stringify([{ ok: false, refused: "model" }]),
         `a following run waits at its start for a judge not answering, said through its row, and claims once it answers; stopped there, 0; unserved once it answers, model (exits ${startWaitRun?.code ?? "still running at 30 s"}, ${stoppedWait?.code ?? "still running at 30 s"}, ${lateMissing?.code ?? "still running at 30 s"}; words ${startWaitWords} | ${stoppedWaitWords}; heard ${JSON.stringify([waitHeard, lateHeard])}; ${startWaitAsked} asked)`);
@@ -14258,7 +14270,7 @@ if (want("10h")) {
         for (const [k, w] of [["x", "Outage note 1"], ["y", "Outage note 2"], ["b", "Outage note 3"], ["h", "Outage note 4"], ["p", "Outage note 5"], ["s", "Outage note 6"]] as const) if (t.includes(w)) outageAsks.push(k);
       };
       let poisonRun: SweepRun | null = null, busyRun: SweepRun | null = null, handPoison: SweepRun | null = null, pausedRun: SweepRun | null = null, waitStopped: SweepRun | null = null;
-      let poisonWords = "", busyWords = "", pausedWords = "", waitStoppedWords = "", busyAsks = "", handAsks = "";
+      let poisonWords = "", busyWords = "", pausedWords = "", waitStoppedWords = "", busyAsks = "", handAsks = "", poisonAnswers = "", waitStoppedAnswers = "";
       let busyClaim: string | undefined, handClaim: string | undefined, pausedClaim: string | undefined, waitStoppedClaim: string | undefined;
       let missingRun: SweepRun | null = null, missingWords = "", missingClaim: string | undefined;
       let settleRun: SweepRun | null = null, settleProbes = 0, settleClaim: string | undefined, limitRun: SweepRun | null = null;
@@ -14276,7 +14288,9 @@ if (want("10h")) {
           stopping.abort();
           return running;
         };
+        answers.length = 0;
         poisonRun = await followTo(() => waited.includes("stamp:ok"));
+        poisonAnswers = answers.splice(0).join();
         poisonWords = waited.join(",");
         // The outage's wait goes on past a probe out and one missing, and settles on one refusing: the start's probe, then
         // three in the wait (PR 6b-1's review pass 2, mutant: one probe, or settling on missing, or only on an answer,
@@ -14325,7 +14339,9 @@ if (want("10h")) {
         probeScript.splice(0, probeScript.length, "up", ...Array.from({ length: 60 }, () => "503"));
         const [stoppedT] = await seedAll(["Outage note 6: sweep-pass-good work, its provider down as the run waits."]);
         outageIds.push(stoppedT);
+        answers.length = 0;
         waitStopped = await followTo(() => waited.includes("providerWait:true"));
+        waitStoppedAnswers = answers.splice(0).join();
         waitStoppedWords = waited.join(",");
         waitStoppedClaim = (await claimOf(stoppedT))?.status;
         jw.judgeMode = "answer";
@@ -14361,6 +14377,7 @@ if (want("10h")) {
           && pausedRun?.code === 0 && !pausedWords.includes("providerWait") && pausedWords.endsWith("end:stopped") && pausedClaim === "succeeded"
           && missingRun?.code === 0 && missingWords.startsWith("providerWait:true,providerWait:false,stamp:ok") && missingClaim === "succeeded"
           && waitStopped?.code === 0 && waitStoppedWords === "providerWait:true,providerWait:false,end:stopped" && waitStoppedClaim === "pending"
+          && poisonAnswers.startsWith("answered at once,provider:true") && waitStoppedAnswers === "answered at once,provider:false"
           && handPoison?.code === 1 && handAsks === "h,h,h,h" && /The provider is not answering after 3 pauses/.test(handPoison.stderr) && handClaim === "pending",
         `a 503 makes no suspect, waited out again and again; the pauses alone say no wait; a model gone missing mid-run is waited out; a stop in the wait ends the run, unsaid; a run by hand ends after its pauses (exits ${[busyRun, pausedRun, missingRun, waitStopped, handPoison].map((r) => r?.code ?? "hung").join(", ")}; busy ${busyAsks.split(",").length} asks, ${busyClaim}; words ${busyWords.slice(0, 120)} | ${pausedWords} | ${missingWords} | ${waitStoppedWords}; by hand ${handAsks}, ${handClaim})`);
       assert(settleRun?.code === 0 && settleProbes === 4 && settleClaim === "succeeded"
@@ -30734,11 +30751,21 @@ if (want("37")) {
     // source's heartbeats, so a canary never reports stable's workers (review pass 1).
     const keep = await hsql`SELECT key, value FROM ob1_config WHERE key IN ('tier', 'last_refresh')`;
     await passStamper({ sql: hsql as never, worker: "board-sync", intervalS: 300 }).stamp("ok");
-    // And the source's outage notice (SMD-5704): its count and its item's id are the source's, which this tier's coordinator would go on from.
+    // And the source's outage notice (SMD-5704): its count and its item's id are the source's, which this tier's
+    // coordinator would go on from. The item the dump copied open is dropped with it, as nothing here would close it;
+    // an item of the operator's own, and one of the coordinator's already settled, are left.
     await hsql`INSERT INTO ob1_config (key, value) VALUES (${NOTICE_KEY}, '{"v":1}') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    const opened = async (text: string, name: string) => ((await hsql`SELECT open_item(${text}::text, NULL::text, NULL::text, NULL::uuid, NULL::text, false, ${{ name, scope: "write" }}::jsonb) AS r`) as { r: { item: { id: string } } }[])[0].r.item.id;
+    const copied = await opened("Outage: consolidate seen waiting 20 min in all", NOTICE_ACTOR);
+    const settledOne = await opened("Outage: extract seen waiting 16 min in all", NOTICE_ACTOR);
+    await hsql`SELECT set_item_status(${settledOne}::text, 'done'::text, 'closed before the refresh'::text, ${{ name: NOTICE_ACTOR, scope: "write" }}::jsonb)`;
+    const operators = await opened("an item of the operator's own", "op-refresh");
     await settleRefreshed(hsql as never, "canary");
     const [{ notices }] = (await hsql`SELECT count(*)::int AS notices FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { notices: number }[];
-    assert(notices === 0, `a refresh's settle leaves no outage notice of the source's either (${notices})`);
+    const after3 = Object.fromEntries(((await hsql`SELECT item_id::text AS id, status FROM open_items WHERE item_id = ANY(${hsql.array([copied, settledOne, operators], "TEXT")}::uuid[])`) as { id: string; status: string }[]).map((r) => [r.id, r.status]));
+    await hsql`DELETE FROM open_items WHERE item_id = ANY(${hsql.array([copied, settledOne, operators], "TEXT")}::uuid[])`;
+    assert(notices === 0 && after3[copied] === "dropped" && after3[settledOne] === "done" && after3[operators] === "open",
+      `a refresh's settle leaves no outage notice of the source's, and drops the coordinator's item the dump copied open, an operator's item and a settled one left (${notices}; ${JSON.stringify(Object.values(after3))})`);
     const [after2] = await hsql`SELECT (SELECT count(*)::int FROM ob1_config WHERE key LIKE 'heartbeat:%') AS beats, (SELECT value FROM ob1_config WHERE key = 'tier') AS tier, (SELECT value FROM ob1_config WHERE key = 'last_refresh') AS refreshed`;
     await hsql`DELETE FROM ob1_config WHERE key IN ('tier', 'last_refresh')`;
     for (const k of keep as { key: string; value: string }[]) await hsql`INSERT INTO ob1_config (key, value) VALUES (${k.key}, ${k.value})`;
@@ -31168,7 +31195,7 @@ if (want("37b")) {
         const closed = await noticeTick(ssql, NOTICE);
         const [ev] = (await ssql`SELECT status, reason, actor_name FROM open_item_events WHERE item_id = ${after[0]?.id ?? null}::uuid ORDER BY seq DESC LIMIT 1`) as { status: string; reason: string | null; actor_name: string }[];
         assert(closed.did === "closed" && closed.outcome === "changed" && (await items())[0]?.status === "done" && ev?.status === "done" && ev.actor_name === NOTICE_ACTOR
-            && /^consolidate waits no longer since about .* UTC \(the provider answered, or the scheduler holds the pass out\), after about 83 min seen waiting in all: closed by the coordinator\.$/.test(ev.reason ?? "") && (await stored()).since === null && (await stored()).item === null,
+            && /^consolidate waits no longer since about .* UTC \(the provider answered, or the pass's row is gone\), after about 83 min seen waiting in all: closed by the coordinator\.$/.test(ev.reason ?? "") && (await stored()).since === null && (await stored()).item === null,
           `outage notice: asked again once the row is free, the item is closed with its reason, and no outage is left in hand (${JSON.stringify(closed).slice(0, 160)}; ${ev?.reason})`);
         // The transaction's bounds are its own: the connection is left with none.
         const [{ st, lt }] = (await ssql`SELECT current_setting('statement_timeout') AS st, current_setting('lock_timeout') AS lt`) as { st: string; lt: string }[];
@@ -31232,12 +31259,119 @@ if (want("37b")) {
         const [{ status: foreignStatus }] = (await ssql`SELECT status FROM open_items WHERE item_id = ${foreign.item.id}::uuid`) as { status: string }[];
         assert(notOurs.did === "closed" && notOurs.outcome === "left: not the coordinator's item" && foreignStatus === "open" && (await stored()).since === null,
           `outage notice: an id in the count that names another's item closes nothing: that item is left open (${notOurs.did === "closed" ? notOurs.outcome : notOurs.did}; ${foreignStatus})`);
-        // The scheduler holds the pass out (its own word that it is set down): no longer waiting, and the outage ends.
+        // The operator drops the item as the close is made: their transaction holds the item's row, and the close reads
+        // its status under that row's lock, so it waits and reads what they wrote. Read without the lock, the status is
+        // still open, and the close lands over their word. They commit once a lock is seen waited for, or at five seconds.
         await wipe();
-        await sleepRow({ holds: [{ pass: "consolidate", why: "judge", until: null }] });
-        await plant({ waitedS: 400, back: 310 });
+        await sleepRow({ waiting: ["consolidate"] });
+        await plant({ waitedS: 870 });
+        const racedOpen = await noticeTick(ssql, NOTICE);
+        const racedId = racedOpen.did === "opened" ? racedOpen.item : null;
+        await sleepRow({ answered: { consolidate: ANSWER } });
+        await plant({ waitedS: 3000, item: racedId, back: 310 });
+        const dropper = new SQL({ url: URL_!, max: 1 });
+        try {
+          let hasRow: () => void = () => {};
+          const got = new Promise<void>((resolve) => { hasRow = resolve; });
+          let sawWaiter = false;
+          const dropping = dropper.begin(async (tx) => {
+            await tx`SELECT set_item_status(${racedId}::text, 'dropped'::text, 'known, dropped as the tier came back'::text, ${{ name: "op-live", scope: "write" }}::jsonb)`;
+            hasRow();
+            const until = Date.now() + 5000;
+            while (!sawWaiter && Date.now() < until) {
+              const [{ n }] = (await tx`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()`) as { n: number }[];
+              if (n > 0) sawWaiter = true;
+              else await Bun.sleep(20);
+            }
+          }).then(() => "committed", (e: Error) => e.message.split("\n")[0]);
+          await Promise.race([got, dropping]);
+          const racedClose = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, outcome: e.message.split("\n")[0] }));
+          const dropped = await dropping;
+          const racedNow = await items();
+          assert(racedId !== null && dropped === "committed" && sawWaiter && racedClose.did === "closed" && racedClose.outcome === "left dropped" && racedNow.length === 1 && racedNow[0].status === "dropped" && (await stored()).since === null,
+            `outage notice: an item the operator drops while the close waits on its row is left dropped: the close reads the status under the row's lock (${dropped}; waiter seen ${sawWaiter}; ${racedClose.did}: ${"outcome" in racedClose ? racedClose.outcome.slice(0, 80) : ""}; ${racedNow[0]?.status})`);
+        } finally {
+          await dropper.close();
+        }
+        // The provider back with a refusal: the scheduler holds the pass for its retry, its row failed, no answer marked.
+        // Not back: an outage found back earlier is not found so now, and its item stays open.
+        await wipe();
+        await sleepRow({ waiting: ["consolidate"] });
+        await plant({ waitedS: 870 });
+        const refusedItem = await noticeTick(ssql, NOTICE);
+        await sleepRow({ outcome: "failed", holds: [{ pass: "consolidate", why: "model", until: await ago(-120) }] });
+        await plant({ waitedS: 900, item: refusedItem.did === "opened" ? refusedItem.item : null, back: 310 });
         const heldOut = await noticeTick(ssql, NOTICE);
-        assert(heldOut.did === "counted" && heldOut.state.since === null, `outage notice: a pass the scheduler holds out waits no longer, and an outage that opened nothing ends with nothing said (${heldOut.did})`);
+        assert(refusedItem.did === "opened" && heldOut.did === "counted" && heldOut.state.last === "none" && heldOut.state.backSince === null && heldOut.state.item === (refusedItem.did === "opened" ? refusedItem.item : "none") && (await items())[0]?.status === "open",
+          `outage notice: a pass the scheduler holds for its retry after a refusal is not back, and the item stays open (${heldOut.did}, ${heldOut.state.last})`);
+        // The scheduler's re-embed waiting is no wait here, alone or beside a pass back: the row it waits on opens nothing and keeps nothing open.
+        await wipe();
+        await sleepRow({ waitingMidPass: ["reembed"], waiting: ["reembed"] });
+        const reembedOnly = await noticeTick(ssql, NOTICE);
+        const [{ rows: afterReembed }] = (await ssql`SELECT count(*)::int AS rows FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { rows: number }[];
+        assert(reembedOnly.did === "counted" && reembedOnly.state.since === null && afterReembed === 0, `outage notice: the scheduler's re-embed waiting is no sighting: nothing in hand, nothing written (${reembedOnly.did}; ${afterReembed} row(s))`);
+        // A close refused for a day is given up: the item is left open, said, and nothing is in hand.
+        await wipe();
+        await sleepRow({ waiting: ["consolidate"] });
+        await plant({ waitedS: 870 });
+        const dayItem = await noticeTick(ssql, NOTICE);
+        const dayId = dayItem.did === "opened" ? dayItem.item : null;
+        await sleepRow({ answered: { consolidate: ANSWER } });
+        await plant({ waitedS: 900, item: dayId, back: 86_400 + 60 });
+        const dayHolder = new SQL({ url: URL_!, max: 1 });
+        try {
+          let letGo: () => void = () => {};
+          const holding = dayHolder.begin(async (tx) => {
+            await tx`SELECT 1 FROM open_items WHERE item_id = ${dayId}::uuid FOR UPDATE`;
+            await Promise.race([new Promise<void>((resolve) => { letGo = resolve; }), Bun.sleep(5000)]);
+          });
+          await Bun.sleep(200);
+          const gaveUp = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, outcome: e.message }));
+          letGo();
+          await holding;
+          assert(gaveUp.did === "closed" && /^left open, not closed in a day: .*lock timeout/.test(gaveUp.outcome) && (await items())[0]?.status === "open" && (await stored()).since === null && (await stored()).item === null,
+            `outage notice: a close the database has refused for a day is given up: the item left open and said so, nothing in hand (${gaveUp.did}: ${"outcome" in gaveUp ? gaveUp.outcome.slice(0, 80) : ""})`);
+        } finally {
+          await dayHolder.close();
+        }
+
+        // An id in the count that names no item (deleted by hand): nothing to close, said as gone, nothing left in hand.
+        await wipe();
+        await sleepRow({ answered: { consolidate: ANSWER } });
+        await plant({ waitedS: 900, item: "00000000-0000-4000-8000-000000000000", back: 310 });
+        const noSuch = await noticeTick(ssql, NOTICE);
+        assert(noSuch.did === "closed" && noSuch.outcome === "gone" && (await stored()).since === null, `outage notice: an id that names no item closes nothing and is said as gone (${noSuch.did === "closed" ? noSuch.outcome : noSuch.did})`);
+        // A close the item's function refuses (not an error: its own answer) is not made either, and asked again.
+        await wipe();
+        await sleepRow({ waiting: ["consolidate"] });
+        await plant({ waitedS: 870 });
+        const toRefuse = await noticeTick(ssql, NOTICE);
+        const refuseId = toRefuse.did === "opened" ? toRefuse.item : null;
+        await sleepRow({ answered: { consolidate: ANSWER } });
+        await plant({ waitedS: 900, item: refuseId, back: 310 });
+        await ssql.unsafe(`ALTER FUNCTION set_item_status(text, text, text, jsonb) RENAME TO set_item_status_kept;
+          CREATE FUNCTION set_item_status(p_item text, p_status text, p_reason text DEFAULT NULL, p_actor jsonb DEFAULT NULL) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"outcome":"refused","code":"ITEM_NOT_YOURS"}'::jsonb $$`);
+        let refusedClose: Awaited<ReturnType<typeof noticeTick>> | null = null;
+        try {
+          refusedClose = await noticeTick(ssql, NOTICE);
+        } finally {
+          await ssql.unsafe(`DROP FUNCTION set_item_status(text, text, text, jsonb); ALTER FUNCTION set_item_status_kept(text, text, text, jsonb) RENAME TO set_item_status`);
+        }
+        const afterRefusal = await stored();
+        const mendedClose = await noticeTick(ssql, NOTICE);
+        assert(refusedClose?.did === "not-closed" && refusedClose.why === "refused ITEM_NOT_YOURS" && afterRefusal.item === refuseId && afterRefusal.since !== null && mendedClose.did === "closed" && mendedClose.outcome === "changed" && (await items())[0]?.status === "done",
+          `outage notice: a close the item's own function refuses leaves the outage in hand, and is made at the next read once it is not refused (${refusedClose?.did}: ${refusedClose?.did === "not-closed" ? refusedClose.why : ""}; then ${mendedClose.did})`);
+        // A row gone is gone only from a read that was whole: at 500 heartbeat rows the read is whole and the pass's
+        // missing row waits on nothing; at 501 the read says nothing of a row it did not take.
+        await wipe();
+        await ssql`INSERT INTO ob1_config (key, value) SELECT 'heartbeat:reembed:filler-' || g, '{"v":1,"job":"reembed:filler-' || g || '","every_s":60,"running":false,"outcome":"ok"}' FROM generate_series(1, 500) g`;
+        await plant({ waitedS: 400 });
+        const whole = await noticeTick(ssql, NOTICE);
+        await ssql`INSERT INTO ob1_config (key, value) VALUES ('heartbeat:reembed:filler-501', '{"v":1,"job":"reembed:filler-501","every_s":60,"running":false,"outcome":"ok"}')`;
+        await plant({ waitedS: 400 });
+        const partial = await noticeTick(ssql, NOTICE);
+        assert(whole.did === "counted" && whole.state.last === "back" && partial.did === "counted" && partial.state.last === "none",
+          `outage notice: with 500 heartbeat rows read whole, a pass whose row is gone waits no longer; with 501 the read is not whole and says nothing of it (${whole.state.last}, ${partial.state.last})`);
 
         // A name the registry already holds is the operator's to classify: left as it is, and the item takes its trust.
         await wipe();

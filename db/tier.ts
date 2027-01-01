@@ -773,8 +773,15 @@ export async function settleRefreshed(sql: SQL, tier: Tier): Promise<void> {
   await stampTier(sql, tier);
   await setConfig(sql, "last_refresh", new Date().toISOString());
   // And the source's outage notice (db/outage-notice.ts's NOTICE_KEY, SMD-5704): its count is of the source's passes and
-  // its item's id names an item the copy holds too, which this tier's coordinator would go on from, and close.
+  // its item's id names an item the copy holds too, which this tier's coordinator would go on from, and close. With
+  // the count gone nothing here would ever close the item the dump copied open, so it is dropped as it is: the
+  // coordinator's own (NOTICE_ACTOR), about the source's passes. A source from before the items (117) has none.
   await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%' OR key = 'outage-notice'`;
+  const [{ items }] = (await sql`SELECT to_regclass('open_items') IS NOT NULL AS items`) as { items: boolean }[];
+  if (items) {
+    await sql`SELECT set_item_status(item_id::text, 'dropped'::text, 'an outage notice of the brain this one was refreshed from: not this brain''s passes'::text, ${{ name: "coordinator", scope: "write" }}::jsonb)
+                FROM open_items WHERE status = 'open' AND opened_by_name = 'coordinator'`;
+  }
 }
 
 /** Upsert an ob1_config KV row — the write half beside readConfig. */

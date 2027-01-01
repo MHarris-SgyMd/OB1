@@ -641,7 +641,7 @@ To try it by hand instead:
   is back for five minutes (its row marks its provider's next answer that
   refuses nothing; a tier back with a refusal is not back), and leaves one you
   settled yourself as you set it. One pause shorter than the set time opens
-  nothing; waits less than five minutes apart add up. The item says a pass waits, not
+  nothing; an outage's waits add up until the pass has been back five minutes. The item says a pass waits, not
   which of the two it waits on: preflight's decide tier row dials the tier and
   says (`db/outage-notice.ts`, SMD-5704). A `consolidate` follower run by
   `OB1_PASSES=workers` writes no row while it waits at its start, so that one
