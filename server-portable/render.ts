@@ -2006,15 +2006,24 @@ const settledByMarks = (p: { shownByInText: boolean }, superseded = ""): string 
 const supersededSaid = (by: { supersededBy?: string | null }, self: string, onPage: ReadonlyMap<string, string>): string =>
   by.supersededBy == null ? "" : by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(by.supersededBy) ?? `ID ${by.supersededBy}`}`;
 /**
- * A result's settled parts in words (SMD-4446 PR 3c-2): each part's statement, which is the result's own text,
- * between « and » on the line (snipText reads it as one line and cuts it, and the text's own guillemets are shown as
- * single ones, as the listing shows them: review pass 1, a statement's own mark closed the quote and forged a second
- * part); what settled it by its group, with the result's own mark; the thought that shows it, named by its place on
- * the page, else `ID` and its id, as the relations line names one, with that thought's marks. Never that thought's
- * words or title: a label must not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1).
- * A slot a part, not a statement: a statement several thoughts each show settled is quoted once for each (SMD-4619).
- * Then how many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
- * PARTS_ON_FETCH. Empty with none, or when they were not read (the page's note says that).
+ * The last label of a page's settled line (SMD-4700): past it stands nothing but the result's own words, its
+ * statements, each between « and ». One statement is said so; several are in the text's order.
+ */
+const settledStatementsLabel = (n: number): string => (n === 1 ? "The statement:" : "The statements, in the text's order:");
+/**
+ * A result's settled parts in words (SMD-4446 PR 3c-2), the brain's own words first and the statements last
+ * (SMD-4700, the maintainer's form of 2027-01-01). Each part by the number of its statement: what settled it by its
+ * group, with the result's own mark; the thought that shows it, named by its place on the page, else `ID` and its
+ * id, as the relations line names one, with that thought's marks. Never that thought's words or title: a label must
+ * not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1). A slot a part, not a
+ * statement (SMD-4619): a statement several thoughts each show settled is a part for each, under one number. Then how
+ * many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
+ * PARTS_ON_FETCH. Then the last label and the statements, each once, in the order the parts give them, which is the
+ * text's: each is the result's own text, read as one line and cut (snipText), its own guillemets shown as single
+ * ones. A statement stood between its marks in the middle of the line, so a mark that looks like the fence (》, ≫,
+ * a doubled ») closed the quote and forged a second part (PR 3c-2's review pass 1, and its third code review for the
+ * look-alikes); last, no run of it can stand before a label of the brain's. Empty with none, or when they were not
+ * read (the page's note says that).
  */
 function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown }, onPage: ReadonlyMap<string, string>): string {
   // The parts as the value's half reads them, or nothing (settledRead; review pass 2: any value that was no array
@@ -2023,11 +2032,14 @@ function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown 
   // handed over, where its count came with a null already read as none).
   const read = settledRead(h);
   if (!read?.parts.length) return "";
+  const statements: string[] = [];
   const said = read.parts.map((p) => {
+    const n = statements.indexOf(p.statement) + 1 || statements.push(p.statement);
     const own = settledOwnMark(p), by = settledByMarks(p, supersededSaid(p.by, h.id, onPage));
-    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${settledSaid(p.group)}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
+    return `${n} ${settledSaid(p.group)}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
   });
-  return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
+  const quotes = statements.map((s) => inGuillemets(s, SETTLED_QUOTE)).join(" ");
+  return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts). ${settledStatementsLabel(statements.length)} ${quotes}`;
 }
 /** What a stale mark means, once per reply that shows one (review pass 1: the page's lines said it with no key). */
 const STALE_KEY = "A relation marked edited since judged was judged on a text that has changed since: its word may no longer hold — read both thoughts before relying on it.";

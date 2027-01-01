@@ -1461,18 +1461,22 @@ shows its parts all the same, and each of these reads names what supersedes it b
     database (review pass 1). `statement` is the result's own text. The thought that
     shows it is named by id. A label must not carry outside text into a read filtered to keep it out, as the
     relations label was decided.
-  - **MCP prints one line a result:** `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result 3; «the
-    cap is 40 seats» is done or settled (edited since judged), shown by ID <id> — fetch this thought for the words
-    that show each (its first 20 parts)`.
+  - **MCP prints one line a result, the statements last:** `⚠ Settled in part: 1 no longer holds, shown by Result 3;
+    2 is done or settled (edited since judged), shown by ID <id> — fetch this thought for the words that show each
+    (its first 20 parts). The statements, in the text's order: «we bill monthly» «the cap is 40 seats»`.
+    - Each part names its statement by number, and the statements follow the line's last label, `The statements, in
+      the text's order:` (`The statement:` for one). Everything after it is the result's own text, so no run of a
+      statement stands before a label of the brain's (SMD-4700: quoted in the middle of the line, a mark that looks
+      like the fence, `》` or `≫`, closed the quote and forged a second part).
     - Another result on the page is named by its place, any other thought by `ID` and its id, as the relations line
       names one.
     - A statement is quoted up to 160 characters, on the one line, its own guillemets shown as single ones.
-    - A part's marks stand in brackets, each beside the thought it is of. After the statement: its thought edited
-      since it was judged, which the reply keys once. After the thought that shows it: that thought superseded, and
-      its text no longer holding the words that showed it. (Review pass 7: the three stood in one bracket after the
-      thought that shows the part, where the first read as that thought's edit.)
-    - A slot goes to a part, not to a statement: one that several thoughts each show settled is quoted once for each
-      (SMD-4619).
+    - A part's marks stand in brackets, each beside the thought it is of. After the statement's number: its thought
+      edited since it was judged, which the reply keys once. After the thought that shows it: that thought superseded,
+      and its text no longer holding the words that showed it. (Review pass 7: the three stood in one bracket after
+      the thought that shows the part, where the first read as that thought's edit.)
+    - A slot goes to a part, not to a statement: one that several thoughts each show settled is a part for each,
+      under one number, and quoted once (SMD-4619).
     - The line stands after who wrote the text and after the ingested notice, on every page: it quotes the result's
       own text.
   - **MCP's structured value** carries each part's id, group, word and flags and the other thought's id, trust, time
