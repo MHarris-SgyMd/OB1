@@ -3953,11 +3953,11 @@ console.log("\n[16l] A supersession proposal names who wrote each side, and is f
         // repeats them and once without, every line of them under the mark; the side's notice on its own line.
         && repeatedReply[1] === `   ${NEWER_SAID_REPLY}: ${REPEATS}` && repeatedReply.filter((l) => l.includes("WHISKEY-7")).length === 2 && unmarked(repeatedReply).length === 0
         && plainReply[1] === `   ${NEWER_SAID_REPLY}: the rota changed` && plainReply.filter((l) => l.includes("WHISKEY-7")).length === 1 && unmarked(plainReply).length === 0
-        && repeatedReply.some((l) => /^ {3}newer \[[^\]]+\] /.test(l) && l.endsWith(INGESTED_NOTICE)) && repeatedReply.filter((l) => l.endsWith(INGESTED_NOTICE)).length === 1
+        && repeatedReply.some((l) => /^ {3}newer \(B\) \[[^\]]+\] /.test(l) && l.endsWith(INGESTED_NOTICE)) && repeatedReply.filter((l) => l.endsWith(INGESTED_NOTICE)).length === 1
         // --list: the same words, their first letter small, on the line above the newer side's.
         && repeatedList[0] === `     ${NEWER_SAID}: ${REPEATS}` && repeatedList.filter((l) => l.includes("WHISKEY-7")).length === 2 && unmarked(repeatedList).length === 0
         && plainList[0] === `     ${NEWER_SAID}: the rota changed` && plainList.filter((l) => l.includes("WHISKEY-7")).length === 1 && unmarked(plainList).length === 0
-        && /^ {5}newer \[[^\]]+\] /.test(repeatedList[1]) && repeatedList[1].endsWith(INGESTED_NOTICE) && listLines(outsideRow(null))[0] === repeatedList[1]
+        && /^ {5}newer \(B\) \[[^\]]+\] /.test(repeatedList[1]) && repeatedList[1].endsWith(INGESTED_NOTICE) && listLines(outsideRow(null))[0] === repeatedList[1]
         // printList prints pairLines' lines, and no reason line of its own.
         && listSource.includes("of pairLines(reason, np, ") && !listSource.includes("out(`     reason: ")
         // Each side by its writer's trust, either where both are outside text, and the plain label where neither is
