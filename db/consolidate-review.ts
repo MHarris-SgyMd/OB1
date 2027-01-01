@@ -53,7 +53,7 @@ import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
-import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalVerdictWords, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { describeHolder, leaseHolders } from "./lease.ts";
 import { type Writer } from "./cli.ts";
 import { printFailures } from "./claim-loop.ts";
@@ -199,10 +199,9 @@ export const snippet = (s: string, n = 160) => snipText(s, n);
 // 1970-01-01 on a NULL created_at and THREW on an infinity-dated one, taking
 // the whole listing down.
 export const day = (d: Stamp) => isoDay(d) ?? "undated";
-export const verdictPhrase = (v: string) =>
-  v === "newer_supersedes_older" ? "the NEWER thought supersedes the older"
-  : v === "older_supersedes_newer" ? "the OLDER thought supersedes the newer"
-  : "one is out of date, which not stated";
+// A verdict in the replies' one table's words, the side in capitals, and one outside the store's three said to be a
+// verdict this server does not know (SMD-4826: an else-chain here read any other word as the conflict with no direction).
+export const verdictPhrase = (v: unknown) => proposalVerdictWords(v, true);
 
 export const SHORT_OF_114 = "this brain is short of migration 114 (cd db && bun migrate.ts --url <url>)";
 // SMD-2608: a decided row's reviewer is said by render.ts's reviewerText, the replies' sentence, in its form for a
