@@ -6,10 +6,12 @@
  */
 
 import { MIGRATION_EXIT } from "../../../db/config.mjs";
+import { leaseRelease } from "../../../db/lease.ts";
 import { restartCommand, startRefusalRemedy } from "../../../db/pass-remedies.mjs";
 import { RESTART_OVERDUE_S, type ReembedBackoff, type ReembedThoughtWait, SLEEP_STALLED_JOIN, TASK_OK, type WorkerHeartbeat, ago, budgetWords, freshBeat, handFollowersOf, heartbeatState, heldWords, limitByWords, reembedKeyModel, reembedRunner, retagKeyUnfit, secondsSince, shellWord, sleepBeatOf, switchNow, taskStates } from "../../brain-info.ts";
 import { parseReembedKey, parseRetagKey, REEMBED_KEY_PREFIX, reembedKey, retagHoldWays, retagKey } from "../../../db/pass-keys.mjs";
 import { relayKeyProblem } from "../../slots.ts";
+import { extractionKey } from "../../entities.ts";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as CaptureOut } from "./capture.ts";
@@ -589,8 +591,13 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
         // a period, the scheduler finishes the window in hand first, up
         // to its 120 s grace, and may leave the lease; and a checkout
         // reaches the stack's Postgres only through host-ports.
+        // A lease the stopped scheduler left comes back as the claim workers
+        // say (SMD-5782, db/lease.ts's leaseRelease): the release_stale_leases
+        // tool under extraction's key — the one the scheduler extracts under,
+        // db/sleep.ts's — include_live before the lease lapses, and the SQL
+        // call for a database connection alone.
         const it = one ? "it" : "them";
-        fixes.push(`${one ? `${stuck[0].id}: ${SLEEP_STALLED_JOIN} or more long hard stops in a row have taken it` : `${stuck.length} thoughts: ${SLEEP_STALLED_JOIN} or more long hard stops in a row have taken each`} with no window gained — ${one ? why(stuck[0]) : stuck.map((t) => `${t.id}, ${why(t)}`).join("; ")}. Consolidation joins past ${it} once extraction holds nothing else, a newer thought judged meanwhile missing its pair with ${one ? "it" : "one"}, and the first run between pauses long enough finishes ${it}${b && b.minutes ? ` — a sleep stops at its clock (${b.minutes} min), so raise OB1_SLEEP_BUDGET, or 0 for none, for a window longer than that` : ""}. Sooner, finish ${it} by hand: stop the scheduler, which returns its passes' leases (podman compose -f deploy/compose.yaml stop coordinator, with the -f files and -p the stack was started with, which stops its other passes too — stopped in a period, paused or not, it finishes the window in hand first, up to its 120 s grace); run extraction from a checkout that reaches the database — deploy/compose.host-ports.yaml publishes it — as (cd db && bun extract-entities.ts --url <the database's URL>), which no live call pauses and whose --status lists ${it} (db/README.md, "Long thoughts resume"), a lease still held returning within its --ttl or at once with SELECT release_claims_for_worker(job, worker_id); then start it again: ${restartCommand("sleep", null)}.`);
+        fixes.push(`${one ? `${stuck[0].id}: ${SLEEP_STALLED_JOIN} or more long hard stops in a row have taken it` : `${stuck.length} thoughts: ${SLEEP_STALLED_JOIN} or more long hard stops in a row have taken each`} with no window gained — ${one ? why(stuck[0]) : stuck.map((t) => `${t.id}, ${why(t)}`).join("; ")}. Consolidation joins past ${it} once extraction holds nothing else, a newer thought judged meanwhile missing its pair with ${one ? "it" : "one"}, and the first run between pauses long enough finishes ${it}${b && b.minutes ? ` — a sleep stops at its clock (${b.minutes} min), so raise OB1_SLEEP_BUDGET, or 0 for none, for a window longer than that` : ""}. Sooner, finish ${it} by hand: stop the scheduler, which returns its passes' leases (podman compose -f deploy/compose.yaml stop coordinator, with the -f files and -p the stack was started with, which stops its other passes too — stopped in a period, paused or not, it finishes the window in hand first, up to its 120 s grace); run extraction from a checkout that reaches the database — deploy/compose.host-ports.yaml publishes it — as (cd db && bun extract-entities.ts --url <the database's URL>), which no live call pauses and whose --status lists ${it} (db/README.md, "Long thoughts resume"), a lease still held returning within its --ttl, and a dead holder's rows sooner: ${leaseRelease(extractionKey(metaModel))}; then start it again: ${restartCommand("sleep", null)}.`);
       }
       if (retagLaterTaken && retagHandsNow.length) {
         fixes.push(`A re-tag follower run by hand runs here (${retagHandsNow.map((b) => b.job ?? b.key).join(", ")}): once the coordinator is recreated under this configuration, the scheduler takes re-tag and will not run beside ${retagHandsNow.length > 1 ? "them" : "it"} — stop that retag.ts --follow (Ctrl-C, or its container) before the recreate, and the scheduler re-tags from then.`);
