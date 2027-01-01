@@ -143,8 +143,8 @@ export function noticeSeconds(raw: string | undefined): { seconds: number | null
 export type Waiter = { pass: string; at: "start" | "mid-pass"; key: string; answered: string | null };
 /** A pass that waited in the outage in hand: its row, the row's mark for it at its last sighting waiting, and `back` once a read found it back. */
 export type Waited = { pass: string; key: string; answered: string | null; back?: true };
-/** What one read of the rows says: a pass waits, every pass that waited is back, or neither; with no pass waiting, the outage's passes as this read leaves them. */
-export type Seen = { kind: "waiting"; waiters: Waiter[] } | { kind: "back" | "none"; waited?: Waited[] };
+/** What one read of the rows says: a pass waits, every pass that waited is back, or neither; and the outage's passes as this read leaves them, each found back kept so. */
+export type Seen = { kind: "waiting"; waiters: Waiter[]; waited?: Waited[] } | { kind: "back" | "none"; waited?: Waited[] };
 
 const answeredOf = (b: WorkerHeartbeat, pass: string): string | null => (b.answered as Record<string, string> | undefined)?.[pass] ?? null;
 
@@ -155,7 +155,9 @@ const answeredOf = (b: WorkerHeartbeat, pass: string): string | null => (b.answe
  * rows than it takes: a row is gone only where the read was whole and did not
  * hold its key. A pass is back when its row marks another answer for it than
  * it had waiting, or when its row is gone, and from then on until it is seen
- * waiting again: what a later row shows does not take that back. Pure.
+ * waiting again: what a later row shows does not take that back. That is
+ * noted at every read, one at which another pass still waits too: a row
+ * written afresh before the other is back would else lose it. Pure.
  */
 export function seen(beats: readonly WorkerHeartbeat[], waited: readonly Waited[], present: ReadonlySet<string> | null): Seen {
   const waiters: Waiter[] = [];
@@ -166,8 +168,6 @@ export function seen(beats: readonly WorkerHeartbeat[], waited: readonly Waited[
     for (const pass of b.waiting ?? []) if (counted(pass)) waiters.push({ pass, at: "start", key: b.key, answered: answeredOf(b, pass) });
     for (const pass of b.waitingMidPass ?? []) if (counted(pass)) waiters.push({ pass, at: "mid-pass", key: b.key, answered: answeredOf(b, pass) });
   }
-  if (waiters.length) return { kind: "waiting", waiters };
-  if (waited.length === 0) return { kind: "none" };
   const back = (w: Waited): boolean => {
     const b = beats.find((x) => x.key === w.key);
     if (b === undefined) return present !== null && !present.has(w.key);
@@ -176,6 +176,8 @@ export function seen(beats: readonly WorkerHeartbeat[], waited: readonly Waited[
   };
   // A pass read back before keeps its `back` here whatever its row shows now: only a new sighting waiting takes it away (step).
   const read = waited.map((w): Waited => (back(w) ? { ...w, back: true } : w));
+  if (waiters.length) return { kind: "waiting", waiters, waited: read };
+  if (waited.length === 0) return { kind: "none" };
   return { kind: read.every((w) => w.back) ? "back" : "none", waited: read };
 }
 
@@ -293,8 +295,9 @@ export function step(state: NoticeState, saw: Seen, now: string, cfg: { noticeS:
   const since = (iso: string): number => (Date.parse(now) - Date.parse(iso)) / 1000;
   if (saw.kind === "waiting") {
     const dt = Math.max(0, Math.min(since(state.at), 2 * cfg.everyS));
-    // Each waiter's mark as of now, over the one kept for it, back no longer; a pass that waited earlier and does not now keeps its own.
-    const waited = [...state.waited.filter((w) => !saw.waiters.some((x) => x.pass === w.pass && x.key === w.key)), ...saw.waiters.map(({ pass, key, answered }) => ({ pass, key, answered }))]
+    // Each waiter's mark as of now, over the one kept for it, back no longer; a pass that waited earlier and does not now
+    // keeps its own, with what this read found of it: back, where its row shows another mark while the others wait.
+    const waited = [...(saw.waited ?? state.waited).filter((w) => !saw.waiters.some((x) => x.pass === w.pass && x.key === w.key)), ...saw.waiters.map(({ pass, key, answered }) => ({ pass, key, answered }))]
       .filter((w, i, all) => all.findIndex((x) => x.pass === w.pass && x.key === w.key) === i)
       .slice(0, MAX_WAITED);
     const waitedS = Math.min(MAX_COUNTED_S, state.waitedS + (state.last === "waiting" ? dt : 0));
@@ -314,7 +317,9 @@ export function step(state: NoticeState, saw: Seen, now: string, cfg: { noticeS:
   // Neither: a wait that opened no item is forgotten in time, and one that did is closed after a day unseen.
   const unseenS = since(state.lastWait ?? state.since);
   if (state.item === null && unseenS > FORGET_S) return { state: noOutage(now), action: null };
-  if (state.item !== null && unseenS > GIVE_UP_S) return { state: noOutage(now), action: { close: giveUpReason(passes, state.lastWait ?? state.since), item: state.item } };
+  // The reason names the passes that never said so: one read back did.
+  const silent = passesOf(waited.filter((w) => !w.back));
+  if (state.item !== null && unseenS > GIVE_UP_S) return { state: noOutage(now), action: { close: giveUpReason(silent.length ? silent : passes, state.lastWait ?? state.since), item: state.item } };
   return { state: { ...state, at: now, last: "none", waited, backSince: null }, action: null };
 }
 
@@ -372,7 +377,8 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
                               FROM ob1_config WHERE key = ${NOTICE_KEY} FOR UPDATE`) as { value: string; now: string }[];
     const before = parseNotice(row.value, row.now);
     const { beats, present } = await rowsOf(tx);
-    const { state, action } = step(before, seen(beats, before.waited, present), row.now, cfg);
+    const saw = seen(beats, before.waited, present);
+    const { state, action } = step(before, saw, row.now, cfg);
     const save = (s: NoticeState) => tx`UPDATE ob1_config SET value = ${JSON.stringify(s)}, updated_at = now() WHERE key = ${NOTICE_KEY}`;
     if (action === null) {
       await save(state);
@@ -431,8 +437,9 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
         await save(state);
         return { did: "closed", item: action.item, outcome: `left open, not closed in a day: ${outcome}`, state } satisfies TickResult;
       }
-      // The outage stays in hand as it was read: the next read finds it over again and asks again.
-      const kept: NoticeState = { ...before, at: row.now, closeAsked: asked };
+      // The outage stays in hand, with what this read saw of it (no wait, so the next counts none from here, and each
+      // pass found back): the next read finds it over again and asks again.
+      const kept: NoticeState = { ...before, at: row.now, last: saw.kind, waited: saw.waited ?? before.waited, closeAsked: asked };
       await save(kept);
       return { did: "not-closed", item: action.item, why: outcome, state: kept } satisfies TickResult;
     }

@@ -31123,9 +31123,9 @@ if (want("37b")) {
        * An outage in hand as the count would hold it: `waitedS` counted, the last read a minute ago and a wait, of
        * consolidate on the scheduler's row with no answer yet; `back`, the seconds since it was first found back.
        */
-      const plant = async (o: { waitedS: number; item?: string | null; back?: number; unseen?: number; closeAsked?: number }) => {
-        // `unseen`: neither waiting nor back at the last read, the last sighting that many seconds ago. `closeAsked`: a close first asked that long ago.
-        const state: NoticeState = { v: 1, at: await ago(60), last: o.unseen !== undefined ? "none" : o.back === undefined ? "waiting" : "back", waitedS: o.waitedS, since: await ago(o.waitedS + 120 + (o.unseen ?? 0)),
+      const plant = async (o: { waitedS: number; item?: string | null; back?: number; unseen?: number; closeAsked?: number; last?: NoticeState["last"] }) => {
+        // `unseen`: neither waiting nor back at the last read, the last sighting that many seconds ago. `closeAsked`: a close first asked that long ago. `last`: what the last read saw, where not what those say.
+        const state: NoticeState = { v: 1, at: await ago(60), last: o.last ?? (o.unseen !== undefined ? "none" : o.back === undefined ? "waiting" : "back"), waitedS: o.waitedS, since: await ago(o.waitedS + 120 + (o.unseen ?? 0)),
           lastWait: await ago(o.unseen ?? (o.back === undefined ? 60 : o.back + 60)),
           waited: [{ pass: "consolidate", key: "heartbeat:sleep", answered: null }], backSince: o.back === undefined ? null : await ago(o.back), item: o.item ?? null, opened: o.item ? await ago(30) : null,
           closeAsked: o.closeAsked === undefined ? null : await ago(o.closeAsked) };
@@ -31201,8 +31201,9 @@ if (want("37b")) {
           letGo();
           await holding;
           const kept = await stored();
-          assert(blocked.did === "not-closed" && /lock timeout/.test(blocked.why) && blockedMs >= 900 && blockedMs < 2500 && (await items())[0]?.status === "open" && kept.item === itemId && kept.since !== null && kept.backSince !== null,
-            `outage notice: a close the database would not make within the lock's second leaves the item open and the outage in hand, its id kept (${blocked.did}: ${blocked.did === "not-closed" || blocked.did === "threw" ? blocked.why : ""}; ${blockedMs} ms)`);
+          assert(blocked.did === "not-closed" && /lock timeout/.test(blocked.why) && blockedMs >= 900 && blockedMs < 2500 && (await items())[0]?.status === "open" && kept.item === itemId && kept.since !== null && kept.backSince !== null
+              && kept.last === "back" && kept.waited[0]?.back === true,
+            `outage notice: a close the database would not make within the lock's second leaves the item open and the outage in hand, its id kept, with what that read saw: the pass back (${blocked.did}: ${blocked.did === "not-closed" || blocked.did === "threw" ? blocked.why : ""}; ${blockedMs} ms)`);
         } finally {
           await holder.close();
         }
@@ -31344,13 +31345,13 @@ if (want("37b")) {
           await writer.close();
         }
         // The provider back with a refusal: the scheduler holds the pass for its retry, its row failed, no answer marked.
-        // Not back: an outage found back earlier is not found so now, and its item stays open.
+        // Not back: the pass has said nothing, and the item stays open.
         await wipe();
         await sleepRow({ waiting: ["consolidate"] });
         await plant({ waitedS: 870 });
         const refusedItem = await noticeTick(ssql, NOTICE);
         await sleepRow({ outcome: "failed", holds: [{ pass: "consolidate", why: "model", until: await ago(-120) }] });
-        await plant({ waitedS: 900, item: refusedItem.did === "opened" ? refusedItem.item : null, back: 310 });
+        await plant({ waitedS: 900, item: refusedItem.did === "opened" ? refusedItem.item : null, unseen: 120 });
         const heldOut = await noticeTick(ssql, NOTICE);
         assert(refusedItem.did === "opened" && heldOut.did === "counted" && heldOut.state.last === "none" && heldOut.state.backSince === null && heldOut.state.item === (refusedItem.did === "opened" ? refusedItem.item : "none") && (await items())[0]?.status === "open",
           `outage notice: a pass the scheduler holds for its retry after a refusal is not back, and the item stays open (${heldOut.did}, ${heldOut.state.last})`);
@@ -31386,15 +31387,16 @@ if (want("37b")) {
           const gaveUp = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, outcome: e.message }));
           // The close that gives an outage up, a day unseen, is refused once: asked again too.
           await sleepRow({});
-          await plant({ waitedS: 900, item: dayId, unseen: 86_400 + 120 });
+          // The read before it saw a wait: the count keeps what this read saw, none, so a wait sighted next counts nothing from here.
+          await plant({ waitedS: 900, item: dayId, unseen: 86_400 + 120, last: "waiting" });
           const unseenAsk = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, why: e.message }));
           const unseenKept = await stored();
           letGo();
           await holding;
           assert(gaveUp.did === "closed" && /^left open, not closed in a day: .*lock timeout/.test(gaveUp.outcome) && (await items())[0]?.status === "open",
             `outage notice: a close the database has refused for a day is given up: the item left open and said so (${gaveUp.did}: ${"outcome" in gaveUp ? gaveUp.outcome.slice(0, 80) : ""})`);
-          assert(unseenAsk.did === "not-closed" && unseenKept.item === dayId && unseenKept.since !== null && unseenKept.closeAsked !== null,
-            `outage notice: the close that gives an outage up after a day unseen, refused at its first ask, is kept in hand (${unseenAsk.did})`);
+          assert(unseenAsk.did === "not-closed" && unseenKept.item === dayId && unseenKept.since !== null && unseenKept.closeAsked !== null && unseenKept.last === "none" && unseenKept.waitedS === 900,
+            `outage notice: the close that gives an outage up after a day unseen, refused at its first ask, is kept in hand, the count as this read saw it: no wait (${unseenAsk.did}; last ${unseenKept.last})`);
           const unseenClosed = await noticeTick(ssql, NOTICE);
           const [unseenEv] = (await ssql`SELECT status, reason FROM open_item_events WHERE item_id = ${dayId}::uuid ORDER BY seq DESC LIMIT 1`) as { status: string; reason: string | null }[];
           assert(unseenClosed.did === "closed" && unseenClosed.outcome === "changed" && unseenEv?.status === "done" && /nothing has said it is back since: closed by the coordinator after a day, the outage's end not seen\.$/.test(unseenEv.reason ?? "") && (await stored()).since === null && (await stored()).item === null,

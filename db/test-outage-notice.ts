@@ -240,8 +240,28 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   const h2not = step(h1.state, see([...restarted, beat(EXTR, {})], h1.state.waited), at(120), cfg);
   ok(h1.state.last === "none" && h1.state.waited[0]?.back === true && h1.state.waited[1]?.back === undefined && h1.state.backSince === null && h2.state.last === "back" && h2.state.backSince === at(120) && h2not.state.last === "none" && h2not.state.waited[0]?.back === true,
     "of two passes, the one read back is kept so while the other is not, its row started again meanwhile; the outage is back when the other is, and not before");
+  // A pass's new mark is noted at a read where another pass still waits (review pass 4, two reviewers, one by a model
+  // check): the scheduler started again before the other is back writes a row with no mark, and the first is still back.
+  const both = [{ pass: "extract", key: SLEEP, answered: null }, { pass: "retag", key: SLEEP, answered: null }];
+  const stillWaits = see([beat(SLEEP, { waitingMidPass: ["retag"], answered: { extract: T2 } })], both);
+  const m1 = step({ ...inHand, waited: both }, stillWaits, at(60), cfg);
+  const m2 = step(m1.state, see([beat(SLEEP, { waitingMidPass: ["retag"] })], m1.state.waited), at(120), cfg);
+  const m3 = step(m2.state, see([beat(SLEEP, { answered: { retag: T2 } })], m2.state.waited), at(180), cfg);
+  const flags = (st: NoticeState) => st.waited.map((w) => `${w.pass}${w.back ? "+back" : ""}`).sort().join();
+  ok(stillWaits.kind === "waiting" && flags(m1.state) === "extract+back,retag" && m1.state.last === "waiting" && flags(m2.state) === "extract+back,retag" && m3.state.last === "back" && m3.state.backSince === at(180) && flags(m3.state) === "extract+back,retag+back",
+    `a pass whose row shows a new mark while another still waits is kept back through a scheduler started again, and the outage is back when the other is (${flags(m1.state)}; ${m3.state.last})`);
+  // The pass that waits at that read is not back by a mark it wrote before waiting again.
+  const waitsAgain = step({ ...inHand, waited: both }, see([beat(SLEEP, { waiting: ["extract"], waitingMidPass: ["retag"], answered: { extract: T2 } })], both), at(60), cfg);
+  ok(flags(waitsAgain.state) === "extract,retag" && waitsAgain.state.waited.find((w) => w.pass === "extract")?.answered === T2, "a pass waiting at that read is not back by the mark it wrote before it waited again: its mark is kept as of now");
+  // A day unseen, the reason names the pass that never said it was back, not the one that did.
+  const dayOn = step({ ...m1.state, last: "none", lastWait: at(0) }, see([beat(SLEEP, {})], m1.state.waited), at(GIVE_UP_S + 60), cfg);
+  const allSilent = step({ ...inHand, waited: both, last: "none", lastWait: at(0) }, see([beat(SLEEP, {})], both), at(GIVE_UP_S + 60), cfg);
+  ok(dayOn.action !== null && "close" in dayOn.action && /^retag was last seen waiting at .*, and nothing has said it is back since/.test(dayOn.action.close)
+      && allSilent.action !== null && "close" in allSilent.action && /^extract and retag were last seen waiting/.test(allSilent.action.close),
+    `an outage given up names the passes that never said they were back, not one that did (${dayOn.action !== null && "close" in dayOn.action ? dayOn.action.close.slice(0, 60) : dayOn.action})`);
   // A read that gives no list of its own (a caller's own Seen) leaves the passes as they were.
-  ok(JSON.stringify(step(h1.state, { kind: "none" }, at(120), cfg).state.waited) === JSON.stringify(h1.state.waited), "a read with no list of its own leaves the outage's passes as they were");
+  ok(JSON.stringify(step(h1.state, { kind: "none" }, at(120), cfg).state.waited) === JSON.stringify(h1.state.waited) && flags(step(m1.state, { kind: "waiting", waiters: [{ pass: "retag", at: "mid-pass", key: SLEEP, answered: null }] }, at(120), cfg).state) === "extract+back,retag",
+    "a read with no list of its own, waiting or not, leaves the outage's passes as they were");
   // The first ask of a close: a stamp's time, kept through reads that see no wait, and only with an item.
   const asked: NoticeState = { ...r1.state, closeAsked: at(30) };
   ok(parseNotice(JSON.stringify(asked), at(90)).closeAsked === at(30) && parseNotice(JSON.stringify({ ...asked, closeAsked: "1" }), at(90)).closeAsked === null && parseNotice(JSON.stringify({ ...asked, item: null }), at(90)).closeAsked === null
