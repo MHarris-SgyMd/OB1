@@ -16,7 +16,7 @@
  * Postgres in db/test-live.ts [37], [37b] and [38].
  */
 import { parseHeartbeats, type WorkerHeartbeat } from "../server-portable/brain-info.ts";
-import { CLEAR_S, DEFAULT_NOTICE_MINUTES, FORGET_S, GIVE_UP_S, MAX_COUNTED_S, MAX_WAITED, NOTICE_SETTING, closeReason, giveUpReason, noOutage, noticeSeconds, openText, parseNotice, passesOf, seen, step, watchOutages, type NoticeState, type Seen, type TickResult } from "./outage-notice.ts";
+import { CLEAR_S, DEFAULT_NOTICE_MINUTES, FORGET_S, GIVE_UP_S, MAX_COUNTED_S, MAX_WAITED, NOTICE_SETTING, NOTICE_SLACK_S, closeReason, giveUpReason, noOutage, noticeSeconds, openText, parseNotice, passesOf, seen, step, watchOutages, type NoticeState, type Seen, type TickResult } from "./outage-notice.ts";
 import { COORDINATOR_OWN } from "./coordinator.ts";
 import { createAssert, type BooleanAssert } from "./test-support.ts";
 
@@ -62,7 +62,7 @@ const see = (beats: WorkerHeartbeat[], waited: Parameters<typeof seen>[1]) => se
     "the scheduler's row with a pass waiting at its start: that pass waits, with the row's mark of that pass's last answer, not another's");
   ok(kinds(see([beat(SLEEP, { ...asleep, waiting: ["extract"], waitingMidPass: ["consolidate", "retag"] })], [])) === `waiting extract@start@${SLEEP},consolidate@mid-pass@${SLEEP},retag@mid-pass@${SLEEP}`,
     "waits at a start and mid-pass on one row: each named with where it waits");
-  // The scheduler's re-embed is set down within a poll and held out till a rescan: no wait here. A re-embed follower run by hand, on its own row, is one.
+  // The scheduler's re-embed is set down and held out till a rescan, no period held open for it: no wait here. A re-embed follower run by hand, on its own row, is one.
   const REEM = "heartbeat:reembed:stub-embed@1024";
   ok(kinds(see([beat(SLEEP, { ...asleep, waiting: ["reembed"], waitingMidPass: ["reembed"] })], [])) === "none" && kinds(see([beat(SLEEP, { ...asleep, waiting: ["reembed"], waitingMidPass: ["reembed", "extract"] })], [])) === `waiting extract@mid-pass@${SLEEP}`
       && kinds(see([beat(REEM, { waitingMidPass: ["reembed"] })], [])) === `waiting reembed@mid-pass@${REEM}`,
@@ -204,12 +204,57 @@ const run = (state: NoticeState, from: number, reads: number, what: (s: number) 
   ok(five.actions.length === 1 && five.actions[0].s === 300, "at five minutes set, the item opens at five");
 }
 
+{
+  // The set time is a whole number of read periods, and a timer fires milliseconds early or late (review pass 3, on
+  // real processes): a count half a second short meets it, and one a second short does not.
+  const near = (shortS: number) => step({ ...noOutage(at(-60 + shortS)), last: "waiting", waitedS: 840, since: at(-900), lastWait: at(-60 + shortS), waited: [{ pass: "consolidate", key: SLEEP, answered: null }] }, waiting, at(0), cfg);
+  ok(near(0.002).state.waitedS === 899.998 && near(0.002).action !== null && near(0.5).action !== null && near(0.501).action === null && near(1).action === null && NOTICE_SLACK_S === 0.5,
+    `a count within half a second of the set time opens the item at that read, not a read later; one further short does not (${near(0.002).state.waitedS}, ${near(0.501).state.waitedS})`);
+  // What a read found back is kept (review pass 3): a scheduler started again inside the five minutes writes a row with
+  // no mark, and the outage is over all the same. The watch does not take back what it saw.
+  const w1 = [{ pass: "consolidate", key: SLEEP, answered: T1 }];
+  const ITEM = "11111111-2222-3333-4444-555555555555";
+  const inHand: NoticeState = { ...noOutage(at(0)), last: "waiting", waitedS: 960, since: at(-960), lastWait: at(0), waited: w1, item: ITEM, opened: at(-60) };
+  const marked = [beat(SLEEP, { answered: { consolidate: T2 } })], restarted = [beat(SLEEP, {})];
+  const r1 = step(inHand, see(marked, inHand.waited), at(60), cfg);
+  const r2 = step(r1.state, see(restarted, r1.state.waited), at(120), cfg);
+  const r3 = step(r2.state, see(restarted, r2.state.waited), at(60 + 300), cfg);
+  ok(r1.state.last === "back" && r1.state.waited[0]?.back === true && r2.state.last === "back" && r2.state.backSince === at(60) && r2.action === null
+      && r3.action !== null && "close" in r3.action && r3.action.item === ITEM && r3.state.since === null,
+    `a pass read back, then its scheduler started again with no mark on its row, is still back: the item is closed five minutes after the first read back (${r2.state.last}, ${r2.state.backSince})`);
+  ok(kinds(see(restarted, w1)) === "none" && kinds(see([beat(SLEEP, { answered: { consolidate: T1 } })], r1.state.waited)) === "back" && kinds(see([beat(SLEEP, { ended: true, running: false, outcome: "failed" })], r1.state.waited)) === "back",
+    "the same rows without the read back are not back; with it, the old mark or an ended scheduler's row does not take it away");
+  // The count holds it across a coordinator started again; only true is read.
+  const reread = parseNotice(JSON.stringify(r1.state), at(90));
+  ok(reread.waited[0]?.back === true && kinds(see(restarted, reread.waited)) === "back" && parseNotice(JSON.stringify({ ...r1.state, waited: [{ ...w1[0], back: "yes" }] }), at(90)).waited[0]?.back === undefined
+      && !JSON.stringify(parseNotice(JSON.stringify(inHand), at(90)).waited).includes("back"),
+    "a pass read back is stored so and read so; anything but true is not back, and a pass not read back carries nothing");
+  // Seen waiting again, it is back no longer, and an earlier close's ask is over.
+  const again = step({ ...r1.state, closeAsked: at(30) }, { kind: "waiting", waiters: [{ pass: "consolidate", at: "start", key: SLEEP, answered: T2 }] }, at(120), cfg);
+  ok(again.state.waited.length === 1 && again.state.waited[0]?.back === undefined && again.state.waited[0]?.answered === T2 && again.state.backSince === null && again.state.closeAsked === null && again.state.item === ITEM,
+    "seen waiting again, the pass is back no longer: its mark is the row's as of now, under the same item, and a close asked before is no longer in hand");
+  // Of two, one read back is kept so while the other is not.
+  const twoW = [...w1, { pass: "extract", key: EXTR, answered: null }];
+  const h1 = step({ ...inHand, waited: twoW }, see([...marked, beat(EXTR, {})], twoW), at(60), cfg);
+  const h2 = step(h1.state, see([...restarted, beat(EXTR, { answered: { extract: T2 } })], h1.state.waited), at(120), cfg);
+  const h2not = step(h1.state, see([...restarted, beat(EXTR, {})], h1.state.waited), at(120), cfg);
+  ok(h1.state.last === "none" && h1.state.waited[0]?.back === true && h1.state.waited[1]?.back === undefined && h1.state.backSince === null && h2.state.last === "back" && h2.state.backSince === at(120) && h2not.state.last === "none" && h2not.state.waited[0]?.back === true,
+    "of two passes, the one read back is kept so while the other is not, its row started again meanwhile; the outage is back when the other is, and not before");
+  // A read that gives no list of its own (a caller's own Seen) leaves the passes as they were.
+  ok(JSON.stringify(step(h1.state, { kind: "none" }, at(120), cfg).state.waited) === JSON.stringify(h1.state.waited), "a read with no list of its own leaves the outage's passes as they were");
+  // The first ask of a close: a stamp's time, kept through reads that see no wait, and only with an item.
+  const asked: NoticeState = { ...r1.state, closeAsked: at(30) };
+  ok(parseNotice(JSON.stringify(asked), at(90)).closeAsked === at(30) && parseNotice(JSON.stringify({ ...asked, closeAsked: "1" }), at(90)).closeAsked === null && parseNotice(JSON.stringify({ ...asked, item: null }), at(90)).closeAsked === null
+      && step(asked, see(restarted, asked.waited), at(120), cfg).state.closeAsked === at(30) && step({ ...asked, waited: w1, backSince: null }, see(restarted, w1), at(120), cfg).state.closeAsked === at(30) && noOutage(at(0)).closeAsked === null,
+    "the first ask of a close is read back as a stamp's time, only with an item, and kept by a read that sees no wait, back or not");
+}
+
 // ---------------------------------------------------------------------------
 // The stored value read back, and the words' bounds.
 // ---------------------------------------------------------------------------
 {
   const s: NoticeState = { v: 1, at: at(0), last: "waiting", waitedS: 960, since: at(-960), lastWait: at(0), waited: [{ pass: "consolidate", key: SLEEP, answered: null }, { pass: "extract", key: EXTR, answered: T1 }],
-    backSince: null, item: "AAAAAAAA-2222-3333-4444-555555555555", opened: at(-60) };
+    backSince: null, item: "AAAAAAAA-2222-3333-4444-555555555555", opened: at(-60), closeAsked: null };
   const read = parseNotice(JSON.stringify(s), at(60));
   ok(JSON.stringify(read) === JSON.stringify({ ...s, item: s.item?.toLowerCase() }), "a stored outage reads back as it was written, its item's id in lower case");
   for (const junk of [null, "", "{}", "not json", "[]", "null", JSON.stringify({ v: 2, at: at(0), since: at(0) }), JSON.stringify({ v: 1, at: "yesterday", since: at(0) }), JSON.stringify({ v: 1, at: "1", since: at(0) })]) {

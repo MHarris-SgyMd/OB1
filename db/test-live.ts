@@ -85,7 +85,7 @@ import { priorityWritersProblem } from "./priority-writers.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { endRow, followerKey, guardRefusal, restartWait, supervise } from "./supervise.ts";
 import { coordinate } from "./coordinator.ts";
-import { NOTICE_ACTOR, NOTICE_KEY, parseNotice, tick as noticeTick, type NoticeState } from "./outage-notice.ts";
+import { NOTICE_ACTOR, NOTICE_KEY, noOutage, parseNotice, tick as noticeTick, type NoticeState } from "./outage-notice.ts";
 import { newestLive, passDumpFile, run as runSleep, schedulerSession, usText, vectorCome, vectorMark } from "./sleep.ts";
 import { readThoughts } from "./weekly-digest.ts";
 import { assertDistinctBackends, closedLoop } from "./bench-load.ts";
@@ -30754,18 +30754,29 @@ if (want("37")) {
     // And the source's outage notice (SMD-5704): its count and its item's id are the source's, which this tier's
     // coordinator would go on from. The item the dump copied open is dropped with it, as nothing here would close it;
     // an item of the operator's own, and one of the coordinator's already settled, are left.
-    await hsql`INSERT INTO ob1_config (key, value) VALUES (${NOTICE_KEY}, '{"v":1}') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     const opened = async (text: string, name: string) => ((await hsql`SELECT open_item(${text}::text, NULL::text, NULL::text, NULL::uuid, NULL::text, false, ${{ name, scope: "write" }}::jsonb) AS r`) as { r: { item: { id: string } } }[])[0].r.item.id;
     const copied = await opened("Outage: consolidate seen waiting 20 min in all", NOTICE_ACTOR);
     const settledOne = await opened("Outage: extract seen waiting 16 min in all", NOTICE_ACTOR);
     await hsql`SELECT set_item_status(${settledOne}::text, 'done'::text, 'closed before the refresh'::text, ${{ name: NOTICE_ACTOR, scope: "write" }}::jsonb)`;
     const operators = await opened("an item of the operator's own", "op-refresh");
+    // Another open item under the coordinator's name that the count does not name (the name is no one's alone): left.
+    const unnamed = await opened("an item under the coordinator's name, of another kind", NOTICE_ACTOR);
+    const sourceCount = { ...noOutage(new Date().toISOString()), last: "waiting", waitedS: 1200, since: new Date(Date.now() - 1_500_000).toISOString(), lastWait: new Date().toISOString(), waited: [{ pass: "consolidate", key: "heartbeat:sleep", answered: null }], item: copied, opened: new Date().toISOString() };
+    await hsql`INSERT INTO ob1_config (key, value) VALUES (${NOTICE_KEY}, ${JSON.stringify(sourceCount)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     await settleRefreshed(hsql as never, "canary");
     const [{ notices }] = (await hsql`SELECT count(*)::int AS notices FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { notices: number }[];
-    const after3 = Object.fromEntries(((await hsql`SELECT item_id::text AS id, status FROM open_items WHERE item_id = ANY(${hsql.array([copied, settledOne, operators], "TEXT")}::uuid[])`) as { id: string; status: string }[]).map((r) => [r.id, r.status]));
-    await hsql`DELETE FROM open_items WHERE item_id = ANY(${hsql.array([copied, settledOne, operators], "TEXT")}::uuid[])`;
-    assert(notices === 0 && after3[copied] === "dropped" && after3[settledOne] === "done" && after3[operators] === "open",
-      `a refresh's settle leaves no outage notice of the source's, and drops the coordinator's item the dump copied open, an operator's item and a settled one left (${notices}; ${JSON.stringify(Object.values(after3))})`);
+    const after3 = Object.fromEntries(((await hsql`SELECT item_id::text AS id, status FROM open_items WHERE item_id = ANY(${hsql.array([copied, settledOne, operators, unnamed], "TEXT")}::uuid[])`) as { id: string; status: string }[]).map((r) => [r.id, r.status]));
+    // A count that names an item not the coordinator's, or one already settled, or nothing: nothing more is dropped, and the row still goes.
+    const namedLeft: string[] = [];
+    for (const named of [operators, settledOne, null]) {
+      await hsql`INSERT INTO ob1_config (key, value) VALUES (${NOTICE_KEY}, ${named === null ? '{"v":1}' : JSON.stringify({ ...sourceCount, item: named })}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      await settleRefreshed(hsql as never, "canary");
+      namedLeft.push(...((await hsql`SELECT status FROM open_items WHERE item_id = ANY(${hsql.array([operators, settledOne, unnamed], "TEXT")}::uuid[]) ORDER BY item_id`) as { status: string }[]).map((r) => r.status));
+    }
+    const [{ notices: noticesAgain }] = (await hsql`SELECT count(*)::int AS notices FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { notices: number }[];
+    await hsql`DELETE FROM open_items WHERE item_id = ANY(${hsql.array([copied, settledOne, operators, unnamed], "TEXT")}::uuid[])`;
+    assert(notices === 0 && after3[copied] === "dropped" && after3[settledOne] === "done" && after3[operators] === "open" && after3[unnamed] === "open" && noticesAgain === 0 && namedLeft.length === 9 && namedLeft.filter((x) => x === "open").length === 6 && namedLeft.filter((x) => x === "done").length === 3,
+      `a refresh's settle leaves no outage notice of the source's, and drops the one item its count names, the coordinator's and open: an operator's item, a settled one and another under the coordinator's name are left, and a count naming the operator's item, the settled one or nothing drops nothing (${notices}, ${noticesAgain}; ${JSON.stringify(Object.values(after3))}; ${namedLeft})`);
     const [after2] = await hsql`SELECT (SELECT count(*)::int FROM ob1_config WHERE key LIKE 'heartbeat:%') AS beats, (SELECT value FROM ob1_config WHERE key = 'tier') AS tier, (SELECT value FROM ob1_config WHERE key = 'last_refresh') AS refreshed`;
     await hsql`DELETE FROM ob1_config WHERE key IN ('tier', 'last_refresh')`;
     for (const k of keep as { key: string; value: string }[]) await hsql`INSERT INTO ob1_config (key, value) VALUES (${k.key}, ${k.value})`;
@@ -31112,9 +31123,12 @@ if (want("37b")) {
        * An outage in hand as the count would hold it: `waitedS` counted, the last read a minute ago and a wait, of
        * consolidate on the scheduler's row with no answer yet; `back`, the seconds since it was first found back.
        */
-      const plant = async (o: { waitedS: number; item?: string | null; back?: number }) => {
-        const state: NoticeState = { v: 1, at: await ago(60), last: o.back === undefined ? "waiting" : "back", waitedS: o.waitedS, since: await ago(o.waitedS + 120), lastWait: await ago(o.back === undefined ? 60 : o.back + 60),
-          waited: [{ pass: "consolidate", key: "heartbeat:sleep", answered: null }], backSince: o.back === undefined ? null : await ago(o.back), item: o.item ?? null, opened: o.item ? await ago(30) : null };
+      const plant = async (o: { waitedS: number; item?: string | null; back?: number; unseen?: number; closeAsked?: number }) => {
+        // `unseen`: neither waiting nor back at the last read, the last sighting that many seconds ago. `closeAsked`: a close first asked that long ago.
+        const state: NoticeState = { v: 1, at: await ago(60), last: o.unseen !== undefined ? "none" : o.back === undefined ? "waiting" : "back", waitedS: o.waitedS, since: await ago(o.waitedS + 120 + (o.unseen ?? 0)),
+          lastWait: await ago(o.unseen ?? (o.back === undefined ? 60 : o.back + 60)),
+          waited: [{ pass: "consolidate", key: "heartbeat:sleep", answered: null }], backSince: o.back === undefined ? null : await ago(o.back), item: o.item ?? null, opened: o.item ? await ago(30) : null,
+          closeAsked: o.closeAsked === undefined ? null : await ago(o.closeAsked) };
         await ssql`INSERT INTO ob1_config (key, value) VALUES (${NOTICE_KEY}, ${JSON.stringify(state)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
       };
       const items = () => ssql`SELECT item_id::text AS id, status, text, opened_by_name, opened_by_trust FROM open_items WHERE opened_by_name = ${NOTICE_ACTOR} ORDER BY opened_at, item_id` as Promise<{ id: string; status: string; text: string; opened_by_name: string; opened_by_trust: string | null }[]>;
@@ -31259,9 +31273,10 @@ if (want("37b")) {
         const [{ status: foreignStatus }] = (await ssql`SELECT status FROM open_items WHERE item_id = ${foreign.item.id}::uuid`) as { status: string }[];
         assert(notOurs.did === "closed" && notOurs.outcome === "left: not the coordinator's item" && foreignStatus === "open" && (await stored()).since === null,
           `outage notice: an id in the count that names another's item closes nothing: that item is left open (${notOurs.did === "closed" ? notOurs.outcome : notOurs.did}; ${foreignStatus})`);
-        // The operator drops the item as the close is made: their transaction holds the item's row, and the close reads
-        // its status under that row's lock, so it waits and reads what they wrote. Read without the lock, the status is
-        // still open, and the close lands over their word. They commit once a lock is seen waited for, or at five seconds.
+        // The operator drops the item as the close is made: their transaction holds the item's lock (every writer of an
+        // item takes it first, 117's ob1_item_gate), and the close takes the same lock before it reads the status, so it
+        // waits and reads what they wrote. Read without the lock, the status is still open, and the close lands over
+        // their word. They commit once a lock is seen waited for, or at five seconds.
         await wipe();
         await sleepRow({ waiting: ["consolidate"] });
         await plant({ waitedS: 870 });
@@ -31289,9 +31304,44 @@ if (want("37b")) {
           const dropped = await dropping;
           const racedNow = await items();
           assert(racedId !== null && dropped === "committed" && sawWaiter && racedClose.did === "closed" && racedClose.outcome === "left dropped" && racedNow.length === 1 && racedNow[0].status === "dropped" && (await stored()).since === null,
-            `outage notice: an item the operator drops while the close waits on its row is left dropped: the close reads the status under the row's lock (${dropped}; waiter seen ${sawWaiter}; ${racedClose.did}: ${"outcome" in racedClose ? racedClose.outcome.slice(0, 80) : ""}; ${racedNow[0]?.status})`);
+            `outage notice: an item the operator drops while the close waits on its lock is left dropped: the close reads the status under the item's own lock (${dropped}; waiter seen ${sawWaiter}; ${racedClose.did}: ${"outcome" in racedClose ? racedClose.outcome.slice(0, 80) : ""}; ${racedNow[0]?.status})`);
         } finally {
           await dropper.close();
+        }
+        // The locks' order (review pass 3). A writer of the item between its two locks, the item's own taken and its row's
+        // not yet: the close waits for the first and holds nothing the writer needs. A close that took the row before the
+        // item's lock would stand in the writer's way while waiting on it: a deadlock, and the writer the one ended.
+        await wipe();
+        await sleepRow({ waiting: ["consolidate"] });
+        await plant({ waitedS: 870 });
+        const orderOpen = await noticeTick(ssql, NOTICE);
+        const orderId = orderOpen.did === "opened" ? orderOpen.item : null;
+        await sleepRow({ answered: { consolidate: ANSWER } });
+        await plant({ waitedS: 3000, item: orderId, back: 310 });
+        const writer = new SQL({ url: URL_!, max: 1 });
+        try {
+          let hasLock: () => void = () => {};
+          const got = new Promise<void>((resolve) => { hasLock = resolve; });
+          let sawWaiter = false;
+          const writing = writer.begin(async (tx) => {
+            await tx`SELECT ob1_item_lock(${orderId}::uuid)`;
+            hasLock();
+            const until = Date.now() + 5000;
+            while (!sawWaiter && Date.now() < until) {
+              const [{ n }] = (await tx`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()`) as { n: number }[];
+              if (n > 0) sawWaiter = true;
+              else await Bun.sleep(20);
+            }
+            await tx`SELECT set_item_status(${orderId}::text, 'dropped'::text, 'dropped by a writer the close met between its locks'::text, ${{ name: "op-live", scope: "write" }}::jsonb)`;
+          }).then(() => "committed", (e: Error) => e.message.split("\n")[0]);
+          await Promise.race([got, writing]);
+          const orderClose = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, outcome: e.message.split("\n")[0] }));
+          const wrote = await writing;
+          const orderNow = await items();
+          assert(orderId !== null && wrote === "committed" && sawWaiter && orderClose.did === "closed" && orderClose.outcome === "left dropped" && orderNow.length === 1 && orderNow[0].status === "dropped",
+            `outage notice: a writer between the item's lock and its row is not stood in the way of: it commits, and the close reads what it wrote (writer ${wrote}; waiter seen ${sawWaiter}; ${orderClose.did}: ${"outcome" in orderClose ? orderClose.outcome.slice(0, 80) : ""}; ${orderNow[0]?.status})`);
+        } finally {
+          await writer.close();
         }
         // The provider back with a refusal: the scheduler holds the pass for its retry, its row failed, no answer marked.
         // Not back: an outage found back earlier is not found so now, and its item stays open.
@@ -31310,7 +31360,9 @@ if (want("37b")) {
         const reembedOnly = await noticeTick(ssql, NOTICE);
         const [{ rows: afterReembed }] = (await ssql`SELECT count(*)::int AS rows FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { rows: number }[];
         assert(reembedOnly.did === "counted" && reembedOnly.state.since === null && afterReembed === 0, `outage notice: the scheduler's re-embed waiting is no sighting: nothing in hand, nothing written (${reembedOnly.did}; ${afterReembed} row(s))`);
-        // A close refused for a day is given up: the item is left open, said, and nothing is in hand.
+        // A close refused for a day is given up: the item is left open, said, and nothing is in hand. The day is from the
+        // first read that asked (review pass 3): a close first asked a day after the pass was back (the coordinator
+        // away meanwhile) is not given up at its first refusal, and neither is the close that gives an outage up.
         await wipe();
         await sleepRow({ waiting: ["consolidate"] });
         await plant({ waitedS: 870 });
@@ -31323,14 +31375,30 @@ if (want("37b")) {
           let letGo: () => void = () => {};
           const holding = dayHolder.begin(async (tx) => {
             await tx`SELECT 1 FROM open_items WHERE item_id = ${dayId}::uuid FOR UPDATE`;
-            await Promise.race([new Promise<void>((resolve) => { letGo = resolve; }), Bun.sleep(5000)]);
+            await Promise.race([new Promise<void>((resolve) => { letGo = resolve; }), Bun.sleep(8000)]);
           });
           await Bun.sleep(200);
+          const firstAsk = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, why: e.message }));
+          const afterFirst = await stored();
+          assert(firstAsk.did === "not-closed" && /lock timeout/.test(firstAsk.why) && afterFirst.item === dayId && afterFirst.closeAsked !== null && Date.now() - Date.parse(afterFirst.closeAsked) < 30_000 && (await items())[0]?.status === "open",
+            `outage notice: a close first asked a day after the pass was back, and refused, is asked again: its day is counted from that ask (${firstAsk.did}; asked ${afterFirst.closeAsked})`);
+          await plant({ waitedS: 900, item: dayId, back: 86_400 + 60, closeAsked: 86_400 + 60 });
           const gaveUp = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, outcome: e.message }));
+          // The close that gives an outage up, a day unseen, is refused once: asked again too.
+          await sleepRow({});
+          await plant({ waitedS: 900, item: dayId, unseen: 86_400 + 120 });
+          const unseenAsk = await noticeTick(ssql, NOTICE).catch((e: Error) => ({ did: "threw" as const, why: e.message }));
+          const unseenKept = await stored();
           letGo();
           await holding;
-          assert(gaveUp.did === "closed" && /^left open, not closed in a day: .*lock timeout/.test(gaveUp.outcome) && (await items())[0]?.status === "open" && (await stored()).since === null && (await stored()).item === null,
-            `outage notice: a close the database has refused for a day is given up: the item left open and said so, nothing in hand (${gaveUp.did}: ${"outcome" in gaveUp ? gaveUp.outcome.slice(0, 80) : ""})`);
+          assert(gaveUp.did === "closed" && /^left open, not closed in a day: .*lock timeout/.test(gaveUp.outcome) && (await items())[0]?.status === "open",
+            `outage notice: a close the database has refused for a day is given up: the item left open and said so (${gaveUp.did}: ${"outcome" in gaveUp ? gaveUp.outcome.slice(0, 80) : ""})`);
+          assert(unseenAsk.did === "not-closed" && unseenKept.item === dayId && unseenKept.since !== null && unseenKept.closeAsked !== null,
+            `outage notice: the close that gives an outage up after a day unseen, refused at its first ask, is kept in hand (${unseenAsk.did})`);
+          const unseenClosed = await noticeTick(ssql, NOTICE);
+          const [unseenEv] = (await ssql`SELECT status, reason FROM open_item_events WHERE item_id = ${dayId}::uuid ORDER BY seq DESC LIMIT 1`) as { status: string; reason: string | null }[];
+          assert(unseenClosed.did === "closed" && unseenClosed.outcome === "changed" && unseenEv?.status === "done" && /nothing has said it is back since: closed by the coordinator after a day, the outage's end not seen\.$/.test(unseenEv.reason ?? "") && (await stored()).since === null && (await stored()).item === null,
+            `outage notice: asked again once the row is free, the given-up outage's item is closed with its own reason, nothing left in hand (${unseenClosed.did}; ${unseenEv?.reason})`);
         } finally {
           await dayHolder.close();
         }

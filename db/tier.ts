@@ -94,6 +94,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { alignVectorSearchPath, DB_LEVEL_SETTINGS_SQL, parseSetConfig, quoteIdent, searchPathSchemas } from "./plan-config.mjs";
 import { stampTier, TIERS, type Tier } from "./ingest-records.ts";
+import { NOTICE_ACTOR, NOTICE_KEY, parseNotice } from "./outage-notice.ts";
 import { runCompare, runTierReplay, type CompareArgs } from "./brain-compare.ts";
 import { commandLine, scriptArgv } from "./cli.ts";
 import { parseSince } from "../server-portable/core/since.ts";
@@ -772,15 +773,17 @@ async function configTier(sql: SQL): Promise<string | null> {
 export async function settleRefreshed(sql: SQL, tier: Tier): Promise<void> {
   await stampTier(sql, tier);
   await setConfig(sql, "last_refresh", new Date().toISOString());
-  // And the source's outage notice (db/outage-notice.ts's NOTICE_KEY, SMD-5704): its count is of the source's passes and
-  // its item's id names an item the copy holds too, which this tier's coordinator would go on from, and close. With
-  // the count gone nothing here would ever close the item the dump copied open, so it is dropped as it is: the
-  // coordinator's own (NOTICE_ACTOR), about the source's passes. A source from before the items (117) has none.
-  await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%' OR key = 'outage-notice'`;
+  // And the source's outage notice (db/outage-notice.ts, SMD-5704): its count is of the source's passes and its item's
+  // id names an item the copy holds too, which this tier's coordinator would go on from, and close. With the count
+  // gone nothing here would ever close that item, so the one item the count names is dropped, while it is open and
+  // the coordinator's own: no other item under that name is touched. A source from before the items (117) has none.
+  const [notice] = (await sql`SELECT value, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { value: string; now: string }[];
+  const copied = notice ? parseNotice(notice.value, notice.now).item : null;
+  await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%' OR key = ${NOTICE_KEY}`;
   const [{ items }] = (await sql`SELECT to_regclass('open_items') IS NOT NULL AS items`) as { items: boolean }[];
-  if (items) {
-    await sql`SELECT set_item_status(item_id::text, 'dropped'::text, 'an outage notice of the brain this one was refreshed from: not this brain''s passes'::text, ${{ name: "coordinator", scope: "write" }}::jsonb)
-                FROM open_items WHERE status = 'open' AND opened_by_name = 'coordinator'`;
+  if (items && copied !== null) {
+    await sql`SELECT set_item_status(item_id::text, 'dropped'::text, 'an outage notice of the brain this one was refreshed from: not this brain''s passes'::text, ${{ name: NOTICE_ACTOR, scope: "write" }}::jsonb)
+                FROM open_items WHERE item_id = ${copied}::uuid AND status = 'open' AND opened_by_name = ${NOTICE_ACTOR}`;
   }
 }
 
