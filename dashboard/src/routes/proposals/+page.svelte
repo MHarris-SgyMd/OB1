@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
+	import { reasonSaid } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import { ingestedNotice } from '../../../../server-portable/core/filter.ts';
 	import type { ActionData, PageData } from './$types';
@@ -17,6 +18,15 @@
 		const line = !w.name && !w.kind && !w.trust ? 'not recorded' : `${w.name || 'an unnamed key'} (${w.kind ?? 'kind not classified'}) · trust ${w.trust ?? 'not recorded'}`;
 		return w.captureOnly ? `${line} · a capture-only key’s text` : line;
 	};
+	/** A side's notice of outside text: its writer's trust, and none where the listing read no writer. */
+	const noticeOf = (s: Side) => (s.writer ? ingestedNotice({ trust: s.writer.trust }) : null);
+	/**
+	 * What a proposal's reason stands behind (SMD-4849): `Reason`, and where a side is outside text, that said before the
+	 * reason, naming the side, or either, in the settled parts page's words (reasonSaid, render.ts's proposalReasonLabel
+	 * for the tool's listing). The judge writes its reason after reading both thoughts and may repeat either, and the page
+	 * prints it above both sides, so it stood above the notice of the side it may repeat. Each side's notice stays on it.
+	 */
+	const reasonOf = (p: Proposal) => reasonSaid([{ label: 'older', ingested: noticeOf(p.older) !== null }, { label: 'newer', ingested: noticeOf(p.newer) !== null }]);
 	const decided = (p: Proposal) => p.status === 'accepted' || p.status === 'rejected';
 	/** A row's reject in its state's words: an accepted row's undoes the accept, a rejected row's replaces the reject. */
 	const rejectWords = (p: Proposal) => (p.status === 'accepted' ? 'Reject (undo the accept)' : p.status === 'rejected' ? 'Reject again' : 'Reject');
@@ -100,9 +110,9 @@
 						<div class="[overflow-wrap:anywhere]">
 							<span class="font-semibold">{p.confidence.toFixed(2)}</span> — {p.verdict}{#if p.lineage}<span class="ml-2 text-amber-300">lineage pair: one side derives from the other</span>{/if}
 						</div>
-						{#if p.reason}<div class="text-text-muted [overflow-wrap:anywhere]">Reason: {p.reason}</div>{/if}
+						{#if p.reason}<div class="text-text-muted [overflow-wrap:anywhere]" data-testid="reason">{reasonOf(p)}: {p.reason}</div>{/if}
 						{#each [['newer', p.newer], ['older', p.older]] as const as [label, s] (label)}
-							{@const notice = s.writer ? ingestedNotice({ trust: s.writer.trust }) : null}
+							{@const notice = noticeOf(s)}
 							<div class="pl-3 border-l border-white/10 space-y-0.5 [overflow-wrap:anywhere]">
 								<div class="text-text-muted">{label}{p.stands === label ? ' — stands' : ''} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''}</div>
 								{#if notice}<div class="text-amber-300" role="note">{notice}</div>{/if}
