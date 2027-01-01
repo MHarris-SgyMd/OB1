@@ -781,7 +781,7 @@ let searchWord = "";
   // Each side by its own first line: its label, and whether it holds the statement or shows it, which its tag says too.
   const sidesIn = (html: string) => [...html.matchAll(/<div [^<>]*data-testid="side" data-holds="(true|false)"[^<>]*>\s*<div [^<>]*>([^<]*)<\/div>/g)].map((m) => ({ holds: m[1] === "true", head: m[2] }));
   const eachPart = listed.every((b) => { const sides = sidesIn(b.html); return sides.length === 2 && marked(b.html, "side") === 2 && sides.filter((x) => x.holds).length === 1
-    && sides[0].head.startsWith("older · ") && sides[1].head.startsWith("newer · ") && sides.every((x) => x.head.endsWith(x.holds ? " · holds the statement" : " · shows it")) && marked(b.html, "quote") === 2; });
+    && sides[0].head.startsWith("older (A) · ") && sides[1].head.startsWith("newer (B) · ") && sides.every((x) => x.head.endsWith(x.holds ? " · holds the statement" : " · shows it")) && marked(b.html, "quote") === 2; });
   // The page's own forms: what stands in the layout's <main>, where a page is rendered (the header's sign-out form is
   // the layout's). Review pass 7: "no decision's form" asked for no POST form that holds a field named `id`, so a
   // decision posted by a field of another name, or by a button's formaction inside the filter's own form, passed

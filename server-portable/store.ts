@@ -211,8 +211,9 @@ export function isoTimestampOrNull(v: unknown): string | null {
  * query: `Date(NaN)` (so `Invalid Date`) on an unparameterised one, and on a
  * parameterised one a Date in ISO's astronomical year (44 BC is
  * `-000043-03-15`, 1 BC `0000-01-01`), printed as such with no BC mark.
- * The day is UTC's. `db/consolidate-review.ts`'s `day` (SMD-1803)
- * and the grading report in `evals/eval-consolidate.ts` print through it; the
+ * The day is UTC's. `db/consolidate-review.ts`'s `day` (SMD-1803),
+ * the grading report in `evals/eval-consolidate.ts` and, since SMD-5309, every
+ * tool reply's day (thoughts.ts `displayDate`) print through it; the
  * judge prompt's `dateOf` (`consolidate.ts`) does not, because its text is
  * pinned by `CONSOLIDATE_PROMPT_VERSION`.
  */
