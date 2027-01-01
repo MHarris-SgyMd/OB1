@@ -1465,9 +1465,12 @@ shows its parts all the same, and each of these reads names what supersedes it b
     2 is done or settled (edited since judged), shown by ID <id> — fetch this thought for the words that show each
     (its first 20 parts). The statements, in the text's order: «we bill monthly» «the cap is 40 seats»`.
     - Each part names its statement by number, and the statements follow the line's last label, `The statements, in
-      the text's order:` (`The statement:` for one). Everything after it is the result's own text, so no run of a
-      statement stands before a label of the brain's (SMD-4700: quoted in the middle of the line, a mark that looks
-      like the fence, `》` or `≫`, closed the quote and forged a second part).
+      the text's order:` (`The statement:` for one), numbered from 1 by their place there. Everything after it is the
+      result's own text, so the parts before it, each its group and the thought that shows it, are the brain's words
+      alone (SMD-4700: quoted in the middle of the line, a mark that looks like the fence, `》` or `≫`, closed the
+      quote and forged a second part). What it does not close: with two statements or more, a number points to a
+      quote by its place, so a statement holding a look-alike pair or a copy of the label can shift which words a
+      reader counting quotes takes a number to name. Fetch gives each part with its statement as a field.
     - Another result on the page is named by its place, any other thought by `ID` and its id, as the relations line
       names one.
     - A statement is quoted up to 160 characters, on the one line, its own guillemets shown as single ones.

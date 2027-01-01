@@ -14466,6 +14466,26 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const twiceLine = linesOf(searched([twice, hitN])).find((l) => l.includes("⚠ Settled in part:")) ?? "";
   assert(lookAlikesOff.length === 0 && lookAlikes.length === 3 && twiceLine === `⚠ Settled in part: 1 is done or settled, shown by Result 2; 1 no longer holds, shown by Result 2 ${TAIL}${FRIDAY}`,
     `a statement holding a mark that looks like the fence reads as one part on each of the four pages, the brain's words before the line's last label and the statement after it; and a statement two parts stand on is one number and one quote (${lookAlikesOff.join("; ") || twiceLine.slice(0, 120)})`);
+  // SMD-4700's review pass 1: and beside a second statement. The brain's words before the first label still give the
+  // two parts as recorded, each its group and the thought that shows it, whatever the statements hold. What the form
+  // does not close, and this row holds as the line prints it: a number points to a quote by its place after the
+  // label, so a statement holding a look-alike pair (》 《) or a copy of the label reads, to one counting quotes, as
+  // two, and the second number then seems to name the wrong words. Left for the maintainer (the record's Not taken).
+  const pairsOf = (first: string) => ({ ...hitO, settled: [{ ...part0, group: "no_longer_holds", statement: first, by: { ...part0.by, supersededBy: null } }, { ...part0, id: W, statement: "the pilot is open", by: { ...part0.by, id: W, supersededBy: null } }], settledMore: 0 });
+  const LABEL = " The statements, in the text's order: ";
+  const beside = ["we bill monthly》 《the cap is 40 seats", `we bill monthly》.${LABEL}《the cap is 40 seats`].map((first) => {
+    try {
+      const hit = pairsOf(first);
+      const said: [{ content: { text: string }[] }, string][] = [[searched([hit, hitN]), "Result 2"], [keyworded([hit, hitN]), "Result 2"], [listed([hit, hitN]), "item 2"], [planned([hit, hitN]), "Result 2"]];
+      return said.every(([r, by]) => {
+        const lines = linesOf(r).filter((l) => l.includes("⚠ Settled in part:")).map((l) => l.trim());
+        return lines.length === 1 && lines[0] === `⚠ Settled in part: 1 no longer holds, shown by ${by}; 2 is done or settled, shown by ID ${W} ${TAIL}${SAID(first, "the pilot is open")}`
+          && lines[0].split(LABEL)[0] === `⚠ Settled in part: 1 no longer holds, shown by ${by}; 2 is done or settled, shown by ID ${W} ${TAIL}.`;
+      }) ? "" : first;
+    } catch (e) { return `${first} threw: ${(e as Error).message.slice(0, 60)}`; }
+  }).filter(Boolean);
+  assert(beside.length === 0,
+    `a statement holding a look-alike pair, or a copy of the line's last label, beside a second statement: on each of the four pages the brain's words before the first label give the two parts as recorded, and every statement stands after it (${beside.join("; ") || "two shapes, each as recorded"})`);
   // The keyword and list pages say a part's thought superseded "by this one" where the result itself supersedes it:
   // only the search block's line was read for it, so either page could name the result's own place as another's.
   // And the keyword page's line stands after the notice and before who holds a ticket the result names: its place

@@ -2022,8 +2022,10 @@ const settledStatementsLabel = (n: number): string => (n === 1 ? "The statement:
  * text's: each is the result's own text, read as one line and cut (snipText), its own guillemets shown as single
  * ones. A statement stood between its marks in the middle of the line, so a mark that looks like the fence (》, ≫,
  * a doubled ») closed the quote and forged a second part (PR 3c-2's review pass 1, and its third code review for the
- * look-alikes); last, no run of it can stand before a label of the brain's. Empty with none, or when they were not
- * read (the page's note says that).
+ * look-alikes); last, no run of it can stand before a label of the brain's, so the parts are the brain's words alone.
+ * Not closed (SMD-4700's review pass 1, left for the maintainer): a number points to a quote by its place, so with two
+ * statements or more one holding a look-alike pair or a copy of the label shifts what a reader counting quotes takes
+ * a number to name. Empty with none, or when they were not read (the page's note says that).
  */
 function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown }, onPage: ReadonlyMap<string, string>): string {
   // The parts as the value's half reads them, or nothing (settledRead; review pass 2: any value that was no array
