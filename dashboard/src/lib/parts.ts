@@ -134,6 +134,16 @@ export const PART_WHOLE_BY_PASS = "rejected by the pass's own settle, which no r
 /** The notice an ingested thought's text carries wherever it is shown: the core's own, imported (review pass 2: a typed copy stood here). */
 export const PART_INGESTED = INGESTED_NOTICE;
 /**
+ * The letter each side of a pair had in the pass's prompts, THOUGHT A the older and THOUGHT B the newer, in the
+ * listing's own table (render.ts's SIDE_LETTER, which test-server [40] holds this to). A reason is the writer's
+ * sentence and names its thoughts by letter, and the page calls them older and newer: each side's line says its
+ * letter beside its name (SMD-5237), on this page and the proposals page, whose reason is the judge's or the
+ * writer's too.
+ */
+export const PART_SIDE_LETTER = { older: 'A', newer: 'B' } as const;
+/** A side's name as its line begins: `older (A)`, `newer (B)`, the listing's sideName. */
+export const sideNamed = (label: 'older' | 'newer'): string => `${label} (${PART_SIDE_LETTER[label]})`;
+/**
  * The words a part's reason stands behind, in the listing's own, a capital first (render.ts's reasonLabel, which
  * test-server [40] holds this to): `Reason`, and where a thought of the pair is outside text, that said before the
  * reason, naming the side, or either. A reason is the pass's writer's words, written after it read both thoughts,

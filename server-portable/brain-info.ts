@@ -55,8 +55,10 @@ export type CountedTable = (typeof COUNTED_TABLES)[number];
 /**
  * The tables the read asks after: the counted ones, the config, the ledger, where consolidation's findings stand
  * (SMD-2680), what became of those posted to the board (SMD-2682), and each setting's and queue's table since. The
- * catalog statement names them twice by hand, as the keys of what resolves and in the list of what stands anywhere.
- * Exported for test-server's row that holds those two lists to this one, each name once.
+ * catalog statement takes this list as one bound value, joined by commas, and asks after each name in it — whether it
+ * resolves, and where it stands anywhere (SMD-4674) — so a table added here is asked after with no edit to the
+ * statement. Each name is a bare, lower-case table name, which holds no comma. Exported for test-server's row that
+ * holds the statement's bound list to this one, each name once.
  */
 export const KNOWN_TABLES = ["ob1_config", "schema_migrations", ...COUNTED_TABLES, "supersession_proposals", "thought_facets", "board_findings_posted", "priority_weight_settings", "work_claim_cap_settings", "subject_repo_settings", "priority_findings", "settled_parts"] as const;
 type KnownTable = (typeof KNOWN_TABLES)[number];
@@ -2065,7 +2067,13 @@ export async function readDatabaseFacts(client: SqlClient, opts: ReadOptions = {
     // merely present somewhere (pg_class) — the two apart, so a table this
     // role cannot see is never called absent (review pass 2: preflight then
     // offered to record the ledger over the schema, pending migrations unrun).
+    // The tables it asks after are KNOWN_TABLES, bound as one value (SMD-4674):
+    // `known` is the only list, and both answers below read it, so a name added
+    // to the constant is asked after with no edit here. (Two lists typed into
+    // the statement were held to the constant by a row reading its text, which
+    // a name commented out, moved or widened passed.)
     const [cat] = await tx`
+      WITH known AS (SELECT k.name FROM unnest(string_to_array(${KNOWN_TABLES.join(",")}::text, ',')) AS k(name))
       SELECT current_setting('server_version') AS postgres,
              (SELECT e.extversion::text FROM pg_extension e WHERE e.extname = 'vector') AS vec_version,
              (SELECT n.nspname::text FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector') AS vec_schema,
@@ -2085,30 +2093,21 @@ export async function readDatabaseFacts(client: SqlClient, opts: ReadOptions = {
                         AND (to_regclass('thought_facets') IS NULL
                              OR p.pronamespace = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = to_regclass('thought_facets'))))
                AS thread_relink,
-             jsonb_build_object(
-               'ob1_config', to_regclass('ob1_config') IS NOT NULL,
-               -- Daemonic Brain's ledger resolves only if the table the path
-               -- reaches carries migrate.ts's sha256 column: another tool's
-               -- schema_migrations on the path is not it (review pass 4).
-               'schema_migrations', EXISTS (SELECT 1 FROM pg_attribute a
-                                             WHERE a.attrelid = to_regclass('schema_migrations') AND a.attname = 'sha256' AND NOT a.attisdropped),
-               'thoughts', to_regclass('thoughts') IS NOT NULL,
-               'thought_audit', to_regclass('thought_audit') IS NOT NULL,
-               'thought_chunks', to_regclass('thought_chunks') IS NOT NULL,
-               'ob1_entities', to_regclass('ob1_entities') IS NOT NULL,
-               'supersession_proposals', to_regclass('supersession_proposals') IS NOT NULL,
-               'thought_facets', to_regclass('thought_facets') IS NOT NULL,
-               'board_findings_posted', to_regclass('board_findings_posted') IS NOT NULL,
-               'priority_weight_settings', to_regclass('priority_weight_settings') IS NOT NULL,
-               'work_claim_cap_settings', to_regclass('work_claim_cap_settings') IS NOT NULL,
-               'subject_repo_settings', to_regclass('subject_repo_settings') IS NOT NULL,
-               'priority_findings', to_regclass('priority_findings') IS NOT NULL,
-               'settled_parts', to_regclass('settled_parts') IS NOT NULL) AS resolved,
+             -- Each known table, whether it resolves for this role.
+             (SELECT COALESCE(jsonb_object_agg(k.name, CASE k.name
+                       -- Daemonic Brain's ledger resolves only if the table the path
+                       -- reaches carries migrate.ts's sha256 column: another tool's
+                       -- schema_migrations on the path is not it (review pass 4).
+                       WHEN 'schema_migrations' THEN EXISTS (SELECT 1 FROM pg_attribute a
+                                                              WHERE a.attrelid = to_regclass(k.name) AND a.attname = 'sha256' AND NOT a.attisdropped)
+                       ELSE to_regclass(k.name) IS NOT NULL END), '{}'::jsonb)
+                FROM known k) AS resolved,
              (SELECT COALESCE(jsonb_object_agg(relname, schemas), '{}'::jsonb) FROM (
                 SELECT c.relname::text AS relname, string_agg(n.nspname::text, ', ' ORDER BY n.nspname) AS schemas
                   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE c.relkind IN ('r', 'p')
-                   AND c.relname IN ('ob1_config', 'schema_migrations', 'thoughts', 'thought_audit', 'thought_chunks', 'ob1_entities', 'supersession_proposals', 'thought_facets', 'board_findings_posted', 'priority_weight_settings', 'work_claim_cap_settings', 'subject_repo_settings', 'priority_findings', 'settled_parts')
+                   -- Compared as name, so pg_class's index on relname stays usable.
+                   AND c.relname IN (SELECT k.name::name FROM known k)
                    -- Another tool's schema_migrations (Supabase's auth and
                    -- supabase_migrations, Rails, dbmate) is not this ledger:
                    -- only one carrying migrate.ts's sha256 column counts
