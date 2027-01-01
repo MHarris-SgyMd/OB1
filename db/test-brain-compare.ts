@@ -167,7 +167,7 @@ function startFake(cfg: FakeConfig): { server: ReturnType<typeof Bun.serve>; ep:
         } else if (name === "thought_stats") {
           if (cfg.newest === null) return replyError(body.id, "thought_stats unavailable", cfg.sse);
           const total = "counts" in cfg.info.database ? (cfg.info.database.counts?.thoughts ?? 0) : 0;
-          text = `Total thoughts: ${total}\nDate range: 1/1/2026 → ${cfg.newest}`;
+          text = `Total thoughts: ${total}\nDate range: 2026-01-01 → ${cfg.newest}`;
         } else if (name === "list_logged_searches") {
           if (!cfg.log) return replyError(body.id, "unknown tool list_logged_searches", cfg.sse);
           text = JSON.stringify({ searches: cfg.log.searches, truncated: cfg.log.truncated === true, ...(cfg.log.keys ? { keys: cfg.log.keys } : {}) });
@@ -400,7 +400,7 @@ ok(trimBase("http://h:1///") === "http://h:1" && trimBase("http://h:1") === "htt
 // getBrainInfo — a record for a reader, "ok" for a non-reader.
 // ---------------------------------------------------------------------------
 {
-  const { server, ep } = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
+  const { server, ep } = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
   try {
     const info = await getBrainInfo(ep);
     ok(info.version === "1.2.0+upstream.9543c29", "getBrainInfo parses the /health record");
@@ -457,12 +457,12 @@ ok(trimBase("http://h:1///") === "http://h:1" && trimBase("http://h:1") === "htt
 {
   const stable = startFake({
     info: baseInfo({ tier: "stable", thoughts: 597, highestMigration: 57 }),
-    newest: "9/24/2026",
+    newest: "2026-09-24",
     hits: { "highest value ticket": ["11111111-0000-0000-0000-000000000000", "22222222-0000-0000-0000-000000000000"] },
   });
   const canary = startFake({
     info: baseInfo({ tier: "canary", commit: "def5678", thoughts: 407, highestMigration: 56 }),
-    newest: "9/23/2026",
+    newest: "2026-09-23",
     sse: true,
     hits: { "highest value ticket": ["11111111-0000-0000-0000-000000000000", "33333333-0000-0000-0000-000000000000"] },
   });
@@ -486,8 +486,8 @@ ok(trimBase("http://h:1///") === "http://h:1" && trimBase("http://h:1") === "htt
 {
   const noVec = baseInfo({});
   (noVec.database as { pgvector: unknown }).pgvector = null;
-  const a = startFake({ info: noVec, newest: "9/24/2026", hits: {} });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
+  const a = startFake({ info: noVec, newest: "2026-09-24", hits: {} });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     const pg = c.identity.find((d) => d.field === "pgvector");
@@ -497,7 +497,7 @@ ok(trimBase("http://h:1///") === "http://h:1" && trimBase("http://h:1") === "htt
 
 // Two identical brains: no delta on any axis, verdict current.
 {
-  const mk = () => startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: ["aaaaaaaa-0000-0000-0000-000000000000"] }, corpus: { ids: ["aaaaaaaa-0000-0000-0000-000000000000"] } });
+  const mk = () => startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: ["aaaaaaaa-0000-0000-0000-000000000000"] }, corpus: { ids: ["aaaaaaaa-0000-0000-0000-000000000000"] } });
   const a = mk();
   const b = mk();
   try {
@@ -517,8 +517,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // Differing corpora, same count (drifted): the exact only-a / only-b, enumerated because digests differ.
 {
-  const a = startFake({ info: baseInfo({ thoughts: 3 }), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3)] } });
-  const b = startFake({ info: baseInfo({ thoughts: 3 }), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2), uid(9)] } });
+  const a = startFake({ info: baseInfo({ thoughts: 3 }), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3)] } });
+  const b = startFake({ info: baseInfo({ thoughts: 3 }), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2), uid(9)] } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!c.idDiff.equal && c.idDiff.onlyA.join() === uid(3) && c.idDiff.onlyB.join() === uid(9), `same-count corpus drift caught exactly (onlyA=${c.idDiff.onlyA}, onlyB=${c.idDiff.onlyB})`);
@@ -528,8 +528,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // Paging: a corpus larger than a page is enumerated via the cursor and still diffs fully.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3), uid(4), uid(5)], pageCap: 2 } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3), uid(4)], pageCap: 2 } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3), uid(4), uid(5)], pageCap: 2 } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3), uid(4)], pageCap: 2 } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!c.idDiff.equal && c.idDiff.onlyA.join() === uid(5) && c.idDiff.onlyB.length === 0, `paged enumeration (cap 2) finds the one missing id (onlyA=${c.idDiff.onlyA})`);
@@ -539,8 +539,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // The digest fast path: equal digests report the corpora equal WITHOUT enumerating —
 // forced here by giving two different id sets the same digest, so a match proves no paging.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2)], digest: "SAMEDIGEST" } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(7), uid(8)], digest: "SAMEDIGEST" } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2)], digest: "SAMEDIGEST" } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(7), uid(8)], digest: "SAMEDIGEST" } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(c.idDiff.equal && c.idDiff.onlyA.length === 0 && c.idDiff.onlyB.length === 0, "equal digests short-circuit enumeration (fast path taken, sets never compared)");
@@ -551,8 +551,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // DIFFERING sets, dropping the `!= null` guard would wrongly report equal, so the
 // diff must be enumerated and find the difference (review pass 1 tooth).
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2)], digest: null } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)], digest: null } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2)], digest: null } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)], digest: null } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!c.idDiff.equal && c.idDiff.onlyA.join() === uid(2) && c.idDiff.onlyB.length === 0, `two null digests are enumerated, not matched — the difference is found (onlyA=${c.idDiff.onlyA})`);
@@ -562,8 +562,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // A real (non-unknown-tool) failure on the FIRST page → id-set `failed`, not
 // `unavailable`, and the rest of the compare still prints.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)], fail: "Refused: the id set may not leave the box" } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)], fail: "Refused: the id set may not leave the box" } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)] } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!c.idDiff.unavailable && /may not leave the box/.test(c.idDiff.failed ?? ""), `a non-unknown-tool error is failed-with-reason, not "unavailable" (${c.idDiff.failed})`);
@@ -574,8 +574,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // A mid-enumeration failure (page 2 errors) → `failed`, the whole compare does NOT abort.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3)], pageCap: 1, failAfter: true } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(4), uid(5)], pageCap: 1, failAfter: true } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2), uid(3)], pageCap: 1, failAfter: true } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(4), uid(5)], pageCap: 1, failAfter: true } });
   let c: Awaited<ReturnType<typeof compareBrains>> | null = null;
   try {
     try { c = await compareBrains(a.ep, b.ep, {}); } catch { c = null; }
@@ -589,8 +589,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // "an older brain" — the r.ok check + tightened isAbsent keep a "404 page not found"
 // body from being misread as an absent tool (review pass 2).
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)] }, proxy404: true });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)] }, proxy404: true });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)] } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!c.idDiff.unavailable && /HTTP 404/.test(c.idDiff.failed ?? ""), `a proxy 404 is failed (HTTP status), not "unavailable" (${c.idDiff.failed})`);
@@ -599,8 +599,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // A valid-JSON page whose ids is not an array is a failure, not a silent empty corpus.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)], badShape: true } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)], badShape: true } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)] } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!!c.idDiff.failed && /no ids array/.test(c.idDiff.failed) && !c.idDiff.equal, `a malformed ids page fails, not a silent empty read (${c.idDiff.failed})`);
@@ -610,8 +610,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // A short enumeration (fewer ids than the reported total — a PostgREST db-max-rows
 // below the page size) fails, not a partial diff read as real (review pass 3).
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)], digest: null, fakeTotal: 5 } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)], digest: null } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)], digest: null, fakeTotal: 5 } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)], digest: null } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!!c.idDiff.failed && /fewer ids than the corpus total/.test(c.idDiff.failed) && !c.idDiff.equal, `a short enumeration fails, not a partial diff (${c.idDiff.failed})`);
@@ -620,8 +620,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // A non-advancing cursor is a failure, not a partial diff read as real.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2)], digest: null, stuckCursor: true } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(3), uid(4)], digest: null, stuckCursor: true } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2)], digest: null, stuckCursor: true } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(3), uid(4)], digest: null, stuckCursor: true } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(!!c.idDiff.failed && /did not advance/.test(c.idDiff.failed) && !c.idDiff.equal, `a stuck cursor fails, not a partial diff (${c.idDiff.failed})`);
@@ -630,8 +630,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // A brain that predates the tool → unavailable; the count stand-in holds, no crash.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} }); // no corpus → list_thought_ids absent
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} }); // no corpus → list_thought_ids absent
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1)] } });
   try {
     const c = await compareBrains(a.ep, b.ep, {});
     ok(c.idDiff.unavailable === true && c.idDiff.onlyA.length === 0, "a brain lacking list_thought_ids → id-set unavailable, not a crash");
@@ -641,8 +641,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // runCompare exit code: a same-count, same-migration corpus drift still exits 1 via the id-set delta.
 {
-  const a = startFake({ info: baseInfo({ thoughts: 2 }), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(2)] } });
-  const b = startFake({ info: baseInfo({ thoughts: 2 }), newest: "9/24/2026", hits: {}, corpus: { ids: [uid(1), uid(3)] } });
+  const a = startFake({ info: baseInfo({ thoughts: 2 }), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(2)] } });
+  const b = startFake({ info: baseInfo({ thoughts: 2 }), newest: "2026-09-24", hits: {}, corpus: { ids: [uid(1), uid(3)] } });
   const log = console.log;
   console.log = () => {};
   let code = -1;
@@ -654,7 +654,7 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // A refused query is skipped-with-reason and does not abort the compare.
 {
-  const cfg = () => ({ info: baseInfo({}), newest: "9/24/2026", hits: { good: ["aaaaaaaa-0000-0000-0000-000000000000"] }, refuse: ["bad"] });
+  const cfg = () => ({ info: baseInfo({}), newest: "2026-09-24", hits: { good: ["aaaaaaaa-0000-0000-0000-000000000000"] }, refuse: ["bad"] });
   const a = startFake(cfg());
   const b = startFake(cfg());
   try {
@@ -674,7 +674,7 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // When every query is skipped, the retrieval section says "nothing compared", not "no delta".
 {
-  const cfg = () => ({ info: baseInfo({}), newest: "9/24/2026", hits: {}, refuse: ["only"] });
+  const cfg = () => ({ info: baseInfo({}), newest: "2026-09-24", hits: {}, refuse: ["only"] });
   const a = startFake(cfg());
   const b = startFake(cfg());
   try {
@@ -688,8 +688,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // identical brains exit 0.
 {
   const drift = async (over: Partial<Parameters<typeof baseInfo>[0]>) => {
-    const a = startFake({ info: baseInfo({ thoughts: 597, highestMigration: 57 }), newest: "9/24/2026", hits: {} });
-    const b = startFake({ info: baseInfo({ thoughts: 597, highestMigration: 57, ...over }), newest: "9/24/2026", hits: {} });
+    const a = startFake({ info: baseInfo({ thoughts: 597, highestMigration: 57 }), newest: "2026-09-24", hits: {} });
+    const b = startFake({ info: baseInfo({ thoughts: 597, highestMigration: 57, ...over }), newest: "2026-09-24", hits: {} });
     const log = console.log;
     console.log = () => {};
     try {
@@ -708,21 +708,21 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // The report's Freshness line: each brain's watermark, and no out-of-reach note.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
-  const b = startFake({ info: baseInfo({ boardSync: "absent" }), newest: "9/24/2026", hits: {} });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
+  const b = startFake({ info: baseInfo({ boardSync: "absent" }), newest: "2026-09-24", hits: {} });
   try {
     const out = renderComparison(await compareBrains(a.ep, b.ep, {}));
     ok(out.includes(`  board sync: a=${SYNCED}  b=unread`), `the Freshness section prints each watermark, an older brain's as unread (${out.split("\n").find((l) => l.includes("board sync"))})`);
     ok(!/not on the read surface/.test(out), "the board-sync out-of-reach note is gone");
   } finally { a.server.stop(true); b.server.stop(true); }
-  const c = startFake({ info: baseInfo({ boardSync: null }), newest: "9/24/2026", hits: {} });
-  const d = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
+  const c = startFake({ info: baseInfo({ boardSync: null }), newest: "2026-09-24", hits: {} });
+  const d = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
   try {
     const out = renderComparison(await compareBrains(c.ep, d.ep, {}));
     ok(out.includes(`  board sync: a=none  b=${SYNCED}`), `a brain with no watermark prints none, not unread (${out.split("\n").find((l) => l.includes("board sync"))})`);
   } finally { c.server.stop(true); d.server.stop(true); }
-  const e = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
-  const f = startFake({ info: baseInfo({ boardSync: "unread" }), newest: "9/24/2026", hits: {} });
+  const e = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
+  const f = startFake({ info: baseInfo({ boardSync: "unread" }), newest: "2026-09-24", hits: {} });
   try {
     const out = renderComparison(await compareBrains(e.ep, f.ep, {}));
     ok(out.includes(`  board sync: a=${SYNCED}  b=unread (the brain did not read it: deadline)`), `a watermark a new server did not read says why (${out.split("\n").find((l) => l.includes("board sync"))})`);
@@ -755,8 +755,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // answers from `<q>#current` only when the flag is sent, so a replay that dropped
 // it would read q's plain hits on both brains and see no change.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q3: [uid(1)], "q3#current": [uid(3)] } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q3: [uid(1)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q3: [uid(1)], "q3#current": [uid(3)] } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q3: [uid(1)] } });
   try {
     const c = await compareBrains(a.ep, b.ep, { fromLog: replayPlanFromLog([{ query: "q3", arm: "current" }]), source: "the log of open-brain" });
     const row = c.retrieval!.rows[0];
@@ -767,8 +767,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // fetchLoggedSearches + a from-log plan: each logged search replays on ITS arm, the
 // diff names what moved; the report says the source and the count.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q1: [uid(1)], q2: [uid(2)] } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q1: [uid(1)], q2: [uid(9)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q1: [uid(1)], q2: [uid(2)] } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q1: [uid(1)], q2: [uid(9)] } });
   try {
     const plan = replayPlanFromLog([{ query: "q1", arm: "keyword" }, { query: "q2", arm: "hybrid" }]);
     const c = await compareBrains(a.ep, b.ep, { fromLog: plan, source: "the log of open-brain", truncated: true });
@@ -782,8 +782,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // A --from-log source with an empty log: the report says so, does not silently skip.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
   try {
     const c = await compareBrains(a.ep, b.ep, { fromLog: [], source: "the log of open-brain-canary" });
     ok(c.retrieval !== null && c.retrieval.queries === 0, "an empty log still reports a retrieval section");
@@ -793,8 +793,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // fetchLoggedSearches over the fake: parses {searches, truncated}; an absent tool throws.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], truncated: true } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} }); // no log → tool absent
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], truncated: true } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} }); // no log → tool absent
   try {
     const page = await fetchLoggedSearches(a.ep, null);
     ok(page.searches.length === 1 && page.searches[0].query === "x" && page.truncated === true, "fetchLoggedSearches parses the page");
@@ -807,8 +807,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // Whose searches (SMD-5056): a key that is not the brain's operator's lists its own alone, and the source says so.
 {
-  const own = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], keys: "own" } });
-  const every = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], keys: "every" } });
+  const own = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], keys: "own" } });
+  const every = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], keys: "every" } });
   try {
     const mine = await fetchLoggedSearches(own.ep, null);
     const all = await fetchLoggedSearches(every.ep, null);
@@ -821,8 +821,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // A --from-log source that resolves but LACKS the tool (older brain) degrades — the
 // compare still prints identity/freshness, and the retrieval says it could not read.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} }); // no `log` → tool absent
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} }); // no `log` → tool absent
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
   const logFn = console.log;
   console.log = () => {};
   let code = -1;
@@ -833,8 +833,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
   } catch { code = -2; } finally { console.log = logFn; }
   ok(code === 0 || code === 1, `runCompare --from-log with a tool-absent source does NOT abort (returned ${code}, not a throw)`);
   // And the degradation shows in the report (drive compareBrains directly for the assert).
-  const a2 = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
-  const b2 = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {} });
+  const a2 = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
+  const b2 = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {} });
   try {
     c = await compareBrains(a2.ep, b2.ep, { fromLog: [], source: "the log of open-brain", sourceError: "open-brain: list_logged_searches — Tool list_logged_searches not found" });
     ok(/could not read the log of open-brain/.test(renderComparison(c!)) && /identity and freshness above still compare/.test(renderComparison(c!)), "the report degrades the log-source failure and keeps the rest");
@@ -843,8 +843,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // The supplied+hybrid path reports "replays" (query-arm pairs), not "queries".
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: [uid(1)] } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: [uid(1)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: [uid(1)] } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: [uid(1)] } });
   try {
     const c = await compareBrains(a.ep, b.ep, { queries: ["q"], hybrid: true, source: "the supplied queries" });
     ok(c.retrieval!.queries === 2, "one query on two arms is two replays");
@@ -854,8 +854,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 
 // runCompare --from-log end to end: resolves the source, replays its log, exits 1 on a delta.
 {
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: [uid(1)] }, log: { searches: [{ query: "q", arm: "keyword" }] } });
-  const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: [uid(2)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: [uid(1)] }, log: { searches: [{ query: "q", arm: "keyword" }] } });
+  const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: [uid(2)] } });
   const logFn = console.log;
   console.log = () => {};
   let code = -1;
@@ -906,8 +906,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
 // ---------------------------------------------------------------------------
 {
   const gate = async (stableCfg: Partial<FakeConfig>, canaryCfg: Partial<FakeConfig>, opts: { since?: string; gate?: boolean; json?: boolean } = {}) => {
-    const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, ...stableCfg });
-    const b = startFake({ info: baseInfo({ tier: "canary" }), newest: "9/24/2026", hits: {}, ...canaryCfg });
+    const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, ...stableCfg });
+    const b = startFake({ info: baseInfo({ tier: "canary" }), newest: "2026-09-24", hits: {}, ...canaryCfg });
     const logFn = console.log;
     const lines: string[] = [];
     console.log = (...m: unknown[]) => { lines.push(m.join(" ")); };
@@ -1008,7 +1008,7 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
   ok(replayDown.code === 1 && !replayDown.out.includes("what moved: 1 of 1"), `--replay too: a failed step, not a moved ranking (${replayDown.code})`);
 
   // A page whose searches are not a list is a log not read, not an empty one.
-  const badPage = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, log: { searches: "nope" as unknown as [] } });
+  const badPage = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: {}, log: { searches: "nope" as unknown as [] } });
   let badThrew = "";
   try { await fetchLoggedSearches(badPage.ep, null); } catch (e) { badThrew = (e as Error).message; } finally { badPage.server.stop(true); }
   ok(/returned no list of searches/.test(badThrew), `a page whose searches are not a list is refused, not read as empty (${badThrew})`);
@@ -1025,8 +1025,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
   ok(replayVerdict({ rows: [], arms: [], queries: 0, source: "s", sourceError: "x" }) === "unread" && replayVerdict({ rows: [], arms: [], queries: 0, source: "s" }) === "empty", "replayVerdict: a log not read is unread, an empty one empty");
   // --compare counts a search one brain failed and the other answered as a delta too.
   {
-    const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: [uid(1)] } });
-    const b = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: [uid(1)] }, refuse: ["q"] });
+    const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: [uid(1)] } });
+    const b = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: [uid(1)] }, refuse: ["q"] });
     const logFn = console.log;
     console.log = () => {};
     let code = -1;
@@ -1045,8 +1045,8 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     return { code: await proc.exited, out, err };
   };
-  const a = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: { q: [uid(1)] }, log: logged(["q", "keyword"]) });
-  const b = startFake({ info: baseInfo({ tier: "canary" }), newest: "9/24/2026", hits: { q: [uid(2)] } });
+  const a = startFake({ info: baseInfo({}), newest: "2026-09-24", hits: { q: [uid(1)] }, log: logged(["q", "keyword"]) });
+  const b = startFake({ info: baseInfo({ tier: "canary" }), newest: "2026-09-24", hits: { q: [uid(2)] } });
   try {
     const run = await cli(["--diff", "--from", a.ep.base, "--to", b.ep.base], KEY);
     ok(run.code === 1 && run.out.includes("what moved: 1 of 1"), `tier.ts --diff over HTTP exits 1 on a move (${run.code}: ${run.err.trim()})`);

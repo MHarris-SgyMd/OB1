@@ -53,7 +53,7 @@ import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
-import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partsCount, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalVerdictWords, proposalWriterLine, sideName, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partsCount, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalReasonLabel, proposalVerdictWords, proposalWriterLine, sideName, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { describeHolder, leaseHolders } from "./lease.ts";
 import { type Writer } from "./cli.ts";
 import { printFailures } from "./claim-loop.ts";
@@ -187,6 +187,18 @@ export const sideLines = (label: "newer" | "older", s: ProposalSide, at: Stamp) 
     (s.lapses.length ? `\n        ${lapsesLine(s.lapses, s.id)}` : "") +
     (s.walkCapped ? `\n        ${walkCappedLine()}` : "");
 };
+/**
+ * A row's reason and its two sides, as --list prints them under the row's head line (SMD-4849): the reason behind its
+ * label (SMD-2533: so a reason reading `ID: <uuid>` starts no line of its own), then the newer side and the older.
+ * The judge writes its reason after reading both thoughts and may repeat either, and the reason stands above both
+ * sides, so where a side is outside text the label says so before the reason (render.ts's proposalReasonLabel, the
+ * reply's and a settled part's words), each side's own notice staying on its line. `reason` is the row's, cleaned.
+ */
+export const pairLines = (reason: string, p: { older: ProposalSide; newer: ProposalSide }, at: { older: Stamp; newer: Stamp }): string[] => [
+  ...(reason ? [`     ${proposalReasonLabel(p)}: ${reason}`] : []),
+  sideLines("newer", p.newer, at.newer),
+  sideLines("older", p.older, at.older),
+];
 /** SMD-2707: the row's WRITER line — the flags, and while the row is the reviewer's, the accept it takes (the reply's words). */
 export const writerFlagLine = (status: string, flags: StandingFlag[], p: { older: ProposalSide; newer: ProposalSide }) =>
   `     writer: ${writerFlagsText(flags, p)}${status === "pending" || status === "stale" ? writerFlagAdvice(flags) : ""}`;
@@ -292,11 +304,10 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
     // SMD-2533: a note cleaned to nothing prints nothing, as the reply's does.
     const note = p.review_note ? snippet(p.review_note, PROPOSAL_TEXT_MAX) : "";
     out(`  ${i + 1}. [${Number(p.confidence).toFixed(2)}] ${verdictPhrase(p.verdict)}${p.lineage ? "  LINEAGE PAIR" : ""}${flags.length ? "  WRITER" : ""}${p.status !== "pending" ? `  (${p.status}${p.status === "stale" ? ` — ${staleStandingText(standing.get(p.id) ?? { s: "waiting", keys: [] }, JOB)}` : ""}${p.reviewed_at ? ` ${day(p.reviewed_at)}` : ""}${stoodSide(np) ? `, the ${stoodSide(np)} side standing` : ""}${note ? `: ${note}` : ""})` : ""}`);
-    // SMD-2533: behind its label, so a reason reading `ID: <uuid>` starts no line of its own.
+    // SMD-2533: behind its label, so a reason reading `ID: <uuid>` starts no line of its own; SMD-4849: a label that
+    // says, before the reason, where a side it may repeat is outside text (pairLines).
     const reason = p.reason ? snippet(p.reason, PROPOSAL_TEXT_MAX) : "";
-    if (reason) out(`     reason: ${reason}`);
-    out(sideLines("newer", np.newer, p.newer_created_at));
-    out(sideLines("older", np.older, p.older_created_at));
+    for (const line of pairLines(reason, np, { older: p.older_created_at, newer: p.newer_created_at })) out(line);
     // The key through the replies' cleaner: a recorded one holding a newline starts no line of its own (review pass 2).
     out(`     proposal ${p.id}  cosine ${p.similarity === null ? "?" : Number(p.similarity).toFixed(3)}  judged by ${judgeKeyText(p.judge_key)} on ${day(p.judged_at)}`);
     // The row's reviewer as the tool's listing gives it (listedReviewer), so the two print one row in the same words (SMD-4825).
