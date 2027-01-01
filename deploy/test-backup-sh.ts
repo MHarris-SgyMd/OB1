@@ -401,6 +401,7 @@ esac
 // The dump's name from the row's fixed time, and the epoch from a stepped clock, where the row sets them; every other
 // call to the system's date.
 const DATE_STUB = `#!/bin/bash
+if [ -f "$STUB_DIR/stampfails" ] && [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then exit 1; fi
 if [ -f "$STUB_DIR/stamp" ] && [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then cat "$STUB_DIR/stamp"; exit 0; fi
 # A clock that runs on by clockstep seconds at each read of the epoch, where a row sets one: a wait by the clock ends
 # in a few reads, whatever the machine's speed.
@@ -1178,7 +1179,7 @@ for (const [freekb, good] of [["2450000", false], ["2600000", true]] as [string,
   writeFileSync(join(b.stub, "stamp"), "20270116T033000Z");
   again(b, ["--local-only", "run"]);
   const keys = lines(join(b.dir, "open-brain.status")).map((l) => l.slice(0, l.indexOf("=")));
-  ok(keys.length === new Set(keys).size && keys.length === 8, `two runs: each key once in the status file (${keys.join(",")})`);
+  ok(keys.length === new Set(keys).size && keys.length === 9 && keys.includes("backup_ok_at"), `two runs: each key once in the status file (${keys.join(",")})`);
   writeFileSync(join(b.dir, "open-brain.status"), read(join(b.dir, "open-brain.status")).replace(/last_run_at=\d+/, "last_run_at=1000"));
   const r = again(b, ["--if-due", "--local-only", "run"]);
   ok(r.code === 0 && status(b.dir).last_run === "ok" && Math.abs(Number(status(b.dir).last_run_at) - now()) < 60, `--if-due with nothing due: records its run (${status(b.dir).last_run_at})`);
@@ -1942,7 +1943,7 @@ const failing = { args: ["--wait-runtime", "0", "run"], state: { dump: "fails" }
   ok(cmd === `bash ${q(SCRIPT)} --env-file ${q(join(r.sb, "stack.env"))} --runtime docker --backups ${q(join(r.sb, "my backups"))} --config ${q(join(r.sb, "backup.conf"))} --wait-runtime-unused status`.replace(" --wait-runtime-unused", "") && String(b.text).includes("~/Library/Logs/open-brain-backup-open-brain.log"), `brain, a failing run: the status command as this job runs it, every path absolute and quoted, and the log (${cmd})`);
   ok(typeof b.due_at === "string" && Math.abs(Date.parse(b.due_at) / 1000 - now()) < 120, `brain, a failing run: due now, so the agenda reads it overdue (${b.due_at})`);
   ok(typeof b.text === "string" && b.text.length <= 1000 && !/[\u0000-\u001f\u007f]/.test(b.text), `brain, a failing run: 1000 characters at most, no control character (${String(b.text).length})`);
-  ok(status(r.dir).item_for === "backup", `brain, a failing run: the item stands for the backup (${status(r.dir).item_for})`);
+  ok(Math.abs(Number(status(r.dir).backup_failed_at) - now()) < 120 && status(r.dir).backup_ok_at === undefined, `brain, a failing run: the backup's failure recorded (${status(r.dir).backup_failed_at})`);
   ok(read(join(r.stub, "curlconfig.1")) === `header = "x-brain-key: ${BRAIN_KEY}"\n`, `brain, a failing run: curl's config holds the key's header alone (${read(join(r.stub, "curlconfig.1")).length} bytes)`);
   ok(read(join(r.stub, "curlconfigmode.1")).trim().startsWith("-rw-------"), `brain, a failing run: curl's config is mode 0600 (${read(join(r.stub, "curlconfigmode.1")).trim()})`);
   ok(r.calls.includes("security find-generic-password -s open-brain-backup-brain -a brain -w"), "brain, a failing run: the key is read from the Keychain item named, account brain");
@@ -1955,13 +1956,12 @@ const failing = { args: ["--wait-runtime", "0", "run"], state: { dump: "fails" }
 {
   // The next failing run asks after it (its owner, which writes nothing while it stands as opened), opens none, and
   // gives it this warning's words.
-  const r = run({ ...failing, status: `${oldStatus}item=${ITEM}\nitem_for=test\n`, config: brainConfig() });
+  const r = run({ ...failing, status: `${oldStatus}item=${ITEM}\n`, config: brainConfig() });
   const patch = `curl PATCH http://127.0.0.1:8010/api/v1/items/${ITEM}`;
   ok(JSON.stringify(curls(r)) === JSON.stringify([patch, patch]), `brain, failing again: the item asked after, then its words changed, none opened (${curls(r).join(" | ")})`);
   ok(JSON.stringify(bodyOf(r, 1)) === JSON.stringify({ owner: "the operator" }), `brain, failing again: the ask sends the owner alone (${read(join(r.stub, "curlbody.1"))})`);
   ok(Object.keys(bodyOf(r, 2)).join() === "text" && String(bodyOf(r, 2).text).includes("pg_dump failed"), `brain, failing again: the text alone, this warning's (${read(join(r.stub, "curlbody.2")).slice(0, 120)})`);
-  // It stood for a test, which no test set up here can mend or fail: that part is moot, and the backup's is added.
-  ok(status(r.dir).item === ITEM && r.out.includes("still open") && status(r.dir).item_for === "backup", `brain, failing again: the same item kept, standing for the backup (${status(r.dir).item}, ${status(r.dir).item_for})`);
+  ok(status(r.dir).item === ITEM && r.out.includes("still open"), `brain, failing again: the same item kept (${status(r.dir).item})`);
   noBrainKey(r, "brain, failing again");
 }
 for (const [reply, why] of [
@@ -2011,8 +2011,8 @@ for (const [state, st, why] of [
   ok(r.code === 0, `brain, a clean run: exit 0 (${r.code}: ${r.err.trim()})`);
   ok(JSON.stringify(curls(r)) === JSON.stringify([`curl POST http://127.0.0.1:8010/api/v1/items/${ITEM}/status`]), `brain, a clean run: the item closed (${curls(r).join(" | ")})`);
   const b = bodyOf(r, 1);
-  ok(b.status === "done" && typeof b.reason === "string" && /^a run at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ found what it stood for mended, with nothing stale$/.test(b.reason), `brain, a clean run: closed as done, saying why (${JSON.stringify(b)})`);
-  ok(status(r.dir).item === "" && status(r.dir).item_for === "" && r.out.includes(`closed the brain's item ${ITEM}`), `brain, a clean run: the item forgotten, and said (${status(r.dir).item})`);
+  ok(b.status === "done" && typeof b.reason === "string" && /^a run at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ found nothing failing or stale$/.test(b.reason), `brain, a clean run: closed as done, saying why (${JSON.stringify(b)})`);
+  ok(status(r.dir).item === "" && r.out.includes(`closed the brain's item ${ITEM}`), `brain, a clean run: the item forgotten, and said (${status(r.dir).item})`);
   noBrainKey(r, "brain, a clean run");
   // --if-due: no second dump, whose name a run in the same second would find taken.
   const r2 = again(cb, ["--if-due", "run"]);
@@ -2029,25 +2029,47 @@ for (const [state, why, gone] of [
   ok(r.code === 0 && r.notified.length === 0, `brain, closing it, ${why}: the run good as ever (${r.code}: ${r.err.trim()})`);
   ok((status(r.dir).item ?? "") === (gone ? "" : ITEM), `brain, closing it, ${why}: ${gone ? "forgotten" : "kept for the next run"} (${status(r.dir).item})`);
 }
-// Closed only once what it stands for is mended, by this run's own record (review pass 1: "nothing stale" closed an item
-// for a failed restore test, or a failed backup, at the next run that retried neither).
-const fresh = (): string => `dump=${OLD}\ndump_at=${now() - 3600}\ndump_bytes=13\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() - 3600}\nlast_run=ok\nlast_run_at=${now() - 3600}\n`;
-for (const [args, st, cfg, closes, left, why] of [
-  [["--if-due", "run"], `${fresh()}item=${ITEM}\nitem_for=backup\n`, brainConfig(), false, "backup", "a backup's item, a run that took no dump (--if-due)"],
-  [["--if-due", "run"], `${fresh()}item=${ITEM}\nitem_for=test\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 31 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), false, "test", "a test's item, the test not retried yet"],
-  [["run"], `${fresh()}item=${ITEM}\nitem_for=backup test\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 31 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), false, "test", "an item for both, a backup taken, the test still failed: the backup's part dropped"],
-  [["run"], `${fresh()}item=${ITEM}\nitem_for=backup\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 31 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), true, "", "a backup's item, a backup taken, a test failure it doesn't stand for"],
-  [["run"], `${fresh()}item=${ITEM}\nitem_for=backup\nrestore_test=failed: stopped by a signal (exit 143)\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 5 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), true, "", "a backup's item, a test stopped by a signal standing"],
-  [["--local-only", "run"], `${fresh()}item=${ITEM}\nitem_for=backup\n`, brainConfig(), true, "", "a backup's item, a --local-only run, which counts no copy"],
-  [["run"], `${fresh()}item=${ITEM}\nitem_for=test\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 31 * 86400}\n`, brainConfig(), true, "", "a test's item, the restore test no longer set up"],
-  [["--local-only", "run"], `${fresh()}item=${ITEM}\nitem_for=test\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 31 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), true, "", "a test's item, a --local-only run, where no test runs"],
-  [["run"], `${fresh()}item=${ITEM}\nitem_for=backup\n`, brainConfig(), true, "", "a backup's item, a backup taken whole"],
-  [["--if-due", "run"], `${fresh().replace(/^upload=.*\n/m, "upload=s3://x/older\n")}item=${ITEM}\nitem_for=backup\n`, brainConfig(), true, "", "a backup's item, the copy owed and uploaded"],
-] as [string[], string, string, boolean, string, string][]) {
+// Closed only while nothing is failing, by the status file's record, and nothing is stale (review pass 1: "nothing
+// stale" closed an item at a run that retried nothing; pass 3: a record of what the item stood for drifted from what
+// was failing). The backup fails while its last failure is no older than the last backup taken; the restore test
+// while its last record is a failure, where one is set up.
+const fresh = (): string => `dump=${OLD}\ndump_at=${now() - 3600}\ndump_bytes=13\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() - 3600}\nlast_run=ok\nlast_run_at=${now() - 3600}\nrestore_test=ok\nrestore_test_at=${now() - 86400}\nrestore_test_ok_at=${now() - 86400}\n`;
+for (const [args, st, cfg, closes, why] of [
+  [["--if-due", "run"], `${fresh()}item=${ITEM}\nbackup_failed_at=${now() - 1800}\n`, brainConfig(), false, "the backup failed, a run that took no dump (--if-due)"],
+  [["run"], `${fresh()}item=${ITEM}\nbackup_failed_at=${now() - 1800}\n`, brainConfig(), true, "the backup failed, a backup taken"],
+  [["--if-due", "run"], `${fresh().replace(/^upload=.*\n/m, "upload=s3://x/older\n")}item=${ITEM}\nbackup_failed_at=${now() - 1800}\n`, brainConfig(), true, "the backup failed, the copy owed and uploaded"],
+  [["--local-only", "run"], `${fresh()}item=${ITEM}\nbackup_failed_at=${now() - 1800}\n`, brainConfig(), true, "the backup failed, a --local-only run, which counts no copy"],
+  [["--if-due", "run"], `${fresh().replace(/^restore_test[^\n]*\n/gm, "")}item=${ITEM}\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 10 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), false, "the test failed, not retried yet"],
+  [["run"], `${fresh().replace(/^restore_test[^\n]*\n/gm, "")}item=${ITEM}\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 10 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), false, "a backup taken, the test still failed"],
+  [["run"], `${fresh().replace(/^restore_test[^\n]*\n/gm, "")}item=${ITEM}\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 10 * 86400}\n`, brainConfig(), true, "the test failed, no longer set up"],
+  [["--local-only", "run"], `${fresh().replace(/^restore_test[^\n]*\n/gm, "")}item=${ITEM}\nrestore_test=failed: x\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 10 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), true, "the test failed, a --local-only run, where no test runs"],
+  [["run"], `${fresh().replace(/^restore_test[^\n]*\n/gm, "")}item=${ITEM}\nrestore_test=failed: stopped by a signal (exit 143)\nrestore_test_at=${now() - 3600}\nrestore_test_ok_at=${now() - 5 * 86400}\n`, brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), true, "a test stopped by a signal, which is no failure"],
+  [["run"], `${fresh()}item=${ITEM}\nbackup_failed_at=${now() - 7200}\nbackup_ok_at=${now() - 3600}\n`, brainConfig(), true, "a failure older than the last backup taken"],
+] as [string[], string, string, boolean, string][]) {
   const r = run({ args, status: st, config: cfg, seed: seedOld });
   ok(r.code === 0, `brain close rule, ${why}: exit 0 (${r.code}: ${r.err.trim().split("\n").pop()})`);
-  ok(closes ? curls(r).length === 1 && status(r.dir).item === "" : curls(r).length === 0 && status(r.dir).item === ITEM, `brain close rule, ${why}: ${closes ? "closed" : "left open, nothing asked"} (${curls(r).join(" | ")}; item=${status(r.dir).item})`);
-  ok((status(r.dir).item_for ?? "") === left, `brain close rule, ${why}: it stands for "${left}" after (${status(r.dir).item_for})`);
+  ok(closes ? curls(r).length === 1 && status(r.dir).item === "" : curls(r).length === 0 && status(r.dir).item === ITEM && r.out.includes(`the brain's item ${ITEM} stands: failing or stale: `), `brain close rule, ${why}: ${closes ? "closed" : "left open, nothing asked, said"} (${curls(r).join(" | ")}; item=${status(r.dir).item}; ${r.out.trim().split("\n").pop()})`);
+}
+{
+  // A close the brain didn't take is asked again by the next run that exits 0, a login run that takes no dump included.
+  const b = sandbox({ args: [], status: `${fresh()}item=${ITEM}\nbackup_failed_at=${now() - 1800}\n`, config: brainConfig(), seed: seedOld, state: { brainstatus: `200\n{"outcome":"unchanged","item":{"id":"${ITEM}","status":"open"}}` } });
+  const r1 = again(b, ["run"]);
+  rmSync(join(b.stub, "brainstatus"));
+  const r2 = again(b, ["--if-due", "run"]);
+  ok(r1.code === 0 && status(b.dir).item === "" && curls(r2).length === 2 && r2.out.includes(`closed the brain's item ${ITEM}`), `brain, a close not taken: the next run that exits 0, a login run, asks again and closes it (${curls(r2).join(" | ")})`);
+}
+{
+  // A run stopped unforeseen (the dump's name could not be made) is recorded as the backup failing, as a failed step
+  // is, and the item stays open on it: a restore test by hand then can't close it.
+  const r = run({ args: ["run"], state: { stampfails: "1" }, status: `${fresh()}item=${ITEM}\n`, config: brainConfig(), seed: seedOld });
+  const st = status(r.dir);
+  ok(r.code !== 0 && r.notified.length === 1 && r.notified[0].includes("the backup stopped unexpectedly") && String(st.last_run).startsWith("failed: stopped unexpectedly (exit ") && Math.abs(Number(st.backup_failed_at) - now()) < 120, `a run stopped unforeseen: recorded as failed, the backup's failure with it (${r.code}: ${st.last_run}; ${st.backup_failed_at})`);
+  ok(st.item === ITEM && curls(r).length === 2, `a run stopped unforeseen: the item asked after and kept (${curls(r).join(" | ")})`);
+}
+{
+  // A test that failed is retried a day later, whatever the last pass's age (PR 2's header; pass 3 found it waited a month).
+  const r = run({ args: ["--if-due", "run"], status: `${fresh().replace(/^restore_test[^\n]*\n/gm, "")}restore_test=failed: x\nrestore_test_at=${now() - 21 * 3600}\nrestore_test_ok_at=${now() - 10 * 86400}\n`, config: rtConfig(), seed: seedOld });
+  ok(r.calls.some((c) => c.includes(" run -d ")) || r.out.includes("restore test of open-brain"), `a failed restore test, its last pass 10 days old: retried a day on (${r.code}: ${r.out.trim().split("\n").slice(-2).join(" | ")})`);
 }
 for (const [st, why] of [[`${oldStatus}item=../../v1/claims\n`, "a path"], [`${oldStatus}item=a b\n`, "a space"]] as [string, string][]) {
   // An id from the status file is held to an id's shape: a hand edit never reaches another route.
@@ -2062,26 +2084,40 @@ for (const [st, why] of [[`${oldStatus}item=../../v1/claims\n`, "a path"], [`${o
   // A warning holding a control character and running long (the backups directory's own path): the item's words lose
   // the control character and stop at 1000 bytes.
   const b = sandbox({ args: [], config: brainConfig() });
-  const long = join(b.sb, "b\u0001" + "x".repeat(200), "y".repeat(200), "z".repeat(200), "w".repeat(200));
+  const long = join(b.sb, "b\u0001" + "é".repeat(70), ...Array.from({ length: 5 }, () => "é".repeat(70)));
   mkdirSync(long, { recursive: true });
   writeFileSync(join(b.stub, "freekb"), "1024");
   const r = again({ ...b, backups: long }, ["run"]);
   const t = String(bodyOf(r, 1).text ?? "");
-  ok(r.code === 1 && curls(r).length === 1 && t.startsWith("The nightly backup of open-brain needs you. `bash ") && !t.includes("\u0001") && Buffer.byteLength(t) <= 1000 && Buffer.byteLength(t) >= 990, `brain, a long warning with a control character: taken out, cut at 1000 bytes (${Buffer.byteLength(t)} bytes)`);
+  ok(r.code === 1 && curls(r).length === 1 && t.startsWith("The nightly backup of open-brain needs you. `bash ") && !t.includes("\u0001") && !t.includes("\ufffd") && [...t].length === 1000, `brain, a long warning with a control character and two-byte characters: taken out, cut at 1000 characters, never inside one (${[...t].length} characters)`);
+}
+{
+  // A path holding a character the brain's text cleaning changes (a no-break space): written as an escape, so the
+  // command pasted from the item runs on the same path.
+  const b = sandbox({ args: [], config: brainConfig(), env: { LANG: "en_US.UTF-8" } });
+  const nb = join(b.sb, "my\u00a0backups");
+  mkdirSync(nb, { recursive: true });
+  writeFileSync(join(b.stub, "freekb"), "1024");
+  const r = again({ ...b, backups: nb }, ["run"]);
+  const cmd = /`([^`]*)`/.exec(String(bodyOf(r, 1).text ?? ""))?.[1] ?? "";
+  ok(cmd.includes("--backups $'") && cmd.includes("\\302\\240") && !cmd.includes("\u00a0"), `brain, a path with a no-break space: an escape in the item's command (${cmd.slice(cmd.indexOf("--backups"), cmd.indexOf("--backups") + 80)})`);
+}
+{
+  // The item's words as the script cleans them, its own line run on a text built for it: control characters out, and a
+  // cut at 1000 characters that lands on a two-byte one keeps it whole.
+  const line = /^ {2}text="\$\(printf '%s' "\$text" \| perl [^\n]*$/m.exec(readFileSync(SCRIPT, "utf8"))?.[0] ?? "";
+  const probe = (text: string): string => Bun.spawnSync(["/bin/bash", "-c", `text="$1"\n${line}\nprintf '%s' "$text"`, "bash", text], { env: { PATH: "/usr/bin:/bin", LANG: "C" } }).stdout.toString();
+  const out = probe("a\u0001b" + "x".repeat(996) + "é" + "tail");
+  ok(line !== "" && out === "ab" + "x".repeat(996) + "é" + "t", `brain, the item's words: a control character out, the cut at 1000 characters keeping a two-byte one whole (${[...out].length} characters, ends ${JSON.stringify(out.slice(-3))})`);
 }
 {
   const r = run({ ...failing, state: { ...failing.state, brainpost: "404\n" }, status: oldStatus, config: brainConfig() });
   ok(r.out.includes("HTTP 404: is the REST core on BRAIN_URL? Its /api needs compose.api-public.yaml"), `brain, a 404 with no refusal: said as /api not routed (${r.out.trim().split("\n").pop()})`);
 }
 {
-  // What a warning stands for is what is failing, not which step said it: the restore test stale in a run (RT 0).
-  const r = run({ args: ["--if-due", "run"], status: `${fresh()}restore_test=ok\nrestore_test_at=${now() - 40 * 86400}\nrestore_test_ok_at=${now() - 40 * 86400}\n`.replace(/^restore_test_at=.*$/m, `restore_test_at=${now() - 3600}`), config: brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"), seed: seedOld });
-  ok(r.code === 1 && status(r.dir).item === ITEM && status(r.dir).item_for === "test", `brain, a stale restore test warned by a run: the item stands for the test (${r.code}: ${status(r.dir).item_for})`);
-}
-{
-  // What it stands for is written before the brain is asked: the brain down loses none of it.
-  const r = run({ ...failing, state: { ...failing.state, braindown: "1" }, status: `${oldStatus}item=${ITEM}\nitem_for=test\nrestore_test=failed: x\n`, config: brainConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\nAGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n") });
-  ok(status(r.dir).item === ITEM && status(r.dir).item_for === "test backup", `brain down, an item open: the backup's part recorded all the same (${status(r.dir).item_for})`);
+  // The backup's failure is recorded whatever the brain does: a failure it never heard of still holds the item open.
+  const r = run({ ...failing, state: { ...failing.state, braindown: "1" }, status: `${oldStatus}item=${ITEM}\n`, config: brainConfig() });
+  ok(status(r.dir).item === ITEM && Math.abs(Number(status(r.dir).backup_failed_at) - now()) < 120, `brain down, an item open: the backup's failure recorded all the same (${status(r.dir).backup_failed_at})`);
 }
 for (const [reply, why] of [["200\n<html>not the brain</html>", "an answer naming no item"], [`200\n{"outcome":"changed","item":{"id":"${ITEM2}","status":"done"}}`, "an answer for another item"], [`200\n{"outcome":"unchanged","item":{"id":"${ITEM}","status":"open"}}`, "an answer leaving it open"]] as [string, string][]) {
   // A close is taken only from an answer naming this item, done.
@@ -2139,38 +2175,40 @@ for (const [cfg, words, why] of [
   const rf = again(f, ["restore-test"]);
   ok(rf.code === 1 && JSON.stringify(curls(rf)) === JSON.stringify(["curl POST http://127.0.0.1:8010/api/v1/items"]) && String(bodyOf(rf, 1).text).includes("the restore test failed"), `brain, a restore test that fails: an item opened (${curls(rf).join(" | ")}: ${String(bodyOf(rf, 1).text).slice(0, 120)})`);
   const g = seeded({}, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
-  writeFileSync(join(g.dir, "open-brain.status"), read(join(g.dir, "open-brain.status")) + `item=${ITEM}\nitem_for=test\n`);
+  writeFileSync(join(g.dir, "open-brain.status"), read(join(g.dir, "open-brain.status")) + `item=${ITEM}\n`);
   const rg = again(g, ["restore-test"]);
   ok(rg.code === 0 && JSON.stringify(curls(rg)) === JSON.stringify([`curl POST http://127.0.0.1:8010/api/v1/items/${ITEM}/status`]) && status(rg.dir).item === "", `brain, a restore test that passes, nothing stale: the item closed (${rg.code}: ${curls(rg).join(" | ")})`);
   noBrainKey(rg, "brain, a restore test");
-  ok(status(rf.dir).item_for === "test", `brain, a restore test that fails: the item stands for the test (${status(rf.dir).item_for})`);
-  // A pass mends no backup's failure: a backup's item stands.
+  ok(String(status(rf.dir).restore_test).startsWith("failed: "), `brain, a restore test that fails: recorded failed (${status(rf.dir).restore_test})`);
+  // A pass mends no backup's failure: while the backup's last failure stands, the item stands.
   const k = seeded({}, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
-  writeFileSync(join(k.dir, "open-brain.status"), read(join(k.dir, "open-brain.status")) + `item=${ITEM}\nitem_for=backup\n`);
+  writeFileSync(join(k.dir, "open-brain.status"), read(join(k.dir, "open-brain.status")) + `item=${ITEM}\nbackup_failed_at=${now()}\n`);
   const rk = again(k, ["restore-test"]);
   ok(rk.code === 0 && curls(rk).length === 0 && status(rk.dir).item === ITEM, `brain, a restore test that passes, a backup's item: it stands (${rk.code}: ${curls(rk).join(" | ")})`);
-  // An item the status file says nothing more of, the last backup failed: a pass closes nothing.
+  // The backup's failure newer than its last backup taken: a pass closes nothing.
   const m = seeded({}, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
-  writeFileSync(join(m.dir, "open-brain.status"), read(join(m.dir, "open-brain.status")).replace(/^last_run=ok$/m, "last_run=failed: x") + `item=${ITEM}\n`);
+  writeFileSync(join(m.dir, "open-brain.status"), read(join(m.dir, "open-brain.status")).replace(/^backup_ok_at=\d+$/m, `backup_ok_at=${now() - 7200}`) + `item=${ITEM}\nbackup_failed_at=${now() - 3600}\n`);
   const rm = again(m, ["restore-test"]);
-  ok(rm.code === 0 && curls(rm).length === 0 && status(rm.dir).item === ITEM, `brain, a restore test that passes after a failed backup, an item with no record of what for: it stands (${rm.code}: ${curls(rm).join(" | ")})`);
+  ok(rm.code === 0 && curls(rm).length === 0 && status(rm.dir).item === ITEM, `brain, a restore test that passes after a failed backup: it stands (${rm.code}: ${curls(rm).join(" | ")})`);
   // A pass that leaves something stale (the dump 3 days old) is no clean end: the item stands, and nothing is asked.
   const h = seeded({}, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
-  writeFileSync(join(h.dir, "open-brain.status"), read(join(h.dir, "open-brain.status")).replace(/^dump_at=\d+$/m, `dump_at=${now() - 72 * 3600}`) + `item=${ITEM}\nitem_for=test\n`);
+  writeFileSync(join(h.dir, "open-brain.status"), read(join(h.dir, "open-brain.status")).replace(/^dump_at=\d+$/m, `dump_at=${now() - 72 * 3600}`) + `item=${ITEM}\n`);
   const rh = again(h, ["restore-test"]);
-  ok(rh.code === 0 && curls(rh).length === 0 && status(rh.dir).item === ITEM && status(rh.dir).item_for === "", `brain, a test's item, a restore test that passes with the dump stale: the test's part mended, the item stands while something is stale (${rh.code}: ${curls(rh).join(" | ")}; ${status(rh.dir).item_for})`);
+  ok(rh.code === 0 && curls(rh).length === 0 && status(rh.dir).item === ITEM && rh.out.includes("stands: failing or stale: the newest good dump"), `brain, a restore test that passes with the dump stale: the item stands, said (${rh.code}: ${curls(rh).join(" | ")})`);
   // A test that fails while the dump is stale: the item stands for both.
   const sf = seeded({ noagekey: "1" }, rtConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nBRAIN_URL=http://127.0.0.1:8010/api\nBRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n"));
   writeFileSync(join(sf.dir, "open-brain.status"), read(join(sf.dir, "open-brain.status")).replace(/^dump_at=\d+$/m, `dump_at=${now() - 72 * 3600}`));
   const rsf = again(sf, ["restore-test"]);
-  ok(rsf.code === 1 && status(rsf.dir).item === ITEM && status(rsf.dir).item_for === "backup test", `brain, a restore test that fails with the dump stale: the item stands for both (${rsf.code}: ${status(rsf.dir).item_for})`);
+  ok(rsf.code === 1 && status(rsf.dir).item === ITEM, `brain, a restore test that fails with the dump stale: an item opened (${rsf.code})`);
 }
 {
   // status names the item; a run that can't take the lock touches none, even warning of a stale backup.
   const r = run({ args: ["status"], status: `${freshStatus()}item=${ITEM}\n`, config: brainConfig() });
-  ok(r.out.includes(`the brain's item: ${ITEM}, opened by a run that warned, for the backup and the restore test; a run that finds that mended, with nothing stale, closes it`) && !r.err.includes("command not found") && curls(r).length === 0, `brain, status: the item named with what closes it, no call (${r.out.trim()} | ${r.err.trim()})`);
-  const sb = run({ args: ["status"], status: `${freshStatus()}item=${ITEM}\nitem_for=backup\n`, config: brainConfig() });
-  ok(sb.out.includes("for the backup; a run that finds that mended"), `brain, status: what the item stands for, said (${sb.out.trim().split("\n").pop()})`);
+  ok(r.out.includes(`the brain's item: ${ITEM}, opened by a run that warned; failing now: nothing. A run that exits 0 with nothing failing or stale closes it`) && !r.err.includes("command not found") && curls(r).length === 0, `brain, status: the item named with what closes it, no call (${r.out.trim()} | ${r.err.trim()})`);
+  const sb = run({ args: ["status"], status: `${freshStatus()}item=${ITEM}\nbackup_failed_at=${now() - 60}\n`, config: brainConfig() });
+  ok(sb.out.includes("failing now: the backup. A run that exits 0"), `brain, status: what is failing, said (${sb.out.trim().split("\n").pop()})`);
+  const part = run({ args: ["status"], status: `${freshStatus()}item=${ITEM}\n`, config: goodConfig("BRAIN_KEY_KEYCHAIN=open-brain-backup-brain\n") });
+  ok(part.out.includes("the settings name the brain only in part (a URL and a key), so no run closes it until they are whole"), `brain, status: settings in part, said (${part.out.trim().split("\n").pop()})`);
   const gone = run({ args: ["status"], status: `${freshStatus()}item=${ITEM}\n` });
   ok(gone.out.includes("the settings no longer name the brain, so no run closes it: close it there by hand"), `brain, status: the settings gone, the item left to the operator, said (${gone.out.trim()})`);
   const b = sandbox({ args: [], status: oldStatus.replace(/_at=\d+/g, `_at=${now() - 3600 * 100}`), seed: seedOld, config: brainConfig() });

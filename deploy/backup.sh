@@ -69,8 +69,8 @@
 #      Only counts taken in step 4's order go (counts_order names the dump so counted): a dump counted the older way,
 #      uploaded late, carries none.
 #   7. Where the settings name the age private key (AGE_IDENTITY_KEYCHAIN or AGE_IDENTITY_FILE) and no restore test has
-#      passed in 30 days, runs the restore test (below). A test that failed is tried again a day later, not at every
-#      login. Its failure warns and exits 1; the backup itself is recorded as good first.
+#      passed in 30 days, or the last test failed, runs the restore test (below). A test that failed is tried again a
+#      day later, whatever the last pass's age, not at every login. Its failure warns and exits 1; the backup itself is recorded as good first.
 #   8. Checks staleness: where the newest good dump, or (unless --local-only) the newest off-machine copy, is older
 #      than --stale-hours, or none was ever made, it raises the warning and exits 1. So it does where the restore test
 #      is set up and none has passed in 35 days. A time in the status file that is no plain number, or is in the
@@ -134,17 +134,18 @@
 # on anything else unforeseen, saying its exit status.
 # Where the settings name a brain (BRAIN_URL and its key, below), a run or restore-test that warns while it holds the
 # lock also opens an item in that brain, in its exit trap: one item at a time, due now (so the agenda reads it
-# overdue), its id and what it stands for kept in the status file: `backup` (the last run failed, or the dump or its
-# copy is stale) and `test` (a restore test failed, or one is stale), by what is failing. A later run that warns asks
-# whether the item is still open (an update of its owner, which writes nothing while the item stands as opened) and
-# gives it this warning's words; where the operator closed, dropped or edited it, or it is gone, the brain answers that
-# it is no longer this key's, and the run opens another: the one changed is the operator's to close. Each part is
-# mended on its own: the backup by a run that takes one (a dump, or an owed copy uploaded) with nothing of it stale;
-# the test by a test that passes, or where no test can run (not set up, or --local-only). A mended part is taken out at
-# once, and a run that exits 0 closes the item as done once nothing is left and nothing is stale. The brain down, a
-# refused key or an answer it can't read is said in the log and changes nothing else: the notification is the warning,
-# and the next run tries again. A run stopped by a signal, one that can't take the lock, and one whose own directory
-# can't be made or written (a full disk) neither open nor close one. The key is a capture-scope key of its own
+# overdue), its id kept in the status file. A later run that warns asks whether the item is still open (an update of
+# its owner, which writes nothing while the item stands as opened) and gives it this warning's words; where the
+# operator closed, dropped or edited it, or it is gone, the brain answers that it is no longer this key's, and the run
+# opens another: the one changed is the operator's to close. A run that exits 0 closes the item as done once nothing
+# is failing or stale, by the status file, whatever the brain heard: the backup fails while its last failure (a
+# failed step, or a run stopped unforeseen: backup_failed_at) is no older than the last backup taken (a dump and its
+# copy, the copy not counted under --local-only, or an owed copy uploaded: backup_ok_at); the restore test, where one
+# is set up, while its last record is a failure (a test stopped by a signal, or killed, is none). Every such run asks
+# again, so a close the brain didn't take is taken by the next. The brain down, a refused key or an answer it can't
+# read is said in the log and changes nothing else: the notification is the warning, and the next run tries again. A
+# run stopped by a signal, one that can't take the lock, and one whose own directory can't be made or written (a full
+# disk) neither open nor close one. The key is a capture-scope key of its own
 # (`bun server-portable/keygen.ts --name backup-<project> --scope capture`), which opens items and changes only those
 # it opened; it goes to curl in a config file of this run's own, mode 0600, never as an argument, and is never
 # printed. A run killed outright leaves that file for the next run's step 1, as it leaves the upload's credentials.
@@ -182,7 +183,7 @@ set -euo pipefail
 unset CDPATH
 # Internal names a caller's environment must not seed (bash 3.2 reads an unset one as exit 0 inside a function).
 unset LOCKED TMP_DUMP TMP_ENC STATUS_TMP WORK PG DB CHILD WATCH TIMED QVAL QWHY PROJECT LOCK WARNED SIGNALLED RT RT_CONTAINER
-unset WARN_TEXT BRAIN_BASE BRAIN_CODE BRAIN_ERR BRAIN_ID BRAIN_STATE TOOK_BACKUP
+unset WARN_TEXT BRAIN_BASE BRAIN_CODE BRAIN_ERR BRAIN_ID BRAIN_STATE UNFORESEEN
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 usage() {
@@ -209,7 +210,7 @@ CMD=""
 PROJECT=""
 WARNED=0
 WARN_TEXT=""
-TOOK_BACKUP=0
+UNFORESEEN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --env-file|--runtime|--backups|--config|--stale-hours|--reserve-mb|--step-timeout|--wait-runtime|--at)
@@ -356,8 +357,23 @@ identity_set() {
   [ "$LOCAL_ONLY" = 0 ] || return 1
   [ -n "$(confv AGE_IDENTITY_KEYCHAIN)" ] || [ -n "$(confv AGE_IDENTITY_FILE)" ]
 }
-# brain_set: whether the settings name a brain at all (any of its three settings). Here, before `status`, which asks it.
+# brain_set: whether the settings name a brain at all (any of its three settings); brain_whole: a URL and a key. Here,
+# before `status`, which asks them.
 brain_set() { [ -n "$(confv BRAIN_URL)$(confv BRAIN_KEY_KEYCHAIN)$(confv BRAIN_KEY_FILE)" ]; }
+brain_whole() { [ -n "$(confv BRAIN_URL)" ] && [ -n "$(confv BRAIN_KEY_KEYCHAIN)$(confv BRAIN_KEY_FILE)" ]; }
+# brain_failing: what is failing now, by the status file, in words; nothing when nothing is. The backup, while its last
+# failure (backup_failed_at: a failed step, or a run stopped unforeseen) is no older than the last backup taken
+# (backup_ok_at: a dump and its copy, or an owed copy uploaded); the restore test, where one is set up, while its last
+# record is a failure. A test stopped by a signal, or killed, is no failure: it was the operator's or the machine's.
+brain_failing() {
+  local f="" bad ok
+  bad="$(tval backup_failed_at)"; ok="$(tval backup_ok_at)"
+  if [ -n "$bad" ] && { [ -z "$ok" ] || [ "$bad" -ge "$ok" ]; }; then f="the backup"; fi
+  if identity_set; then
+    case "$(status_get restore_test)" in "failed: stopped by a signal"*) ;; failed*) f="${f:+$f and }the restore test" ;; esac
+  fi
+  printf '%s' "$f"
+}
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 # What is stale, in words, or nothing. `stale_words backup`: the dump and the copy alone, not the restore test.
@@ -411,12 +427,10 @@ if [ "$CMD" = status ]; then
     elif [ -n "$r" ] && ! identity_set; then echo "  the restore test is no longer set up${CONFIG:+ in $CONFIG}: no monthly test runs"
     fi
     i="$(status_get item)"
-    case " $(status_get item_for) " in
-      " backup ") it_for="the backup" ;;
-      " test ") it_for="the restore test" ;;
-      *) it_for="" ;;
-    esac
-    if [ -n "$i" ] && brain_set; then echo "the brain's item: $i, opened by a run that warned, for ${it_for:-the backup and the restore test}; a run that finds that mended, with nothing stale, closes it"
+    if [ -n "$i" ] && brain_whole; then
+      f="$(brain_failing)"
+      echo "the brain's item: $i, opened by a run that warned; failing now: ${f:-nothing}. A run that exits 0 with nothing failing or stale closes it"
+    elif [ -n "$i" ] && brain_set; then echo "the brain's item: $i, opened by a run that warned; the settings name the brain only in part (a URL and a key), so no run closes it until they are whole"
     elif [ -n "$i" ]; then echo "the brain's item: $i, opened by a run that warned; the settings no longer name the brain, so no run closes it: close it there by hand"
     fi
   fi
@@ -564,6 +578,7 @@ cleanup() {
   # A run that stops on anything unforeseen (set -e, a write that fails) warns all the same; a signal is the
   # operator's or the scheduler's, and a warned failure has said itself.
   if [ "$rc" != 0 ] && [ -z "$SIGNALLED" ] && [ "$WARNED" = 0 ]; then
+    UNFORESEEN=1
     if [ "$RT" = 1 ]; then warn "the restore test stopped unexpectedly (exit $rc): its log says where"
     else warn "the backup stopped unexpectedly (exit $rc): its log says where"
     fi
@@ -582,14 +597,18 @@ cleanup() {
     else status_put "restore_test=failed: stopped unexpectedly (exit $rc): the log says where" 2>/dev/null
     fi
   fi
+  # A backup's run stopped unforeseen is recorded as failed, as a failed step is.
+  if [ "$UNFORESEEN" = 1 ] && [ "$RT" != 1 ] && [ "$LOCKED" = 1 ]; then
+    status_put "last_run=failed: stopped unexpectedly (exit $rc): the log says where" "last_run_at=$(date -u +%s)" "backup_failed_at=$(date -u +%s)" 2>/dev/null
+  fi
   # The restore test's scratch postgres and its volume, by name. The rm inherits this trap's ignored TERM, so the
   # watchdog's TERM at 20 s does nothing and its KILL ends it at 30 s; the next run removes what this one leaves.
   if [ -n "$RT_CONTAINER" ] && [ -n "$WORK" ]; then
     STEP_TIMEOUT=20
     { run_bg "$RUNTIME" rm -f -v "$RT_CONTAINER" >/dev/null || say "the scratch postgres $RT_CONTAINER was not removed ($(why)): the next run removes it"; } 2>/dev/null
   fi
-  # The brain's item, last of what waits: a run that warned holding the lock opens one, a run that exits 0 closes one
-  # once what it stands for is mended. curl stops itself at 20 s; security, under this trap's ignored TERM, is killed at 40. A run
+  # The brain's item, last of what waits: a run that warned holding the lock opens one, a run that exits 0 with nothing
+  # failing or stale closes it. curl stops itself at 20 s; security, under this trap's ignored TERM, is killed at 40. A run
   # stopped by a signal neither warned nor exits 0, so it changes nothing. WORK is made only once the lock is held.
   if [ "$LOCKED" = 1 ] && [ -n "$WORK" ] && brain_set; then
     STEP_TIMEOUT=30
@@ -620,7 +639,7 @@ fail() {
     if [ "$RT" = 1 ] && [ "$RT_STARTED" = 1 ]; then status_put "restore_test=failed: $1" "restore_test_at=$(date -u +%s)" 2>/dev/null || true
     # A failure before this test recorded its start names no copy: the last test's is not this one's.
     elif [ "$RT" = 1 ]; then status_put "restore_test=failed: $1" "restore_test_at=$(date -u +%s)" "restore_test_copy=" "restore_test_counts=" "restore_test_searches=" 2>/dev/null || true
-    else status_put "last_run=failed: $1" "last_run_at=$(date -u +%s)" 2>/dev/null || true
+    else status_put "last_run=failed: $1" "last_run_at=$(date -u +%s)" "backup_failed_at=$(date -u +%s)" 2>/dev/null || true
     fi
   fi
   w="$(stale_words 2>/dev/null || true)"
@@ -735,42 +754,14 @@ brain_why() {
   else printf 'HTTP %s%s' "$BRAIN_CODE" "${BRAIN_ERR:+, $BRAIN_ERR}"
   fi
 }
-# brain_parts: what is failing now, in the item's words: `backup` (the last run failed, or the dump or its copy is
-# stale) and `test` (a restore test this run, or one stale). Nothing, for a run stopped unforeseen with neither: an
-# item that records nothing stands for both (brain_left).
-brain_parts() {
-  local parts="" all bk
-  all="$(stale_words)"; bk="$(stale_words backup)"
-  case "$(status_get last_run)" in failed*) parts="backup" ;; esac
-  [ -z "$bk" ] || parts="backup"
-  if [ "$RT" = 1 ] || [ "$all" != "$bk" ]; then parts="${parts:+$parts }test"; fi
-  printf '%s' "$parts"
-}
-# brain_left: what the kept item still stands for, its mended parts taken out. The backup is mended by this run taking
-# one (a dump, or an owed copy uploaded), which leaves nothing of it stale; the restore test by a test passed since it
-# failed, or where no test can run (not set up, or --local-only). An item that records nothing stands for both.
-brain_left() {
-  local left="" w
-  for w in $(status_get item_for); do
-    case "$w" in
-      backup) [ "$TOOK_BACKUP" = 1 ] || left="${left:+$left }backup" ;;
-      test) { [ "$(status_get restore_test)" = ok ] || ! identity_set; } || left="${left:+$left }test" ;;
-    esac
-  done
-  [ -n "$(status_get item_for)" ] || left="$(brain_left_none)"
-  printf '%s' "$left"
-}
-brain_left_none() {  # brain_left for an item that records nothing: both parts
-  local left=""
-  [ "$TOOK_BACKUP" = 1 ] || left="backup"
-  { [ "$(status_get restore_test)" = ok ] || ! identity_set; } || left="${left:+$left }test"
-  printf '%s' "$left"
-}
-# brain_cmd: the status command as this job runs it, each path absolute and quoted, so it can be pasted.
-brain_abs() { case "$1" in /*) printf '%q' "$1" ;; *) printf '%q' "$PWD/$1" ;; esac; }
+# brain_cmd: the status command as this job runs it, each path absolute and quoted under the C locale (so a character
+# the brain's text cleaning would change is written as an escape), so it can be pasted.
+# A subshell that sets LC_ALL: bash 3.2's printf keeps the shell's own locale under a one-command LC_ALL=C.
+brain_q() ( LC_ALL=C; printf '%q' "$1" )
+brain_abs() { case "$1" in /*) brain_q "$1" ;; *) brain_q "$PWD/$1" ;; esac; }
 brain_cmd() {
   local c
-  c="bash $(printf '%q' "$HERE/backup.sh") --env-file $(brain_abs "$ENV_FILE") --runtime $(printf '%q' "$RUNTIME") --backups $(brain_abs "$BACKUPS")"
+  c="bash $(brain_q "$HERE/backup.sh") --env-file $(brain_abs "$ENV_FILE") --runtime $(brain_q "$RUNTIME") --backups $(brain_abs "$BACKUPS")"
   [ -z "$CONFIG" ] || c="$c --config $(brain_abs "$CONFIG")"
   [ "$LOCAL_ONLY" = 0 ] || c="$c --local-only"
   [ "$STALE_HOURS" = 48 ] || c="$c --stale-hours $STALE_HOURS"
@@ -779,21 +770,16 @@ brain_cmd() {
 # brain_note WORDS: the brain holds an open item saying the backup needs its operator, in this warning's words: the one
 # this job opened, still open, or a new one. A capture key is told ITEM_NOT_YOURS of an item another key has changed
 # since (closed, dropped or edited by the operator) or one that is not there: that item is theirs, and another opened.
-# What the item stands for is written before the brain is asked, so a brain that doesn't answer loses none of it.
 brain_note() {
-  local id text parts have w
+  local id text
   brain_ready || return 0
-  parts="$(brain_parts)"
-  text="The nightly backup of $PROJECT needs you. \`$(brain_cmd)\` says what is stale; the job's log says why (under launchd, ~/Library/Logs/open-brain-backup-$PROJECT.log). The job closes this item once what failed is mended: a good backup taken, a restore test passed. It warned: $1."
-  # No control characters, and at most 1000 characters (bytes under the C locale, as launchd runs it), which 117
-  # takes; the warning's own words come last, so a cut takes them and nothing else.
-  text="$(printf '%s' "$text" | LC_ALL=C tr -d '\000-\037\177')"; text="${text:0:1000}"
+  text="The nightly backup of $PROJECT needs you. \`$(brain_cmd)\` says what is failing or stale; the job's log says why (under launchd, ~/Library/Logs/open-brain-backup-$PROJECT.log). The job closes this item once a run finds nothing failing or stale. It warned: $1."
+  # No control characters, and 1000 characters at most, which 117 takes, cut by character (never inside one); bytes
+  # that are no UTF-8 become U+FFFD. The warning's own words come last, so a cut takes them first.
+  text="$(printf '%s' "$text" | perl -MEncode -e 'local $/; my $t = decode("UTF-8", scalar <STDIN>); $t =~ s/[\x00-\x1f\x7f]//g; print encode("UTF-8", substr($t, 0, 1000))')"
   id="$(status_get item)"
   if [ -n "$id" ] && [[ ! "$id" =~ $UUID_RE ]]; then say "the status file's item is no item's id: opening another"; id=""; fi
   if [ -n "$id" ]; then
-    have="$(brain_left)"
-    for w in $parts; do case " $have " in *" $w "*) ;; *) have="${have:+$have }$w" ;; esac; done
-    status_put "item_for=$have" || say "the status file could not be written: what the item stands for is not recorded"
     if brain_call PATCH "/v1/items/$id" "$(brain_json owner "the operator")" && [ "$BRAIN_CODE" = 200 ] && [ "$BRAIN_ID" = "$id" ] && [ -n "$BRAIN_STATE" ]; then
       if [ "$BRAIN_STATE" = open ]; then
         if brain_call PATCH "/v1/items/$id" "$(brain_json text "$text")" && [ "$BRAIN_CODE" = 200 ] && [ "$BRAIN_ID" = "$id" ]; then say "the brain's item $id, opened earlier, is still open: its words are this warning's"
@@ -808,34 +794,32 @@ brain_note() {
     fi
   fi
   if brain_call POST /v1/items "$(brain_json text "$text" owner "the operator" due_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" && [ "$BRAIN_CODE" = 200 ] && [ -n "$BRAIN_ID" ]; then
-    if status_put "item=$BRAIN_ID" "item_for=$parts"; then say "opened the brain's item $BRAIN_ID"
+    if status_put "item=$BRAIN_ID"; then say "opened the brain's item $BRAIN_ID"
     else say "opened the brain's item $BRAIN_ID, but the status file could not be written: the next failing run opens another"
     fi
   else say "the brain could not be told: no item was opened ($(brain_why))"
   fi
 }
-# brain_clear: on a run that exits 0, what the kept item stands for, its mended parts taken out; the item closed as done
-# and forgotten once nothing is left and nothing is stale.
+# brain_clear: on a run that exits 0, the item this job opened, closed as done and forgotten once nothing is failing
+# (brain_failing) and nothing is stale; else it stands, and the log says why. Every such run asks again, so a close the
+# brain didn't take is taken by the next.
 brain_clear() {
-  local id left
+  local id f
   id="$(status_get item)"
   [ -n "$id" ] || return 0
   if [[ ! "$id" =~ $UUID_RE ]]; then
-    if status_put "item=" "item_for="; then say "the status file's item is no item's id: forgotten"; else say "the status file's item is no item's id, and the status file could not be written"; fi
+    if status_put "item="; then say "the status file's item is no item's id: forgotten"; else say "the status file's item is no item's id, and the status file could not be written"; fi
     return 0
   fi
-  left="$(brain_left)"
-  if [ -n "$left" ] || [ -n "$(stale_words)" ]; then
-    [ "$left" = "$(status_get item_for)" ] || status_put "item_for=$left" || say "the status file could not be written: what the item stands for is not recorded"
-    return 0
-  fi
+  f="$(brain_failing)"; [ -n "$f" ] || f="$(stale_words)"
+  if [ -n "$f" ]; then say "the brain's item $id stands: failing or stale: $f"; return 0; fi
   brain_ready || return 0
-  if brain_call POST "/v1/items/$id/status" "$(brain_json status "done" reason "a run at $(date -u +%Y-%m-%dT%H:%M:%SZ) found what it stood for mended, with nothing stale")" && [ "$BRAIN_CODE" = 200 ] && [ "$BRAIN_ID" = "$id" ] && [ "$BRAIN_STATE" = "done" ]; then
-    if status_put "item=" "item_for="; then say "closed the brain's item $id: what it stood for is mended"
+  if brain_call POST "/v1/items/$id/status" "$(brain_json status "done" reason "a run at $(date -u +%Y-%m-%dT%H:%M:%SZ) found nothing failing or stale")" && [ "$BRAIN_CODE" = 200 ] && [ "$BRAIN_ID" = "$id" ] && [ "$BRAIN_STATE" = "done" ]; then
+    if status_put "item="; then say "closed the brain's item $id: nothing is failing or stale"
     else say "closed the brain's item $id, but the status file could not be written: the next clean run closes it again"
     fi
   elif [ "$BRAIN_ERR" = ITEM_NOT_YOURS ] || [ "$BRAIN_ERR" = ITEM_NOT_FOUND ]; then
-    if status_put "item=" "item_for="; then say "the brain's item $id was closed, dropped or changed by another key, or is gone ($BRAIN_ERR): it is theirs"
+    if status_put "item="; then say "the brain's item $id was closed, dropped or changed by another key, or is gone ($BRAIN_ERR): it is theirs"
     else say "the brain's item $id is another key's now ($BRAIN_ERR), and the status file could not be written"
     fi
   else say "the brain's item $id could not be closed ($(brain_why)): the next run that exits 0 tries again"
@@ -1056,7 +1040,11 @@ test_due() {
   local now ok_at at
   identity_set || return 1
   now="$(date -u +%s)"; ok_at="$(tval restore_test_ok_at)"; at="$(tval restore_test_at)"
-  [ -z "$ok_at" ] || [ $((now - ok_at)) -ge $((30 * 86400)) ] || return 1
+  # Due a month after the last pass, or, after a failure, a day later (below) whatever the last pass's age.
+  case "$(status_get restore_test)" in
+    failed*) ;;
+    *) [ -z "$ok_at" ] || [ $((now - ok_at)) -ge $((30 * 86400)) ] || return 1 ;;
+  esac
   [ -z "$at" ] || [ $((now - at)) -ge $((20 * 3600)) ] || return 1
   return 0
 }
@@ -1329,7 +1317,7 @@ if [ "$IF_DUE" = 1 ]; then
     if owed; then
       say "its off-machine copy is owed: uploading it"
       offsite "$(status_get dump)"
-      TOOK_BACKUP=1
+      status_put "backup_ok_at=$(date -u +%s)" || fail "the status file could not be written"
     fi
     sweep_left soft
     status_put "last_run=ok" "last_run_at=$(date -u +%s)" || fail "the status file could not be written"
@@ -1434,7 +1422,7 @@ say "kept $((${#names[@]} - pruned)) of ${#names[@]} dump(s)"
 
 if [ "$LOCAL_ONLY" = 1 ]; then say "--local-only: no off-machine copy"; else offsite "$NAME"; fi
 # A backup taken, for the brain's item: the dump, and its copy unless --local-only (which counts no copy).
-TOOK_BACKUP=1
+status_put "backup_ok_at=$(date -u +%s)" || fail "the status file could not be written"
 
 # 7. The run went well: recorded, then the restore test where one is due. 8. What is stale is said all the same.
 status_put "last_run=ok" "last_run_at=$(date -u +%s)" || fail "the status file could not be written"

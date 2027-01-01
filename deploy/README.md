@@ -6905,9 +6905,7 @@ holds the lock opens an item in the brain, owned by "the operator" and due at
 once, so the agenda reads it overdue. It names the `status` command as the job
 runs it and the job's log, then the warning's own words, last, so a long one
 is cut there. It opens one at a time, and keeps its id in the status file,
-where `status` names it, with what it stands for, by what is failing: the
-backup (the last run failed, or the dump or its copy is stale), the restore
-test (a test failed, or none passed in 35 days), or both.
+where `status` names it with what is failing now.
 - **A later run that warns** asks whether the item is still open: it sends
   the item's owner again, which changes nothing while the item stands as
   opened, and gives it this warning's words.
@@ -6915,14 +6913,17 @@ test (a test failed, or none passed in 35 days), or both.
   other key has changed since. So the brain answers that the item is no
   longer the job's, and the run opens another. An item you edited, say with
   a due time or more words, is then yours to close.
-- **Closing it.** Each part is mended on its own, and taken out of the item
-  at once: the backup by a run that takes one (a dump, or a copy owed
-  uploaded) with nothing of it stale; the restore test by a test that
-  passes, or where no test can run (not set up, or `--local-only`). A run
-  that exits 0 closes the item as done once nothing is left and nothing is
-  stale. So a run at login that skips the dump (`--if-due`), or a
-  `restore-test` by hand, closes no backup's item, and only a test that
-  passes closes a test's. A `--local-only` run counts no copy: one run so
+- **Closing it.** A run that exits 0 closes the item as done once nothing is
+  failing or stale, by the status file, whatever the brain heard at the
+  time. The backup is failing while its last failure (a failed step, or a run
+  stopped on something unforeseen) is no older than the last backup taken (a
+  dump and its copy, or a copy owed uploaded); the restore test, where one is
+  set up, while its last result is a failure. A test stopped by a signal or
+  killed is no failure. So a run at login that skips the dump (`--if-due`),
+  or a `restore-test` by hand, closes no item while the backup's failure
+  stands, and nothing closes one while a test's failure stands, until a test
+  passes. Every run that exits 0 asks again, so a close the brain didn't take
+  is taken by the next. A `--local-only` run counts no copy: one run so
   closes an item a failed upload opened, and the next run that uploads opens
   another if the upload still fails.
 - **A brain that doesn't answer,** or a key it refuses, is said in the log
@@ -6936,7 +6937,7 @@ test (a test failed, or none passed in 35 days), or both.
 - **The item's words** are the warning's, which can carry a tool's own error
   line (an S3 refusal can name the bucket or the account), and every key
   that reads the brain reads them.
-- **Removing the settings** leaves an open item open: `status` says so, and
+- **Removing the settings,** or leaving them in part, leaves an open item open: `status` says so, and
   it is yours to close.
 
 `--local-only` keeps the dump on the machine alone and doesn't count a
@@ -7002,7 +7003,8 @@ read, decrypted and restored, and holds what the dump did.
     refuses rather than fill the disk the live brain writes to.
 - **Its record:** `status` says when the last test ran, which copy it tested,
   what it counted and which searches ran. A failed test warns and is tried
-  again a day later, and never marks the backup itself as failed.
+  again a day later, however recent the last pass, and never marks the
+  backup itself as failed.
 - **`status`'s exit:** it exits 1 for a restore test only when none has passed
   in 35 days. A monitor that reads only the exit code sees a failed test only
   that late; the nightly run warns at once.
