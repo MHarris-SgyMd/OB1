@@ -30,7 +30,7 @@ import { mcpLine } from "../server-portable/test-support.ts";
 import { visibleToolNames } from "../server-portable/tools.ts";
 import { REVOKED_MESSAGE, BUSY_MESSAGE, MIRROR_BODY_CODE, MIRROR_BODY_WORDS, MIRROR_WORDS, revisionOf, parsedBody } from "../server-portable/mcp-edge.ts";
 import type { AgentOutcome } from "../server-portable/agents.ts";
-import { createRestClient } from "../rest-client/index.ts";
+import { createRestClient, OPERATIONS } from "../rest-client/index.ts";
 import { argumentsById, createMcpApp, LISTEN_GRANT_ENDED_MESSAGE } from "./app.ts";
 import { traceOf } from "../server-portable/telemetry.ts";
 import { createExchanger, exchangeSettings, GRANT_CLAIM, GRANT_DIGEST, grantOf, MAX_ENTRIES } from "./exchange.ts";
@@ -190,13 +190,18 @@ async function rpc(method: string, params: unknown, key?: string, opts: RpcOpts 
   const r = await (opts.app ?? app).fetch(requestFor(method, params, key, opts));
   return { status: r.status, headers: r.headers, body: firstMessage(await r.text()) };
 }
-const toolsOf = async (key: string, via?: "header" | "query" | "bearer") =>
-  (((await rpc("tools/list", {}, key, { via })).body?.result as { tools?: { name: string }[] } | undefined)?.tools ?? []).map((t) => t.name).sort();
 type Reply = { text: string; sc: Record<string, unknown>; isError: boolean };
-async function tool(name: string, args: Record<string, unknown>, key = "write-raw", path?: string): Promise<Reply> {
-  const r = await rpc("tools/call", { name, arguments: args }, key, { path });
-  const result = (r.body?.result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+/** A tool call's reply in a JSON-RPC message: its texts joined by newlines, its structured content or `{}`, and whether it is an error. */
+const replyIn = (message: Record<string, unknown> | null | undefined): Reply => {
+  const result = (message?.result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
   return { text: (result.content ?? []).map((c) => c.text).join("\n"), sc: result.structuredContent ?? {}, isError: result.isError === true };
+};
+/** A tool list's names in a JSON-RPC message, in the order listed. */
+const namesIn = (message: Record<string, unknown> | null | undefined): string[] =>
+  (((message?.result as { tools?: { name: string }[] } | undefined)?.tools) ?? []).map((t) => t.name);
+const toolsOf = async (key: string, via?: "header" | "query" | "bearer") => namesIn((await rpc("tools/list", {}, key, { via })).body).sort();
+async function tool(name: string, args: Record<string, unknown>, key = "write-raw", path?: string): Promise<Reply> {
+  return replyIn((await rpc("tools/call", { name, arguments: args }, key, { path })).body);
 }
 const expectReply = (got: Reply, want: say.Reply) => got.text === want.content[0].text && same(got.sc, want.structuredContent) && got.isError === (want.isError === true);
 
@@ -209,7 +214,7 @@ console.log("[1] The tool list is the caller's operations, as the REST core's wh
   assert(same(await toolsOf("read-raw", "query"), await toolsOf("read-raw")) && same(await toolsOf("read-raw", "bearer"), await toolsOf("read-raw")), "the key in ?key= or a Bearer token reads the same list");
   // A forwarder key before a client's key is passed over: the client's key is the caller (auth.ts presentedKeys' order).
   const r = await rpc("tools/list", {}, "read-raw", { via: "query", headers: { "x-brain-key": "fwd-raw" } });
-  const listed = (((r.body?.result as { tools?: { name: string }[] } | undefined)?.tools) ?? []).map((t) => t.name).sort();
+  const listed = namesIn(r.body).sort();
   assert(same(listed, [...visibleToolNames({ scope: "read" })].sort()), `a forwarder key in x-brain-key beside a read key in ?key=: the read key's list (${listed.length})`);
 }
 
@@ -270,6 +275,91 @@ console.log("\n[4] A fault is the tool's fault words: FAILED, capture's STORE_UN
   restDownForCalls = false;
   assert(got.sc.code === "STORE_UNAVAILABLE" && got.sc.retryable === true && /connection refused/.test(got.text), `the REST core away mid-capture: STORE_UNAVAILABLE, retryable (${got.text})`);
   assert(read.isError && /^Error: fetch failed: connection refused/.test(read.text), `…and mid-read: the read's fault words (${read.text})`);
+}
+
+console.log("\n[4b] An id no URL path carries (`\"\"`, `.`, `..`) is an input refusal, nothing sent, on every tool whose route has one in its path (SMD-5316)");
+{
+  const { useRequestLog } = await import("../server-portable/telemetry.ts");
+  const lines: Record<string, unknown>[] = [];
+  const before = useRequestLog((l) => lines.push(JSON.parse(l) as Record<string, unknown>));
+  // What reaches the REST core past the caller's check: a call the REST client refused itself sends nothing.
+  const sentPaths: string[] = [];
+  const counting = createMcpApp({
+    rest: createRestClient({ baseUrl: "http://api.ob1.internal", forwarderKey: "fwd-raw", fetch: async (req) => {
+      const path = new URL(req.url).pathname;
+      if (path !== "/v1/whoami") sentPaths.push(`${req.method} ${path}`);
+      return restApp.fetch(req);
+    } }),
+    edge: () => ({ configured: false, origin: null }),
+    warn: () => {},
+  });
+  const callOn = async (name: string, args: Record<string, unknown>): Promise<Reply> => {
+    const result = ((await rpc("tools/call", { name, arguments: args }, "write-raw", { app: counting })).body?.result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+    return { text: (result.content ?? []).map((c) => c.text).join("\n"), sc: result.structuredContent ?? {}, isError: result.isError === true };
+  };
+  /** A value each required field of a listed tool's JSON Schema takes, so the SDK passes the call on and the path field alone decides it. */
+  type Schema = { type?: string | string[]; enum?: unknown[]; const?: unknown; anyOf?: Schema[]; oneOf?: Schema[]; format?: string; minLength?: number; minimum?: number; exclusiveMinimum?: number; minItems?: number; items?: Schema; properties?: Record<string, Schema>; required?: string[] };
+  const sample = (s: Schema | undefined): unknown => {
+    if (!s) return null;
+    if (s.const !== undefined) return s.const;
+    if (s.enum) return s.enum[0];
+    if (s.anyOf ?? s.oneOf) return sample((s.anyOf ?? s.oneOf)![0]);
+    const type = Array.isArray(s.type) ? s.type[0] : s.type;
+    if (type === "string") return s.format === "uuid" ? "00000000-0000-4000-8000-000000000001" : "x".repeat(Math.max(1, s.minLength ?? 1));
+    if (type === "integer" || type === "number") return s.minimum ?? (s.exclusiveMinimum !== undefined ? s.exclusiveMinimum + 1 : 1);
+    if (type === "boolean") return true;
+    if (type === "array") return Array.from({ length: s.minItems ?? 0 }, () => sample(s.items));
+    if (type === "object") return Object.fromEntries((s.required ?? []).map((k) => [k, sample(s.properties?.[k])]));
+    return null;
+  };
+  try {
+    // The tools the list names whose REST route has a field in its path: read from the list and the REST client's routes, never typed here.
+    const listed = ((await rpc("tools/list", {}, "write-raw", { app: counting })).body?.result as { tools?: { name: string; inputSchema?: Schema }[] } | undefined)?.tools ?? [];
+    const walked = listed.flatMap((t) => {
+      const route = (OPERATIONS as Record<string, { path: string } | undefined>)[t.name];
+      const fields = route ? [...route.path.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]) : [];
+      return fields.length ? [{ name: t.name, fields, base: sample(t.inputSchema) as Record<string, unknown> }] : [];
+    });
+    const wrong: string[] = [];
+    const mapped = new Set<string>();
+    for (const { name, fields, base } of walked) {
+      for (const field of fields) {
+        for (const bad of ["", ".", ".."]) {
+          sentPaths.length = 0;
+          const at = lines.length;
+          const got = await callOn(name, { ...base, [field]: bad });
+          const line = lines.slice(at).find((l) => l.tool === name);
+          // The REST client's refusal said as an input refusal: REFUSED_INPUT naming the argument, its line `refused`, the
+          // reason in the text, and the value shaped as the REST core's own REFUSED_INPUT is when a tool says it — held by
+          // render.ts's guard, the argument's name kept and its sentence nulled (review pass 1).
+          const issue = { path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` };
+          const { text: _said, ...valueOf } = got.sc;
+          const { text: _coreSaid, ...coreValue } = say.renderCapture({ ok: false, refusal: { code: "REFUSED_INPUT", retryable: false, issues: [issue] } } as never).structuredContent;
+          const refusedHere = got.isError && got.sc.code === "REFUSED_INPUT" && got.sc.retryable === false && got.text.startsWith(`Refused: ${field}: ${issue.message}. `)
+            && same(valueOf, coreValue) && same(got.sc.issues, [{ path: field, message: null }]) && line?.outcome === "refused" && line?.code === "REFUSED_INPUT";
+          // …or the tool's own schema refusing that argument first (entity's `min(1)`, a uuid, an enum), as the SDK does: an input refusal too.
+          const bySchema = got.isError && got.sc.code === undefined && /Input validation error/.test(got.text) && got.text.includes(`${field}: `);
+          if (refusedHere) mapped.add(name);
+          if (!(refusedHere || bySchema) || sentPaths.length > 0) wrong.push(`${name}.${field}=${JSON.stringify(bad)}: ${got.sc.code ?? "no code"} ${got.text.slice(0, 80)}${sentPaths.length ? ` (sent ${sentPaths.join(", ")})` : ""}`);
+        }
+      }
+    }
+    const names = walked.map((w) => w.name);
+    assert(wrong.length === 0 && ["fetch", "thought_entities", "entity"].every((n) => names.includes(n) && mapped.has(n)) && mapped.size > 3,
+      `each of the ${walked.length} listed tools with an id in its route's path, given "", "." or "..": an input refusal — REFUSED_INPUT naming the argument, its line \`refused\` (${mapped.size} tools), or its schema's — never FAILED, and nothing sent (${wrong.slice(0, 3).join(" | ") || names.join(",")})`);
+    // A fault of the REST core is still FAILED: the same tool, an id the path carries, sent, and the core throwing.
+    answer = () => { throw new Error("the store is down"); };
+    sentPaths.length = 0;
+    const at = lines.length;
+    const faulted = await callOn("fetch", { id: "00000000-0000-4000-8000-000000000001" });
+    const line = lines.slice(at).find((l) => l.tool === "fetch");
+    assert(expectReply(faulted, say.failed(new Error("the store is down"))) && faulted.sc.code === "FAILED" && sentPaths.includes("GET /v1/thoughts/00000000-0000-4000-8000-000000000001")
+      && line?.outcome === "error" && line?.code === "FAILED",
+      `…and a fault of the REST core on that route still FAILED, its line \`error\` (${faulted.text}; ${JSON.stringify(line)})`);
+  } finally {
+    answer = () => ok({});
+    useRequestLog(before);
+  }
 }
 
 console.log("\n[5] A scan's job links sit under the endpoint the call came to, as server-portable's do");
@@ -521,7 +611,7 @@ console.log("\n[8b] Review pass 1: a capture key's capture, a reply that cannot 
   assert(same(listed, order), `tools/list in index.ts's order (${listed.slice(0, 4).join(",")}…)`);
   // The priority review's findings (SMD-3671 PR 2): the list a read, the decision a write a second call is refused, and a read key sees the list alone.
   const findingTools = Object.fromEntries(tools.filter((t) => /priority_finding/.test(t.name)).map((t) => [t.name, t.annotations]));
-  const readerSees = (((await rpc("tools/list", {}, "read-raw")).body?.result as { tools?: ListedTool[] } | undefined)?.tools ?? []).map((t) => t.name).filter((n) => /priority_finding/.test(n));
+  const readerSees = namesIn((await rpc("tools/list", {}, "read-raw")).body).filter((n) => /priority_finding/.test(n));
   assert(findingTools.list_priority_findings?.readOnlyHint === true && findingTools.review_priority_finding?.readOnlyHint === false
       && findingTools.review_priority_finding?.idempotentHint === false && findingTools.review_priority_finding?.destructiveHint === false && same(readerSees, ["list_priority_findings"]),
     `list_priority_findings read-only, review_priority_finding a write neither idempotent nor destructive; a read key lists the first alone (${JSON.stringify(findingTools)} ${readerSees.join(",")})`);
@@ -742,10 +832,7 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   const withPlugins = createMcpApp({ rest: pluginRest, plugins: () => loadPlugins("probe-kit", [probe]), edge: () => ({ configured: false, origin: null }), warn: (l) => pluginWarned.push(l) });
   const ask = async (method: string, params: unknown, key: string) =>
     (await rpc(method, params, key, { app: withPlugins })).body as { result?: Record<string, unknown>; error?: { message: string } };
-  const callTool = async (name: string, args: Record<string, unknown>, key = "read-raw"): Promise<Reply> => {
-    const result = ((await ask("tools/call", { name, arguments: args }, key)).result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
-    return { text: (result.content ?? []).map((c) => c.text).join("\n"), sc: result.structuredContent ?? {}, isError: result.isError === true };
-  };
+  const callTool = async (name: string, args: Record<string, unknown>, key = "read-raw"): Promise<Reply> => replyIn(await ask("tools/call", { name, arguments: args }, key));
 
   type Listed = { name: string; annotations?: { readOnlyHint?: boolean }; outputSchema?: { properties?: Record<string, unknown> } };
   const listOf = async (key: string) => ((await ask("tools/list", {}, key)).result?.tools ?? []) as Listed[];
@@ -778,6 +865,33 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   got = await callTool("probe_kit_item", { item_id: "boom" });
   // index.ts says a plugin's throw as say.failed of the error it caught.
   assert(thrown && expectReply(got, say.failed(new Error("the plugin's own fault"))), `a throw: the tool's fault as index.ts says it (${got.text.slice(0, 80)})`);
+  // An id no URL path carries (SMD-5316): each listed plugin tool whose route has a field in its path, read from the
+  // list and the loaded manifest, refused as the core's tools are — REFUSED_INPUT naming the argument, nothing sent.
+  {
+    const routeOf = new Map(loadPlugins("probe-kit", [probe])[0].operations.map((o) => [o.tool, o.path]));
+    const pathTools = (await listOf("write-raw")).flatMap((t) => {
+      const fields = [...(routeOf.get(t.name) ?? "").matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]);
+      return fields.length ? [{ name: t.name, fields }] : [];
+    });
+    const wrong: string[] = [];
+    for (const { name, fields } of pathTools) {
+      for (const field of fields) {
+        for (const bad of ["", ".", ".."]) {
+          sentPaths.length = 0;
+          const said = await callTool(name, { [field]: bad }, "write-raw");
+          // A plugin tool's value carries the refusal's facts whole, as renderPlugin carries a plugin's REFUSED_INPUT.
+          const issue = { path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` };
+          const { text: _said, ...valueOf } = said.sc;
+          const { text: _pluginSaid, ...pluginValue } = say.renderPlugin({ ok: false, refusal: { code: "REFUSED_INPUT", retryable: false, issues: [issue] } } as never).structuredContent;
+          const refusedHere = said.isError && said.sc.code === "REFUSED_INPUT" && said.text.startsWith(`Refused: ${field}: ${issue.message}. `)
+            && same(valueOf, pluginValue) && same(said.sc.issues, [issue]);
+          if (!refusedHere || sentPaths.some((p) => !p.endsWith("/whoami"))) wrong.push(`${name}.${field}=${JSON.stringify(bad)}: ${said.sc.code ?? "no code"} ${said.text.slice(0, 80)}`);
+        }
+      }
+    }
+    assert(wrong.length === 0 && pathTools.some((t) => t.name === "probe_kit_item"),
+      `a plugin tool with an id in its route's path, given "", "." or "..": REFUSED_INPUT naming the argument, not FAILED, nothing sent (${wrong.slice(0, 3).join(" | ") || pathTools.map((t) => t.name).join(",")})`);
+  }
   // A body behind two byte-order marks, over HTTP as a client sends it, which the SDK's decoder reads: its arguments
   // read too, the steps' value once, never the SDK's parse in their place (review pass 4: it was parsed again).
   const bomJson = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "probe_kit_shape", arguments: { n: 1, flag: "yes", word: "a" } } });
@@ -793,8 +907,8 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   } finally {
     served.stop(true);
   }
-  const bomResult = ((firstMessage(bomText) ?? {}).result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
-  assert(!bomResult.content || expectReply({ text: bomResult.content.map((c) => c.text).join("\n"), sc: bomResult.structuredContent ?? {}, isError: bomResult.isError === true }, await inProcess("shape", { n: 1, flag: "yes", word: "a" })),
+  const bomMessage = firstMessage(bomText);
+  assert(!(bomMessage?.result as { content?: unknown } | undefined)?.content || expectReply(replyIn(bomMessage), await inProcess("shape", { n: 1, flag: "yes", word: "a" })),
     `over HTTP behind two byte-order marks: refused as a body, or the client's arguments with the steps' value once — never their value twice (${bomText.replace(/\s+/g, " ").slice(0, 160)})`);
   for (const [key, args] of [["shape", { n: 1, flag: "yes", word: "a", stray: "an argument the schema does not name" }], ["seek", { n: 1, flag: "true" }]] as const) {
     got = await callTool(`probe_kit_${key}`, args);
@@ -803,8 +917,8 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   got = await callTool("probe_kit_vet", { s: "ok" });
   assert(expectReply(got, await inProcess("vet", { s: "ok" })) && !got.isError, `an async refinement: parsed and run, as in process (review pass 3: the REST core's sync parse threw) (${got.text})`);
   // No arguments at all: read as {}, as the SDK reads them, the step run once (review pass 3: it fell back to the SDK's parse).
-  const bare = ((await ask("tools/call", { name: "probe_kit_tally" }, "read-raw")).result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
-  assert(expectReply({ text: (bare.content ?? []).map((c) => c.text).join("\n"), sc: bare.structuredContent ?? {}, isError: bare.isError === true }, await inProcess("tally", {})), `a call with no arguments: the default's step run once, as in process (${bare.content?.[0]?.text})`);
+  const bare = replyIn(await ask("tools/call", { name: "probe_kit_tally" }, "read-raw"));
+  assert(expectReply(bare, await inProcess("tally", {})), `a call with no arguments: the default's step run once, as in process (${bare.text})`);
   // Two calls of one batch under one id: refused, never run with the other's arguments (review pass 3).
   sentPaths.length = 0;
   const batch = await withPlugins.fetch(new Request("http://mcp/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "write-raw" }, body: JSON.stringify([
@@ -848,7 +962,7 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
       const r = await fetch(`http://127.0.0.1:${entryPort}/mcp`, { method: "POST", signal: AbortSignal.timeout(2_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "read-raw" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }).catch(() => null);
       if (r?.ok) {
         const text = await r.text();
-        entryTools = (((firstMessage(text)?.result as { tools?: { name: string }[] } | undefined)?.tools) ?? []).map((t) => t.name);
+        entryTools = namesIn(firstMessage(text));
       } else await Bun.sleep(50);
     }
   } finally {
@@ -1912,10 +2026,6 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   type Result = Record<string, unknown> & { _meta?: Record<string, unknown> };
   const resultOf = (r: Rpc) => (r.body?.result ?? {}) as Result;
   const errorOf = (r: Rpc) => (r.body?.error ?? {}) as { code?: number; message?: string; data?: { supported?: unknown } };
-  const replyOf = (r: Rpc): Reply => {
-    const result = resultOf(r) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
-    return { text: (result.content ?? []).map((c) => c.text).join("\n"), sc: result.structuredContent ?? {}, isError: result.isError === true };
-  };
 
   // server/discover, a 2026-07-28 client's first request: this server's revisions and what it can do, in place of initialize.
   const found = await rpc("server/discover", {}, "read-raw", { modern: true });
@@ -1943,12 +2053,12 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   answer = (n) => (n === "thoughtStats" ? ok(counted) : n === "fetch" ? refuse(absent as never) : ok({}));
   const stats = await rpc("tools/call", { name: "thought_stats", arguments: {} }, "write-raw", { modern: true });
   const legacyStats = await tool("thought_stats", {});
-  assert(same(replyOf(stats), legacyStats) && expectReply(legacyStats, say.renderThoughtStats(ok(counted) as never)) && resultOf(stats).resultType === "complete", `a core tool called with no initialize: the 2025-era reply, render.ts's (${replyOf(stats).text.slice(0, 50)})`);
+  assert(same(replyIn(stats.body), legacyStats) && expectReply(legacyStats, say.renderThoughtStats(ok(counted) as never)) && resultOf(stats).resultType === "complete", `a core tool called with no initialize: the 2025-era reply, render.ts's (${replyIn(stats.body).text.slice(0, 50)})`);
   const gone = { name: "fetch", arguments: { id: absent.id } };
   const refusedCall = await rpc("tools/call", gone, "write-raw", { modern: true });
   const refusedLine = last();
   const legacyRefused = await tool("fetch", gone.arguments);
-  assert(same(replyOf(refusedCall), legacyRefused) && legacyRefused.isError && refusedLine.rpc === "tools/call" && refusedLine.tool === "fetch" && refusedLine.outcome === "refused" && refusedLine.code === "NOT_FOUND"
+  assert(same(replyIn(refusedCall.body), legacyRefused) && legacyRefused.isError && refusedLine.rpc === "tools/call" && refusedLine.tool === "fetch" && refusedLine.outcome === "refused" && refusedLine.code === "NOT_FOUND"
     && last().outcome === "refused" && last().code === "NOT_FOUND" && typeof refusedLine.bytes === "number",
     `a refusal: the 2025-era reply, and its line \`refused\` NOT_FOUND as that one's is (${JSON.stringify(refusedLine)})`);
   answer = () => ok({});
@@ -1996,7 +2106,7 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   assert(longModern.status === 413 && same(longModern.body, longLegacy.body), `…and a 5 MiB 2026-07-28 call the same, word for word: one bound for both (${longModern.status})`);
   const nearLegacy = await rpc("tools/call", calling(3 * 1024 * 1024), "write-raw");
   const nearModern = await rpc("tools/call", calling(3 * 1024 * 1024), "write-raw", { modern: true });
-  assert(nearLegacy.status === 200 && nearLegacy.body?.result !== undefined && same(replyOf(nearModern), replyOf(nearLegacy)) && nearModern.status === 200, `a 3 MiB call, either revision: answered by its tool (${nearLegacy.status}, ${nearModern.status})`);
+  assert(nearLegacy.status === 200 && nearLegacy.body?.result !== undefined && same(replyIn(nearModern.body), replyIn(nearLegacy.body)) && nearModern.status === 200, `a 3 MiB call, either revision: answered by its tool (${nearLegacy.status}, ${nearModern.status})`);
 
   // The line says which revision each request named (SMD-4363), read in revisionOf's order: a 2026-07-28 request's
   // envelope; what an initialize offers; a 2025-era request's header once it has one; `unnamed` with none; `other` for
@@ -3876,7 +3986,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     return { status: r.status, headers: r.headers, body: firstMessage(await r.text()) };
   };
   const www = (r: { headers: Headers }) => r.headers.get("www-authenticate") ?? "";
-  const toolNames = (r: { body: Record<string, unknown> | null }) => (((r.body?.result as { tools?: { name: string }[] } | undefined)?.tools) ?? []).map((t) => t.name).sort();
+  const toolNames = (r: { body: Record<string, unknown> | null }) => namesIn(r.body).sort();
   identity = { status: "ok", agentId: "agent-o" };
 
   // A write connector: traded once, then from the cache; its calls carry the exchanged token, never the client's.
@@ -4747,6 +4857,55 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           `three grants where a question takes two are asked of in two requests; one with no answer leaves its grant's stream held, said as one of two, and the other's two ended; the pass after asks of the one left, and ends it; and the lines of the time with no answer name no grant, listed at that pass or not; keyed /health has the second question as both answered and with a time open after the pass answered in part, and with none open after the next; and the held streams that name a grant are counted three, one and none (${JSON.stringify(partRun)}; ${JSON.stringify(partSaid)}; ${JSON.stringify(wholeRun)}; ${JSON.stringify(partSeen)}; ${JSON.stringify(partGranted)})`);
         onList.clear();
 
+        // The second question's times on keyed /health and its gauge's seconds, by the row's clock (SMD-5371): a pass
+        // answered whole that takes 10 s; a minute on, a pass with no answer, which opens a time; half a minute on, a
+        // pass answered in part within it; and the gauge read, and read again half a second on. Two streams that name
+        // a grant, neither listed, and a question that takes one grant, so that each pass makes two requests.
+        skew += LISTED_GRANT_REMEMBERED_MS + 1_000;
+        const timed = [await opening({ token: g1 }, "listen:timed1"), await opening({ token: g2 }, "listen:timed2")];
+        pass = passOver({ grantsARequest: 1 });
+        passSaid.length = 0;
+        const keptFrom = [passNow()];
+        // The first request takes 10 s by the row's clock before the route answers it; the second goes straight there.
+        oddly = (req) => { oddly = null; skew += 10_000; return fetch(req); };
+        const keptWhole = await pass.run();
+        oddly = null;
+        const keptWholeSeen = await grantsOnRoute();
+        skew += 60_000;
+        keptFrom.push(passNow());
+        oddly = () => json({ error: "temporarily_unavailable" }, 503);
+        const keptNone = await pass.run();
+        oddly = null;
+        const [keptNoneSeen, keptNoneS] = [await grantsOnRoute(), pass.grantsUnansweredS()];
+        skew += 30_000;
+        keptFrom.push(passNow());
+        let keptAsked = 0;
+        oddly = (req) => (++keptAsked === 2 ? json({ error: "temporarily_unavailable" }, 503) : fetch(req));
+        const keptPart = await pass.run();
+        oddly = null;
+        const keptPartSeen = await grantsOnRoute();
+        // The gauge's seconds, the time still open: read, and read again with the row's clock half a second on. The
+        // difference is read as more than 0.49 and not as 0.5 or more: two readings either side of a power of two can
+        // differ by a hair under 0.5 in floating point. A reading made whole differs by 0 or 1, either way outside.
+        const keptS = pass.grantsUnansweredS();
+        skew += 500;
+        const keptHalfOn = pass.grantsUnansweredS() - keptS;
+        const keptStates = statesSaid();
+        for (const stream of timed) await stream.close();
+        await until(() => passStreams.count === 0);
+        const msOf = (at: string | null | undefined) => Date.parse(at ?? "");
+        const [wholeAt, noneSince, partAt] = [msOf(keptWholeSeen?.answered), msOf(keptNoneSeen?.unanswered_since), msOf(keptPartSeen?.answered)];
+        const keptSaid = `${JSON.stringify([keptWhole.grants, keptNone.grants, keptPart.grants])}; ${JSON.stringify([keptWholeSeen, keptNoneSeen, keptPartSeen])}; from ${JSON.stringify(keptFrom)}; ${keptNoneS} s, ${keptS} s and ${keptHalfOn} s more; ${JSON.stringify(keptStates)}`;
+        assert(same(keptWhole.grants, { asked: 2, answered: 2 }) && keptWholeSeen?.unanswered_since === null && wholeAt >= keptFrom[0] + 10_000 && wholeAt <= keptFrom[0] + 13_000,
+          `a pass of the second question answered whole, its answer taking 10 s by the row's clock: keyed /health's \`answered\` is the pass's end, 10 to 13 s after its start, and not its start (${keptSaid})`);
+        assert(same(keptNone.grants, { asked: 2, answered: 0 }) && keptNoneSeen?.answered === keptWholeSeen?.answered && noneSince >= keptFrom[1] && noneSince <= keptFrom[1] + 3_000 && keptNoneS >= 0 && keptNoneS <= 3
+          && same(keptStates, ["grants_unanswered"]),
+          `…a minute on, a pass with no answer: \`unanswered_since\` is that pass's start, and not the answer before it, which \`answered\` keeps; and the gauge reads 0 to 3 s from that start, and not the minute since the answer; the one line the time's (${keptSaid})`);
+        assert(same(keptPart.grants, { asked: 2, answered: 1 }) && partAt >= keptFrom[2] && partAt <= keptFrom[2] + 3_000 && keptPartSeen?.unanswered_since === keptNoneSeen?.unanswered_since,
+          `…half a minute on, a pass answered in part within that time: \`answered\` moves to that pass, at most 3 s after its start, though no whole answer has come since the time opened; and the time stays open from where it was (${keptSaid})`);
+        assert(keptS >= 30 && keptS <= 34 && keptHalfOn > 0.49 && keptHalfOn < 0.9,
+          `…and the gauge's seconds are not made whole: 30 to 34 from the time's start, and half a second more with the row's clock half a second on (${keptSaid})`);
+
         // The grants remembered have a bound, and the grant told longest ago is forgotten first.
         skew += LISTED_GRANT_REMEMBERED_MS + 1_000;
         pass = passOver({ grantsRemembered: 2 });
@@ -4767,18 +4926,28 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         pass = passOver();
         passSaid.length = 0;
         const pStop = await opening({ token: g1 }, "listen:stop");
+        // A pass answered before the stop, its grant not yet listed, and the row's clock a second on: what the pass
+        // then says of the second question is that pass's, and the answer that comes once the drain has ended leaves
+        // it so, `answered` too (SMD-5371). Keyed /health answers nothing then; this is what it would say. The read
+        // of keyed /health made after the pass before is let finish first, so that the drain's end does not cut it.
+        await pass.run();
+        const beforeStopSeen = passStreams.passed()?.grants;
+        await until(() => healthsReading === 0);
+        skew += 1_000;
         onList.add(G1);
         oddly = (req) => { passStop.drainEnded = true; return fetch(req); };
         const duringStop = await pass.run();
         oddly = null;
+        const duringStopSeen = passStreams.passed()?.grants;
         routeSaw.length = 0;
         const afterStop = await pass.run();
         const stopped = [passStreams.listed(G1), passStreams.count, routeSaw.length, passSaid.length];
         passStop.drainEnded = false;
         const afterwards = await pass.run();
         await pStop.read(500);
-        assert(same(duringStop, { asked: 1, answered: 1, ended: 0, grants: { asked: 1, answered: 1 } }) && same(afterStop, { asked: 0, answered: 0, ended: 0, grants: { asked: 0, answered: 0 } }) && same(stopped, [false, 1, 0, 0]) && afterwards.ended === 1,
-          `an answer of the second question that comes once the stop's drain has ended ends nothing and is not kept, and no pass is made after it: the streams are the stop's (${JSON.stringify(duringStop)}; ${JSON.stringify(afterStop)}; ${stopped})`);
+        assert(same(duringStop, { asked: 1, answered: 1, ended: 0, grants: { asked: 1, answered: 1 } }) && same(afterStop, { asked: 0, answered: 0, ended: 0, grants: { asked: 0, answered: 0 } }) && same(stopped, [false, 1, 0, 0]) && afterwards.ended === 1
+          && typeof beforeStopSeen?.answered === "string" && beforeStopSeen.unanswered_since === null && same(duringStopSeen, beforeStopSeen),
+          `an answer of the second question that comes once the stop's drain has ended ends nothing and is not kept, \`answered\` staying that of the pass before, and no pass is made after it: the streams are the stop's (${JSON.stringify(duringStop)}; ${JSON.stringify(afterStop)}; ${stopped}; ${JSON.stringify([beforeStopSeen, duringStopSeen])})`);
         onList.clear();
 
         // A stream opened under a token that named no grant (the maintainer's answer of 2026-12-08): ended once that
