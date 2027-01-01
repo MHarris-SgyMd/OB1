@@ -37,9 +37,12 @@ const ok: BooleanAssert = assert;
 
 const HERE = import.meta.dir;
 const MARK = "SECRET-2304";
-/** The engines, one more per SMD-2304 PR, the sleep scheduler that drives two of them (SMD-1794), and rebuild_derived's door (SMD-2679). */
-const ENGINES = ["migrate.ts", "extract-entities.ts", "consolidate.ts", "reembed.ts", "sleep.ts", "rebuild.ts"] as const;
-/** The control's run, by engine: a dry run, but for rebuild.ts, whose dry run needs a mode — its --status only reads. */
+/**
+ * The engines, one more per SMD-2304 PR, the sleep scheduler that drives two of them (SMD-1794), rebuild_derived's
+ * door (SMD-2679), and the re-tag pass, the fourth claim pass (SMD-2298), which the census missed until SMD-5172.
+ */
+const ENGINES = ["migrate.ts", "extract-entities.ts", "consolidate.ts", "reembed.ts", "sleep.ts", "rebuild.ts", "retag.ts"] as const;
+/** The control's run, by engine: a dry run, but for rebuild.ts, whose dry run needs a mode — its --status only reads. retag.ts's dry run reads the schema first, so it connects. */
 const CONTROL: Partial<Record<(typeof ENGINES)[number], string>> = { "rebuild.ts": "status: true" };
 
 /** A child's environment: this one without a database URL, any OB1_* knob or PG* variable; no .env file read. */
