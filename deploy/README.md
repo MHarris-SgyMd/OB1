@@ -1891,7 +1891,12 @@ the five minutes writes rows with no mark). A provider that comes back with a re
 (a key revoked, a model unserved) is not back, whether the pass then stops or
 the scheduler holds it for a retry: the item stays open, and preflight says
 the refusal. An item you settled yourself is left as you set it, and one whose
-passes never say they are back is closed after a day, saying so. A close the
+passes never say they are back is closed after a day, saying so. That can
+happen with the provider mended: a coordinator recreated after the mend marks
+a pass back only when a period next starts it, and a follower stopped while it
+waited says nothing until it is started again. If preflight reads ok and the
+item is still open, settle it yourself. A brain holding more than 500
+heartbeat rows has only the first 500 read, which the log says once. A close the
 database refuses or times out is asked again each minute, for a day from the
 first time it was asked, then the item is left open and the log says so. One pause
 shorter than the set time opens nothing; an outage's waits add up until its

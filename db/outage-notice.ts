@@ -15,7 +15,8 @@
  * job that turns the item into a macOS notification is the pull request after
  * this one. Declined: the item alone, and a notification alone.
  *
- * What it reads. Every heartbeat row, once each `everyS`, through
+ * What it reads. Every heartbeat row (NOTICE_ROWS at most: a brain that holds
+ * more has the rest unread, and the watch says so), once each `everyS`, through
  * brain-info.ts's parser. A row neither stale nor ended whose `waiting` or
  * `waitingMidPass` names a pass is a pass waiting now. The row says that a
  * pass waits, not on which of the two, so the item names both. Re-embed on
@@ -97,7 +98,7 @@
  * is opened, and that is said once an outage.
  */
 import type { SQL } from "bun";
-import { freshBeat, parseHeartbeats, type WorkerHeartbeat } from "../server-portable/brain-info.ts";
+import { freshBeat, heartbeatKeyCarried, parseHeartbeats, SLEEP_PASSES, type WorkerHeartbeat } from "../server-portable/brain-info.ts";
 
 /** The setting, in whole minutes; 0 opens no item. */
 export const NOTICE_SETTING = "OB1_OUTAGE_NOTICE_MINUTES";
@@ -113,7 +114,7 @@ export const NOTICE_ACTOR = "coordinator";
 export const CLEAR_S = 300;
 /** Seconds after its last sighting that a wait which opened no item is forgotten. */
 export const FORGET_S = 6 * 3600;
-/** Seconds after its last sighting that an outage whose passes never said they were back is closed all the same. */
+/** Seconds after its last sighting that an outage whose passes never said they were back is closed all the same; and seconds from its first ask that a refused close is asked again. */
 export const GIVE_UP_S = 24 * 3600;
 /** Each statement's bound and each lock's, in ms: the database may be what is down. */
 export const NOTICE_STATEMENT_MS = 3000;
@@ -192,11 +193,11 @@ export type NoticeState = {
   waitedS: number;
   since: string | null;
   lastWait: string | null;
-  /** The passes seen waiting in it, each with its row and the row's mark for it at its last sighting. */
+  /** The passes seen waiting in it, each with its row, the row's mark for it at its last sighting, and `back` once a read found it back. */
   waited: Waited[];
   /** The first read, with no wait seen since, that found every one of them back. */
   backSince: string | null;
-  /** The item opened for it, and when. */
+  /** The item opened for it, and when: the time is for a reader of the row, and no rule here reads it. */
   item: string | null;
   opened: string | null;
   /** The first read that asked for the item's close and did not get it, with no wait seen since. */
@@ -207,7 +208,7 @@ export type NoticeState = {
 export const noOutage = (at: string, last: Seen["kind"] = "none"): NoticeState =>
   ({ v: 1, at, last, waitedS: 0, since: null, lastWait: null, waited: [], backSince: null, item: null, opened: null, closeAsked: null });
 
-/** The passes of an outage, each once, in the order first seen. */
+/** The passes of an outage, each once, in the order last seen waiting. */
 export const passesOf = (waited: readonly Waited[]): string[] => [...new Set(waited.map((w) => w.pass))];
 
 /** A time as the count writes it, and as a stamp does: nothing else is read as one (a hand-written "1" is a date to Date.parse). */
@@ -219,6 +220,12 @@ export const MAX_COUNTED_S = 366 * 86_400;
 const seconds = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(v, MAX_COUNTED_S) : 0);
 /** The passes one outage keeps: more than any brain has rows for. */
 export const MAX_WAITED = 40;
+/**
+ * The passes the count holds, read as strictly as the heartbeat rows they came from (brain-info.ts's parseHeartbeats):
+ * any role of the worker group can write ob1_config, the item's words are made of these names, and that group holds
+ * no grant on items. So a pass is one of the scheduler's own names and a key one a heartbeat row may have; anything
+ * else is left out, and its text goes nowhere (review pass 5).
+ */
 const waitedOf = (v: unknown): Waited[] => {
   if (!Array.isArray(v)) return [];
   const out: Waited[] = [];
@@ -226,7 +233,8 @@ const waitedOf = (v: unknown): Waited[] => {
     if (out.length >= MAX_WAITED) break;
     if (x === null || typeof x !== "object") continue;
     const r = x as Record<string, unknown>;
-    const pass = short(r.pass, 100), key = short(r.key, 300);
+    const pass = typeof r.pass === "string" && (SLEEP_PASSES as readonly string[]).includes(r.pass) ? r.pass : null;
+    const key = typeof r.key === "string" && heartbeatKeyCarried(r.key) ? r.key : null;
     if (pass === null || key === null || out.some((w) => w.pass === pass && w.key === key)) continue;
     out.push({ pass, key, answered: short(r.answered, 40), ...(r.back === true ? { back: true as const } : {}) });
   }
@@ -257,7 +265,7 @@ export function parseNotice(value: string | null | undefined, now: string): Noti
 }
 
 /** What a read asks of the store beyond the count: an item opened with this text, or the item closed with this reason. */
-export type NoticeAction = { open: string } | { close: string; item: string } | null;
+export type NoticeAction = { open: string } | { close: string; item: string; gaveUp?: true } | null;
 
 const minutes = (s: number): string => {
   const m = Math.max(1, Math.round(s / 60));
@@ -297,9 +305,10 @@ export function step(state: NoticeState, saw: Seen, now: string, cfg: { noticeS:
     const dt = Math.max(0, Math.min(since(state.at), 2 * cfg.everyS));
     // Each waiter's mark as of now, over the one kept for it, back no longer; a pass that waited earlier and does not now
     // keeps its own, with what this read found of it: back, where its row shows another mark while the others wait.
+    // Past the bound the oldest kept are dropped, never a pass waiting now.
     const waited = [...(saw.waited ?? state.waited).filter((w) => !saw.waiters.some((x) => x.pass === w.pass && x.key === w.key)), ...saw.waiters.map(({ pass, key, answered }) => ({ pass, key, answered }))]
       .filter((w, i, all) => all.findIndex((x) => x.pass === w.pass && x.key === w.key) === i)
-      .slice(0, MAX_WAITED);
+      .slice(-MAX_WAITED);
     const waitedS = Math.min(MAX_COUNTED_S, state.waitedS + (state.last === "waiting" ? dt : 0));
     const first = state.since ?? now;
     const next: NoticeState = { ...state, at: now, last: "waiting", waitedS, since: first, lastWait: now, waited, backSince: null, closeAsked: null };
@@ -319,17 +328,18 @@ export function step(state: NoticeState, saw: Seen, now: string, cfg: { noticeS:
   if (state.item === null && unseenS > FORGET_S) return { state: noOutage(now), action: null };
   // The reason names the passes that never said so: one read back did.
   const silent = passesOf(waited.filter((w) => !w.back));
-  if (state.item !== null && unseenS > GIVE_UP_S) return { state: noOutage(now), action: { close: giveUpReason(silent.length ? silent : passes, state.lastWait ?? state.since), item: state.item } };
+  if (state.item !== null && unseenS > GIVE_UP_S) return { state: noOutage(now), action: { close: giveUpReason(silent.length ? silent : passes, state.lastWait ?? state.since), item: state.item, gaveUp: true } };
   return { state: { ...state, at: now, last: "none", waited, backSince: null }, action: null };
 }
 
-/** What one read did: for the coordinator's lines. */
-export type TickResult =
+/** What one read did: for the coordinator's lines. `partial`: the brain held more heartbeat rows than a read takes, so a pass waiting among the rest was not seen. */
+export type TickResult = (
   | { did: "counted"; state: NoticeState }
-  | { did: "opened"; item: string; text: string; state: NoticeState }
-  | { did: "closed"; item: string; outcome: string; state: NoticeState }
+  | { did: "opened"; item: string; state: NoticeState }
+  | { did: "closed"; item: string; outcome: string; state: NoticeState; gaveUp?: true }
   | { did: "not-opened"; why: string; state: NoticeState }
-  | { did: "not-closed"; item: string; why: string; state: NoticeState };
+  | { did: "not-closed"; item: string; why: string; state: NoticeState }
+) & { partial?: true };
 
 type ItemAnswer = { outcome?: string; code?: string | null; message?: string | null; item?: { id?: string } | null };
 /** A transaction's client, as tick uses one: a tagged statement, and a savepoint. */
@@ -366,9 +376,9 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
                                  to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now`) as { value: string | null; now: string }[];
     if (parseNotice(r.value, r.now).since !== null) return null;
     const { beats, present } = await rowsOf(tx);
-    return seen(beats, [], present).kind === "waiting" ? null : noOutage(r.now);
-  })) as NoticeState | null;
-  if (idle !== null) return { did: "counted", state: idle };
+    return seen(beats, [], present).kind === "waiting" ? null : { state: noOutage(r.now), partial: present === null };
+  })) as { state: NoticeState; partial: boolean } | null;
+  if (idle !== null) return { did: "counted", state: idle.state, ...(idle.partial ? { partial: true as const } : {}) };
   return (await sql.begin(async (raw) => {
     const tx = raw as unknown as Tx;
     await bound(tx);
@@ -379,10 +389,11 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
     const { beats, present } = await rowsOf(tx);
     const saw = seen(beats, before.waited, present);
     const { state, action } = step(before, saw, row.now, cfg);
+    const partial = present === null ? { partial: true as const } : {};
     const save = (s: NoticeState) => tx`UPDATE ob1_config SET value = ${JSON.stringify(s)}, updated_at = now() WHERE key = ${NOTICE_KEY}`;
     if (action === null) {
       await save(state);
-      return { did: "counted", state } satisfies TickResult;
+      return { did: "counted", state, ...partial } satisfies TickResult;
     }
     const envelope = { name: NOTICE_ACTOR, scope: "write" };
     if ("open" in action) {
@@ -400,11 +411,11 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
       if (opened instanceof Error || opened.outcome !== "opened" || typeof id !== "string") {
         await save(state);
         const why = opened instanceof Error ? opened.message.split("\n")[0] : `${opened.outcome ?? "no outcome"}${opened.code ? ` ${opened.code}` : ""}${opened.message ? `: ${opened.message}` : ""}`;
-        return { did: "not-opened", why: why.slice(0, 300), state } satisfies TickResult;
+        return { did: "not-opened", why: why.slice(0, 300), state, ...partial } satisfies TickResult;
       }
       const withItem: NoticeState = { ...state, item: id.toLowerCase(), opened: row.now };
       await save(withItem);
-      return { did: "opened", item: withItem.item as string, text: action.open, state: withItem } satisfies TickResult;
+      return { did: "opened", item: withItem.item as string, state: withItem, ...partial } satisfies TickResult;
     }
     // Closed while it is still open and the coordinator's own. One the operator settled by hand, one that is another's
     // (the count's row is the worker group's to write, items are not), or one that is gone is left: each leaves no
@@ -435,16 +446,16 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
       const asked = before.closeAsked ?? row.now;
       if ((Date.parse(row.now) - Date.parse(asked)) / 1000 > GIVE_UP_S) {
         await save(state);
-        return { did: "closed", item: action.item, outcome: `left open, not closed in a day: ${outcome}`, state } satisfies TickResult;
+        return { did: "closed", item: action.item, outcome: `left open, not closed in a day: ${outcome}`, state, ...partial } satisfies TickResult;
       }
       // The outage stays in hand, with what this read saw of it (no wait, so the next counts none from here, and each
       // pass found back): the next read finds it over again and asks again.
       const kept: NoticeState = { ...before, at: row.now, last: saw.kind, waited: saw.waited ?? before.waited, closeAsked: asked };
       await save(kept);
-      return { did: "not-closed", item: action.item, why: outcome, state: kept } satisfies TickResult;
+      return { did: "not-closed", item: action.item, why: outcome, state: kept, ...partial } satisfies TickResult;
     }
     await save(state);
-    return { did: "closed", item: action.item, outcome, state } satisfies TickResult;
+    return { did: "closed", item: action.item, outcome, state, ...("gaveUp" in action ? { gaveUp: true as const } : {}), ...partial } satisfies TickResult;
   })) as TickResult;
 }
 
@@ -454,7 +465,8 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
  * lands; a read that has not ended in `timeoutMs` (a database that holds the
  * connection and does not answer) is said once until a read lands, and no
  * further read starts until it ends; an item that could not be opened, or
- * closed, is said once an outage. The timer holds no process open. `stop` ends it and waits for a
+ * closed, is said once an outage; a brain with more heartbeat rows than a read
+ * takes is said once until a read is whole. The timer holds no process open. `stop` ends it and waits for a
  * read in hand, at most `timeoutMs`.
  */
 export function watchOutages(o: { sql: SQL; noticeS: number; everyS: number; err: (line: string) => void; timeoutMs?: number; run?: typeof tick }): { stop(): Promise<void> } {
@@ -466,17 +478,21 @@ export function watchOutages(o: { sql: SQL; noticeS: number; everyS: number; err
   let overdue = false;
   let unopened = false;
   let unclosed = false;
+  let partial = false;
   const one = async (): Promise<void> => {
     try {
       const r = await run(o.sql, { noticeS: o.noticeS, everyS: o.everyS });
       failing = false;
       // A read landed: the next one the database holds is said afresh.
       overdue = false;
+      // Said once until a read is whole again: a pass waiting on a row the read did not take is not seen.
+      if (r.partial && !partial) o.err(`coordinator: the brain holds more than ${NOTICE_ROWS} heartbeat rows, so the outage watch reads the first ${NOTICE_ROWS} by key and a pass waiting on a row past them is not seen — remove the rows that are no worker's (ob1_config, key LIKE 'heartbeat:%')`);
+      partial = r.partial === true;
       const passes = passesOf(r.state.waited).join(", ");
       if (r.did === "opened") {
         o.err(`coordinator: ${passes} seen waiting ${minutes(r.state.waitedS)} for the model server or the decision tier: said by open item ${r.item}`);
       } else if (r.did === "closed") {
-        o.err(`coordinator: the outage is over${r.outcome === "changed" ? ", and open item" : "; open item"} ${r.item} ${r.outcome === "changed" ? "is closed" : `was not closed by this (${r.outcome})`}`);
+        o.err(`coordinator: ${r.gaveUp ? "the outage's end was not seen in a day" : "the outage is over"}${r.outcome === "changed" ? ", and open item" : "; open item"} ${r.item} ${r.outcome === "changed" ? "is closed" : `was not closed by this (${r.outcome})`}`);
       } else if (r.did === "not-opened") {
         if (!unopened) o.err(`coordinator: ${passes} seen waiting ${minutes(r.state.waitedS)} for the model server or the decision tier, and no item could be opened to say so (${r.why}) — the role this connects as needs the items and capture grant groups (db/migrate.ts --grant); asked again every ${o.everyS} s`);
         unopened = true;
@@ -490,7 +506,7 @@ export function watchOutages(o: { sql: SQL; noticeS: number; everyS: number; err
         unclosed = false;
       }
     } catch (e) {
-      if (!failing) o.err(`coordinator: could not read the passes' rows for an outage (${((e as Error)?.message ?? String(e)).split("\n")[0].slice(0, 200)}) — the passes run on, and it is read again every ${o.everyS} s`);
+      if (!failing) o.err(`coordinator: could not read the passes' rows, or write the count, for an outage (${((e as Error)?.message ?? String(e)).split("\n")[0].slice(0, 200)}) — the passes run on, and it is read again every ${o.everyS} s`);
       failing = true;
     }
   };
