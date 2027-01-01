@@ -125,6 +125,7 @@ import { linearClient, strict, type Gql } from "./linear-api.ts";
 import { stripAutolinks } from "./ingest-linear.ts";
 import { egressRefusal, unparsedRemedy } from "./worker-bootstrap.ts";
 import { ago, FINDING_OUTCOMES_SQL, findingOutcome, findingRows, findingsLine, findingsValue, UNANSWERED_AFTER_DAYS, type FindingRow } from "../server-portable/brain-info.ts";
+import { proposalVerdictSaid, VERDICT_UNKNOWN_WORDS } from "../server-portable/proposal-verdict.ts";
 import { mayLeaveBox, resolveEgressPolicy, type EgressDecision, type EgressEnv, type EgressPolicy, type EgressSubject, type EgressTerm, type EgressUnit } from "../server-portable/egress.ts";
 
 export const DEFAULT_CAP = 5;
@@ -163,7 +164,7 @@ export type Finding = {
   /** The pair in the database's order: a < b. */
   a: string;
   b: string;
-  /** A proposal's verdict: newer_supersedes_older, older_supersedes_newer or conflict_undirected. */
+  /** A proposal's verdict: newer_supersedes_older, older_supersedes_newer or conflict_undirected, each read through proposal-verdict.ts's PROPOSAL_VERDICT_SAID; any other is a verdict this server does not know. */
   verdict: string | null;
   confidence: number | null;
   reason: string | null;
@@ -245,10 +246,14 @@ const reasonSpan = (s: string) => {
 /** One finding's bullet; `rows` the row pairs a collapsed relation stands for, `against` those read the other way round. */
 export function findingLine(f: Finding, rows = 1, against = 0): string {
   if (f.kind === "proposal") {
-    const says = f.verdict === "newer_supersedes_older" ? `**${f.newer} outdates ${f.older}**`
-      : f.verdict === "older_supersedes_newer" ? `**${f.older} outdates ${f.newer}**`
+    // The side that stands, from the replies' one table of verdicts (SMD-4826): a verdict outside the store's three
+    // is said to be one this server does not know, where the else branch read it as the conflict with no direction.
+    const said = proposalVerdictSaid(f.verdict);
+    const says = said === null ? `**${f.newer} and ${f.older}**, judged with ${VERDICT_UNKNOWN_WORDS}`
+      : said.stands === "newer" ? `**${f.newer} outdates ${f.older}**`
+      : said.stands === "older" ? `**${f.older} outdates ${f.newer}**`
       : `**${f.newer} and ${f.older} conflict** (which outdates which is undecided)`;
-    const decide = f.verdict === "conflict_undirected"
+    const decide = said !== null && said.stands === null
       ? `\`cd db && bun consolidate.ts --accept ${f.id} --direction newer|older\``
       : `\`cd db && bun consolidate.ts --accept ${f.id}\``;
     const reason = f.reason?.trim() ? `: ${reasonSpan(f.reason)}` : "";
