@@ -1878,28 +1878,39 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // right. So every later fact holds a value here, not null, and each is cut alone: its row left out, or it has none,
   // and every other line as it was. A row that prints another line for the absent key, or throws, fails, as does a
   // later fact planted null (plant it a value). The floor's cut is the table less the rows those cuts left out.
+  // A key of the brain's own added since the floor (beside `database`, as `provider` is) is optional in BrainRecord
+  // too, so it is cut alone and held to a value the same way (review pass 1: only the database's were, so such a
+  // key's row, rightly left out of the floor's table, failed the row). The two rows named last are those of the
+  // facts v2.3.0 added: a floor raised past v2.3.0 types them present, and this row and the one below change with it.
   const { RECORD_FLOOR, RECORD_FLOOR_KEYS, RECORD_FLOOR_DATABASE_KEYS } = await import("./brain-info.ts");
+  const fullInfo = partsInfo as unknown as Record<string, unknown>;
   const fullDb = partsInfo.database as Record<string, unknown>;
+  const floorInfo: readonly string[] = RECORD_FLOOR_KEYS;
   const floorDb: readonly string[] = RECORD_FLOOR_DATABASE_KEYS;
-  const laterKeys = Object.keys(fullDb).filter((k) => !floorDb.includes(k));
-  const laterNull = laterKeys.filter((k) => fullDb[k] === null || fullDb[k] === undefined);
-  const leftOut = laterKeys.map((k) => {
-    const cut = recordLess(k);
+  const infoLess = (key: string) => {
+    try { return renderBrainInfo(Object.fromEntries(Object.entries(fullInfo).filter(([k]) => k !== key)) as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
+  };
+  const laterKeys = [...Object.keys(fullInfo).filter((k) => k !== "database" && !floorInfo.includes(k)).map((k) => ({ k, value: fullInfo[k], cut: () => infoLess(k) })),
+    ...Object.keys(fullDb).filter((k) => !floorDb.includes(k)).map((k) => ({ k: `database.${k}`, value: fullDb[k], cut: () => recordLess(k) }))];
+  const laterNull = laterKeys.filter((c) => c.value === null || c.value === undefined).map((c) => c.k);
+  const leftOut = laterKeys.map(({ k, cut: cutOf }) => {
+    const cut = cutOf();
     const gone = partsTable.filter((l) => !cut.includes(l));
     return { k, gone, kept: gone.length <= 1 && cut.join("\n") === partsTable.filter((l) => !gone.includes(l)).join("\n") };
   });
   const fromFloor = (() => {
-    const info = Object.fromEntries(Object.entries(partsInfo as unknown as Record<string, unknown>).filter(([k]) => k === "database" || (RECORD_FLOOR_KEYS as readonly string[]).includes(k)));
+    const info = Object.fromEntries(Object.entries(fullInfo).filter(([k]) => k === "database" || floorInfo.includes(k)));
     const db = Object.fromEntries(Object.entries(fullDb).filter(([k]) => floorDb.includes(k)));
     try { return renderBrainInfo({ ...info, database: db } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
   })();
   const floorGone = leftOut.flatMap((c) => c.gone);
-  assert(floorDb.every((k) => k in fullDb) && RECORD_FLOOR_KEYS.every((k) => k === "provider" || k in partsInfo) && laterNull.length === 0 && leftOut.every((c) => c.kept)
+  assert(floorDb.every((k) => k in fullDb) && floorInfo.every((k) => k === "provider" || k in fullInfo) && laterNull.length === 0 && leftOut.every((c) => c.kept)
       && fromFloor.join("\n") === partsTable.filter((l) => !floorGone.includes(l)).join("\n") && floorGone.some((l) => l.startsWith("Settled parts:")) && floorGone.some((l) => l.startsWith("Subject repository:")),
-    `the record the floor release (v${RECORD_FLOOR}) sends, cut to that release's ${floorDb.length} database keys, gives the table without the rows of the facts added since, each cut alone leaving out its own row and no other, every later fact holding a value so a row that reads its absence as a null's words fails (${laterNull.length ? `planted null, plant each a value: ${laterNull.join(", ")}; ` : ""}${leftOut.map((c) => `${c.k}: ${c.kept ? c.gone.map((l) => l.slice(0, 20)).join("") || "no row" : "NOT LEFT OUT"}`).join("; ")}; ${fromFloor.length} of ${partsTable.length} lines; ${fromFloor[0].slice(0, 80)})`);
+    `the record the floor release (v${RECORD_FLOOR}) sends, cut to that release's ${floorInfo.length} keys and ${floorDb.length} database keys, gives the table without the rows of the facts added since, each cut alone leaving out its own row and no other, every later fact holding a value so a row that reads its absence as a null's words fails (${laterNull.length ? `planted null, plant each a value: ${laterNull.join(", ")}; ` : ""}${leftOut.map((c) => `${c.k}: ${c.kept ? c.gone.map((l) => l.slice(0, 20)).join("") || "no row" : "NOT LEFT OUT"}`).join("; ")}; ${fromFloor.length} of ${partsTable.length} lines; ${fromFloor[0].slice(0, 80)})`);
   // SMD-4780. The same, held by the typecheck: off the record a client reads, a later fact's line read without
   // carriesFact is a type error, and with it none. Never called: each @ts-expect-error left with no error to expect
-  // fails tsc, so a later fact typed present again (or the floor raised past it) fails here.
+  // fails tsc, so a later fact typed present again fails here. A floor raised past v2.3.0 fails here too, and in
+  // brainInfoRows, where carriesFact refuses a floor key: the guards go, and these lines with them.
   {
     const { carriesFact, settledPartsLine, subjectRepoLine } = await import("./brain-info.ts");
     const unguarded = (db: import("./brain-info.ts").DatabaseRecord) => [

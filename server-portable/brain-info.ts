@@ -2444,7 +2444,10 @@ export type DatabaseSummary = Omit<DatabaseFacts, "ledger"> & {
  * settledParts and subjectRepo, and v2.4.0 and v2.5.0 no key). Its keys are the record's at that release's server
  * commit (releases.json's `server`), the database's as the summary has them. A record from a core before the floor
  * can throw: the rows of the facts v2.1.0 and v2.2.0 added read them unguarded, as v2.2.0's own table does. Raising
- * the floor drops the cores below it: the facts the new floor's record holds become required, and their guards may go.
+ * the floor drops the cores below it. RECORD_FLOOR and both lists change together, and the facts the new floor's
+ * record holds become required, so their guards must go: carriesFact takes a later key alone, and refuses a floor
+ * key (TS2345). test-server's [13a] changes with them, since its row and its @ts-expect-error lines name the two
+ * facts v2.3.0 added.
  */
 
 /** The release whose record is the least a client of this tree renders (see above). */
