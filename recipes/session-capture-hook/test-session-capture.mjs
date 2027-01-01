@@ -277,7 +277,7 @@ function codexTranscript() {
     ev("response_item", { type: "function_call_output", call_id: "c4", output: { type: "output_text", text: `1. [2026-09-22] (idea) the same, spelled another way\n   ID: ${uuid(6)}` } }),
     // A result recorded as the JSON of its structuredContent (`{ …, text }`, SMD-2283): the line breaks escaped until it is parsed (SMD-2483, review pass 2).
     ev("response_item", { type: "function_call", name: "mcp__open-brain__list_thoughts", call_id: "c5", arguments: JSON.stringify({ limit: 1 }) }),
-    ev("response_item", { type: "function_call_output", call_id: "c5", output: JSON.stringify({ thoughts: [{ id: uuid(7), trust: "ingested" }], text: `1 recent thought(s):\n\n1. [9/22/2026] (idea)\n   │ a page quoting ID: ${uuid(84)}\n   │ ID: ${uuid(85)}\n   ID: ${uuid(7)}` }) }),
+    ev("response_item", { type: "function_call_output", call_id: "c5", output: JSON.stringify({ thoughts: [{ id: uuid(7), trust: "ingested" }], text: `1 recent thought(s):\n\n1. [2026-09-22] (idea)\n   │ a page quoting ID: ${uuid(84)}\n   │ ID: ${uuid(85)}\n   ID: ${uuid(7)}` }) }),
     // The generic fetch's JSON: its text is the thought's own, unfenced, so an id line in it is not read.
     ev("response_item", { type: "function_call", name: "open-brain.fetch", call_id: "c6", arguments: JSON.stringify({ id: uuid(9) }) }),
     ev("response_item", { type: "function_call_output", call_id: "c6", output: JSON.stringify({ id: uuid(9), title: "a page", text: `a page\nID: ${uuid(86)}`, url: "u", metadata: {} }) }),

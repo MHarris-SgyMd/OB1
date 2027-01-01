@@ -53,7 +53,7 @@ import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
-import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, NO_AGENT_CAUSE, partBlock, partsCount, partWriterWhy, reviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalReasonLabel, proposalVerdictWords, proposalWriterLine, sideName, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { describeHolder, leaseHolders } from "./lease.ts";
 import { type Writer } from "./cli.ts";
 import { printFailures } from "./claim-loop.ts";
@@ -178,13 +178,27 @@ export const lineageLine = (p: Listed) =>
  */
 export const sideLines = (label: "newer" | "older", s: ProposalSide, at: Stamp) => {
   const notice = s.writer ? ingestedNotice({ trust: s.writer.trust }) : null;
-  const head = `     ${label} [${day(at)}]${s.edited ? " EDITED SINCE JUDGED" : ""}`;
+  // The side's letter beside its name, as the tool's reply says it (sideName, SMD-5237): the reason names the
+  // thoughts by the letters the judge was asked about.
+  const head = `     ${sideName(label)} [${day(at)}]${s.edited ? " EDITED SINCE JUDGED" : ""}`;
   return `${notice ? `${head} ${notice}\n        text: ${snippet(s.content)}` : `${head} ${snippet(s.content)}`}\n        ID: ${s.id}` +
     (s.writer ? `\n        ${proposalWriterLine(s.writer)}` : "") +
     (s.supersededBy ? `\n        ${supersededLine(s.supersededBy)}` : "") +
     (s.lapses.length ? `\n        ${lapsesLine(s.lapses, s.id)}` : "") +
     (s.walkCapped ? `\n        ${walkCappedLine()}` : "");
 };
+/**
+ * A row's reason and its two sides, as --list prints them under the row's head line (SMD-4849): the reason behind its
+ * label (SMD-2533: so a reason reading `ID: <uuid>` starts no line of its own), then the newer side and the older.
+ * The judge writes its reason after reading both thoughts and may repeat either, and the reason stands above both
+ * sides, so where a side is outside text the label says so before the reason (render.ts's proposalReasonLabel, the
+ * reply's and a settled part's words), each side's own notice staying on its line. `reason` is the row's, cleaned.
+ */
+export const pairLines = (reason: string, p: { older: ProposalSide; newer: ProposalSide }, at: { older: Stamp; newer: Stamp }): string[] => [
+  ...(reason ? [`     ${proposalReasonLabel(p)}: ${reason}`] : []),
+  sideLines("newer", p.newer, at.newer),
+  sideLines("older", p.older, at.older),
+];
 /** SMD-2707: the row's WRITER line — the flags, and while the row is the reviewer's, the accept it takes (the reply's words). */
 export const writerFlagLine = (status: string, flags: StandingFlag[], p: { older: ProposalSide; newer: ProposalSide }) =>
   `     writer: ${writerFlagsText(flags, p)}${status === "pending" || status === "stale" ? writerFlagAdvice(flags) : ""}`;
@@ -199,10 +213,9 @@ export const snippet = (s: string, n = 160) => snipText(s, n);
 // 1970-01-01 on a NULL created_at and THREW on an infinity-dated one, taking
 // the whole listing down.
 export const day = (d: Stamp) => isoDay(d) ?? "undated";
-export const verdictPhrase = (v: string) =>
-  v === "newer_supersedes_older" ? "the NEWER thought supersedes the older"
-  : v === "older_supersedes_newer" ? "the OLDER thought supersedes the newer"
-  : "one is out of date, which not stated";
+// A verdict in the replies' one table's words, the side in capitals, and one outside the store's three said to be a
+// verdict this server does not know (SMD-4826: an else-chain here read any other word as the conflict with no direction).
+export const verdictPhrase = (v: unknown) => proposalVerdictWords(v, true);
 
 export const SHORT_OF_114 = "this brain is short of migration 114 (cd db && bun migrate.ts --url <url>)";
 // SMD-2608: a decided row's reviewer is said by render.ts's reviewerText, the replies' sentence, in its form for a
@@ -291,11 +304,10 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
     // SMD-2533: a note cleaned to nothing prints nothing, as the reply's does.
     const note = p.review_note ? snippet(p.review_note, PROPOSAL_TEXT_MAX) : "";
     out(`  ${i + 1}. [${Number(p.confidence).toFixed(2)}] ${verdictPhrase(p.verdict)}${p.lineage ? "  LINEAGE PAIR" : ""}${flags.length ? "  WRITER" : ""}${p.status !== "pending" ? `  (${p.status}${p.status === "stale" ? ` — ${staleStandingText(standing.get(p.id) ?? { s: "waiting", keys: [] }, JOB)}` : ""}${p.reviewed_at ? ` ${day(p.reviewed_at)}` : ""}${stoodSide(np) ? `, the ${stoodSide(np)} side standing` : ""}${note ? `: ${note}` : ""})` : ""}`);
-    // SMD-2533: behind its label, so a reason reading `ID: <uuid>` starts no line of its own.
+    // SMD-2533: behind its label, so a reason reading `ID: <uuid>` starts no line of its own; SMD-4849: a label that
+    // says, before the reason, where a side it may repeat is outside text (pairLines).
     const reason = p.reason ? snippet(p.reason, PROPOSAL_TEXT_MAX) : "";
-    if (reason) out(`     reason: ${reason}`);
-    out(sideLines("newer", np.newer, p.newer_created_at));
-    out(sideLines("older", np.older, p.older_created_at));
+    for (const line of pairLines(reason, np, { older: p.older_created_at, newer: p.newer_created_at })) out(line);
     // The key through the replies' cleaner: a recorded one holding a newline starts no line of its own (review pass 2).
     out(`     proposal ${p.id}  cosine ${p.similarity === null ? "?" : Number(p.similarity).toFixed(3)}  judged by ${judgeKeyText(p.judge_key)} on ${day(p.judged_at)}`);
     // The row's reviewer as the tool's listing gives it (listedReviewer), so the two print one row in the same words (SMD-4825).
@@ -347,7 +359,9 @@ export async function printParts(ctx: ReviewContext, word: PartSelectionWord): P
     out(PARTS_AFTER ? `  no more ${what} past this cursor — the listing ends here` : `  no ${what}`);
     return;
   }
-  out(`  ${page.parts.length} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first${page.remaining > 0 ? ` — the first ${page.parts.length} of ${page.parts.length + page.remaining}` : ""}. ${PARTS_ARE}:\n`);
+  // The page's count and, where more follow, the listing's total from the page's first on, as the tool's reply says
+  // them (partsCount, SMD-5237: "3 of 83 pending settled part(s)"; until then this line ended "— the first 3 of 83").
+  out(`  ${partsCount(page.parts.length, page.remaining)} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}:\n`);
   // What WAITS means, once a page that shows a waiting part, as the tool's reply says it.
   if (page.parts.some(partWaits)) out(`  ${PARTS_WAIT_KEY}`);
   page.parts.forEach((p, i) => out(`${partBlock(p, i + 1, { indent: "  ", day })}\n`));
