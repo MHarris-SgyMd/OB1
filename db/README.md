@@ -87,9 +87,13 @@ once it takes it, as another run may have made that write and let the lock go
 meanwhile. A `--dry-run` takes no lock and writes nothing, the ledger
 included (SMD-2291): where there is no `schema_migrations` it takes every
 migration as pending and makes none, so a dry run against a database you are
-only inspecting leaves it as it was. It needs `USAGE` on `public` and `SELECT`
-on the ledger where there is one, and no `CREATE`; a role without either is
-refused by name. What else it runs is the session's own — `SET lock_timeout`
+only inspecting leaves it as it was. It needs no `CREATE`. It needs `USAGE` on
+`public` and `SELECT` on the ledger where there is one, and a role without
+either is refused by name; `TEMP` on the database where 021 is pending (an
+empty database included), reported as the run's own refusal with its `GRANT`;
+and, for a plugin `OB1_PLUGINS` names, `SELECT` on `plugin_migrations` where
+there is one, which is not checked first, so a role without it fails on the
+read. What else it runs is the session's own — `SET lock_timeout`
 and its `search_path` — and goes with the connection. Where 096 cannot
 take PUBLIC's grant on `pg_stat_statements` back (this role does not own the
 views), each run tries again, and so takes the lock, warning or noting each time

@@ -9606,11 +9606,13 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
     let noUsage: { code: number; out: string };
     let granted2: { code: number; out: string } | undefined;
     let noUsageGrant: { code: number; out: string } | undefined;
+    let noUsageDry: { code: number; out: string } | undefined;
     let noUsageLedger = "", grantedLedger = "";
     try {
       await admin.unsafe("DROP ROLE IF EXISTS tu_nousage; CREATE ROLE tu_nousage LOGIN PASSWORD 'nousage'; DROP ROLE IF EXISTS tu_granted; CREATE ROLE tu_granted; REVOKE USAGE ON SCHEMA public FROM PUBLIC");
       noUsage = await runMigrator(asNoUsage, MIGRATOR_ENV);
       noUsageGrant = await runMigrator(asNoUsage, MIGRATOR_ENV, "--grant", "tu_granted");
+      noUsageDry = await runMigrator(asNoUsage, MIGRATOR_ENV, "--dry-run");
       noUsageLedger = await schemasOf("schema_migrations");
       const printed = /GRANT USAGE, CREATE ON SCHEMA public TO \S+;/.exec(noUsage.out)?.[0];
       if (printed) {
@@ -9627,6 +9629,10 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
            `a role without USAGE on public: refused, naming the database's owner, the GRANT and what each extension needs, and no ledger created anywhere (exit ${noUsage.code})`);
     assert(!!noUsageGrant && noUsageGrant.code === 2 && /Run --grant as the objects' owner — the role that ran the migrations — or a superuser\./.test(noUsageGrant.out) && !/GRANT USAGE, CREATE/.test(noUsageGrant.out),
            `…and --grant as that role is refused in its own words: run it as the objects' owner (exit ${noUsageGrant?.code})`);
+    // A dry run needs USAGE and no CREATE (SMD-2291): its refusal names USAGE alone.
+    assert(!!noUsageDry && noUsageDry.code === 2 && /Refused: role tu_nousage has no USAGE on schema public, so Postgres leaves public off its search_path, and --dry-run reads the brain there\./.test(noUsageDry.out)
+             && /GRANT USAGE ON SCHEMA public TO tu_nousage;/.test(noUsageDry.out) && /no CREATE \(SMD-2291\)\. Nothing was changed\./.test(noUsageDry.out) && !/USAGE, CREATE/.test(noUsageDry.out),
+           `…and --dry-run as that role is refused naming GRANT USAGE alone, no CREATE (exit ${noUsageDry?.code})`);
     // Exit 0 and no FAILED line: 096 met pg_stat_statements an earlier superuser run left confined here, and failed this run (SMD-1849 PR 3b review pass 2), which a check of 001 alone passed.
     assert(!!granted2 && granted2.code === 0 && !/Refused|FAILED/.test(granted2.out) && /001_\S+\s+applied/.test(granted2.out) && grantedLedger === "public",
            `…and the GRANT, run as printed, puts public back on the role's path, and it builds there (${granted2 ? granted2.out.split("\n").find((l) => /FAILED|Refused/.test(l))?.trim() ?? "no failure line" : "no GRANT printed"})`);

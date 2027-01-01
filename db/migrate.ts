@@ -80,8 +80,12 @@
  * reads is the session's own and goes with the connection: SET lock_timeout,
  * and search_path through set_config(…, false) — public put first
  * (pinPublicFirst), pgvector's schema added (alignVectorSearchPath). So it
- * needs USAGE on public and SELECT on the ledger where there is one, and no
- * CREATE; without either it is refused by name. Before, the ledger's CREATE
+ * needs no CREATE. It needs USAGE on public and SELECT on the ledger where
+ * there is one, and is refused by name without either; TEMP on the database
+ * where 021 is pending, an empty database included, which it reports as the
+ * live run's refusal, naming the GRANT; and, for a plugin OB1_PLUGINS names,
+ * SELECT on plugin_migrations where there is one, which is not checked first:
+ * a role without it fails on the read. Before, the ledger's CREATE
  * ran under it too, leaving an empty ledger on a database only inspected, and
  * refusing a role without CREATE on public even over an adopted brain.
  * --grant --dry-run returns before the ledger is reached: it prints the

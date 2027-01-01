@@ -768,7 +768,7 @@ else {
   const afterOffPath = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: offPathUrl });
   assert(schemaThereRow.test(afterOffPath.out),
          "…and reads it so even with public off the role's search_path — the probe finds public.thoughts by pg_class (SMD-2237)");
-  // An empty ledger beside the schema — a dry run's, or a CREATE by hand — is
+  // An empty ledger beside the schema — a CREATE by hand (a dry run's, until SMD-2291) — is
   // the same brain: it warns and names --reapply, never "recording none" as
   // ok (SMD-3325 review pass 3). With a plugin named, the remedy says the
   // plain run --reapply leaves its migrations to.
