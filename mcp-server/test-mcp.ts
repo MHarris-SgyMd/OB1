@@ -4774,7 +4774,9 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         const keptPart = await pass.run();
         oddly = null;
         const keptPartSeen = await grantsOnRoute();
-        // The gauge's seconds, the time still open: read, and read again with the row's clock half a second on.
+        // The gauge's seconds, the time still open: read, and read again with the row's clock half a second on. The
+        // difference is read as more than 0.49 and not as 0.5 or more: two readings either side of a power of two can
+        // differ by a hair under 0.5 in floating point. A reading made whole differs by 0 or 1, either way outside.
         const keptS = pass.grantsUnansweredS();
         skew += 500;
         const keptHalfOn = pass.grantsUnansweredS() - keptS;
@@ -4791,7 +4793,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           `…a minute on, a pass with no answer: \`unanswered_since\` is that pass's start, and not the answer before it, which \`answered\` keeps; and the gauge reads 0 to 3 s from that start, and not the minute since the answer; the one line the time's (${keptSaid})`);
         assert(same(keptPart.grants, { asked: 2, answered: 1 }) && partAt >= keptFrom[2] && partAt <= keptFrom[2] + 3_000 && keptPartSeen?.unanswered_since === keptNoneSeen?.unanswered_since,
           `…half a minute on, a pass answered in part within that time: \`answered\` moves to that pass, at most 3 s after its start, though no whole answer has come since the time opened; and the time stays open from where it was (${keptSaid})`);
-        assert(keptS >= 30 && keptS <= 34 && keptHalfOn >= 0.5 && keptHalfOn < 0.9,
+        assert(keptS >= 30 && keptS <= 34 && keptHalfOn > 0.49 && keptHalfOn < 0.9,
           `…and the gauge's seconds are not made whole: 30 to 34 from the time's start, and half a second more with the row's clock half a second on (${keptSaid})`);
 
         // The grants remembered have a bound, and the grant told longest ago is forgotten first.
