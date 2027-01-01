@@ -4857,6 +4857,55 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           `three grants where a question takes two are asked of in two requests; one with no answer leaves its grant's stream held, said as one of two, and the other's two ended; the pass after asks of the one left, and ends it; and the lines of the time with no answer name no grant, listed at that pass or not; keyed /health has the second question as both answered and with a time open after the pass answered in part, and with none open after the next; and the held streams that name a grant are counted three, one and none (${JSON.stringify(partRun)}; ${JSON.stringify(partSaid)}; ${JSON.stringify(wholeRun)}; ${JSON.stringify(partSeen)}; ${JSON.stringify(partGranted)})`);
         onList.clear();
 
+        // The second question's times on keyed /health and its gauge's seconds, by the row's clock (SMD-5371): a pass
+        // answered whole that takes 10 s; a minute on, a pass with no answer, which opens a time; half a minute on, a
+        // pass answered in part within it; and the gauge read, and read again half a second on. Two streams that name
+        // a grant, neither listed, and a question that takes one grant, so that each pass makes two requests.
+        skew += LISTED_GRANT_REMEMBERED_MS + 1_000;
+        const timed = [await opening({ token: g1 }, "listen:timed1"), await opening({ token: g2 }, "listen:timed2")];
+        pass = passOver({ grantsARequest: 1 });
+        passSaid.length = 0;
+        const keptFrom = [passNow()];
+        // The first request takes 10 s by the row's clock before the route answers it; the second goes straight there.
+        oddly = (req) => { oddly = null; skew += 10_000; return fetch(req); };
+        const keptWhole = await pass.run();
+        oddly = null;
+        const keptWholeSeen = await grantsOnRoute();
+        skew += 60_000;
+        keptFrom.push(passNow());
+        oddly = () => json({ error: "temporarily_unavailable" }, 503);
+        const keptNone = await pass.run();
+        oddly = null;
+        const [keptNoneSeen, keptNoneS] = [await grantsOnRoute(), pass.grantsUnansweredS()];
+        skew += 30_000;
+        keptFrom.push(passNow());
+        let keptAsked = 0;
+        oddly = (req) => (++keptAsked === 2 ? json({ error: "temporarily_unavailable" }, 503) : fetch(req));
+        const keptPart = await pass.run();
+        oddly = null;
+        const keptPartSeen = await grantsOnRoute();
+        // The gauge's seconds, the time still open: read, and read again with the row's clock half a second on. The
+        // difference is read as more than 0.49 and not as 0.5 or more: two readings either side of a power of two can
+        // differ by a hair under 0.5 in floating point. A reading made whole differs by 0 or 1, either way outside.
+        const keptS = pass.grantsUnansweredS();
+        skew += 500;
+        const keptHalfOn = pass.grantsUnansweredS() - keptS;
+        const keptStates = statesSaid();
+        for (const stream of timed) await stream.close();
+        await until(() => passStreams.count === 0);
+        const msOf = (at: string | null | undefined) => Date.parse(at ?? "");
+        const [wholeAt, noneSince, partAt] = [msOf(keptWholeSeen?.answered), msOf(keptNoneSeen?.unanswered_since), msOf(keptPartSeen?.answered)];
+        const keptSaid = `${JSON.stringify([keptWhole.grants, keptNone.grants, keptPart.grants])}; ${JSON.stringify([keptWholeSeen, keptNoneSeen, keptPartSeen])}; from ${JSON.stringify(keptFrom)}; ${keptNoneS} s, ${keptS} s and ${keptHalfOn} s more; ${JSON.stringify(keptStates)}`;
+        assert(same(keptWhole.grants, { asked: 2, answered: 2 }) && keptWholeSeen?.unanswered_since === null && wholeAt >= keptFrom[0] + 10_000 && wholeAt <= keptFrom[0] + 13_000,
+          `a pass of the second question answered whole, its answer taking 10 s by the row's clock: keyed /health's \`answered\` is the pass's end, 10 to 13 s after its start, and not its start (${keptSaid})`);
+        assert(same(keptNone.grants, { asked: 2, answered: 0 }) && keptNoneSeen?.answered === keptWholeSeen?.answered && noneSince >= keptFrom[1] && noneSince <= keptFrom[1] + 3_000 && keptNoneS >= 0 && keptNoneS <= 3
+          && same(keptStates, ["grants_unanswered"]),
+          `…a minute on, a pass with no answer: \`unanswered_since\` is that pass's start, and not the answer before it, which \`answered\` keeps; and the gauge reads 0 to 3 s from that start, and not the minute since the answer; the one line the time's (${keptSaid})`);
+        assert(same(keptPart.grants, { asked: 2, answered: 1 }) && partAt >= keptFrom[2] && partAt <= keptFrom[2] + 3_000 && keptPartSeen?.unanswered_since === keptNoneSeen?.unanswered_since,
+          `…half a minute on, a pass answered in part within that time: \`answered\` moves to that pass, at most 3 s after its start, though no whole answer has come since the time opened; and the time stays open from where it was (${keptSaid})`);
+        assert(keptS >= 30 && keptS <= 34 && keptHalfOn > 0.49 && keptHalfOn < 0.9,
+          `…and the gauge's seconds are not made whole: 30 to 34 from the time's start, and half a second more with the row's clock half a second on (${keptSaid})`);
+
         // The grants remembered have a bound, and the grant told longest ago is forgotten first.
         skew += LISTED_GRANT_REMEMBERED_MS + 1_000;
         pass = passOver({ grantsRemembered: 2 });
@@ -4877,18 +4926,28 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         pass = passOver();
         passSaid.length = 0;
         const pStop = await opening({ token: g1 }, "listen:stop");
+        // A pass answered before the stop, its grant not yet listed, and the row's clock a second on: what the pass
+        // then says of the second question is that pass's, and the answer that comes once the drain has ended leaves
+        // it so, `answered` too (SMD-5371). Keyed /health answers nothing then; this is what it would say. The read
+        // of keyed /health made after the pass before is let finish first, so that the drain's end does not cut it.
+        await pass.run();
+        const beforeStopSeen = passStreams.passed()?.grants;
+        await until(() => healthsReading === 0);
+        skew += 1_000;
         onList.add(G1);
         oddly = (req) => { passStop.drainEnded = true; return fetch(req); };
         const duringStop = await pass.run();
         oddly = null;
+        const duringStopSeen = passStreams.passed()?.grants;
         routeSaw.length = 0;
         const afterStop = await pass.run();
         const stopped = [passStreams.listed(G1), passStreams.count, routeSaw.length, passSaid.length];
         passStop.drainEnded = false;
         const afterwards = await pass.run();
         await pStop.read(500);
-        assert(same(duringStop, { asked: 1, answered: 1, ended: 0, grants: { asked: 1, answered: 1 } }) && same(afterStop, { asked: 0, answered: 0, ended: 0, grants: { asked: 0, answered: 0 } }) && same(stopped, [false, 1, 0, 0]) && afterwards.ended === 1,
-          `an answer of the second question that comes once the stop's drain has ended ends nothing and is not kept, and no pass is made after it: the streams are the stop's (${JSON.stringify(duringStop)}; ${JSON.stringify(afterStop)}; ${stopped})`);
+        assert(same(duringStop, { asked: 1, answered: 1, ended: 0, grants: { asked: 1, answered: 1 } }) && same(afterStop, { asked: 0, answered: 0, ended: 0, grants: { asked: 0, answered: 0 } }) && same(stopped, [false, 1, 0, 0]) && afterwards.ended === 1
+          && typeof beforeStopSeen?.answered === "string" && beforeStopSeen.unanswered_since === null && same(duringStopSeen, beforeStopSeen),
+          `an answer of the second question that comes once the stop's drain has ended ends nothing and is not kept, \`answered\` staying that of the pass before, and no pass is made after it: the streams are the stop's (${JSON.stringify(duringStop)}; ${JSON.stringify(afterStop)}; ${stopped}; ${JSON.stringify([beforeStopSeen, duringStopSeen])})`);
         onList.clear();
 
         // A stream opened under a token that named no grant (the maintainer's answer of 2026-12-08): ended once that
