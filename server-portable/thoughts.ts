@@ -12,6 +12,8 @@
  * which is what lets this file be tested without one.
  */
 
+import { isoDay } from "./store.ts";
+
 /**
  * The `type` field is a closed set, but only the prompt says so — nothing enforced
  * it, so a model free to invent one did. Observed for real: llama3.2 returned
@@ -71,16 +73,20 @@ export function normaliseType(raw: unknown): { type: string; raw?: string } {
  * text. `new Date()` renders both the sentinels and null as "Invalid Date" or
  * "1/1/1970", so nothing in the tools should call it on a raw column again:
  *   - null / undefined → null (the caller shows the date as absent);
- *   - a parseable timestamp → the locale date;
+ *   - a parseable timestamp → its day in UTC, `YYYY-MM-DD` (store.ts `isoDay`);
  *   - anything else (infinity, -infinity, a no-ISO-form date) → its own text.
+ * SMD-5309: the day was the locale date, in the server's zone (`12/14/2026`,
+ * `12/15/2026` under Pacific/Auckland for the same instant), so one reply gave
+ * a day beside a full ISO time that could name another date, and the CLI
+ * (db/consolidate-review.ts `day`, through `isoDay`) printed the same row as
+ * `2026-12-14`. Now both print the date part of the instant's ISO form.
  */
 export function displayDate(v: string | null | undefined): string | null {
   // "" is unreachable from a timestamptz column, but returning null for it keeps
   // the caller's two idioms — `?? "Daemonic Brain"/"undated"` and
   // `captured ? … : []` — consistent, since "" is falsy but not nullish.
   if (v == null || v === "") return null;
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? v : d.toLocaleDateString();
+  return isoDay(v);
 }
 
 export function thoughtTitle(content: string, createdAt?: string | null): string {
