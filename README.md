@@ -132,7 +132,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full details. The short version:
 - **Extensions** are curated — discuss with the maintainer before submitting
 - **Primitives** should be referenced by 2+ extensions to justify extraction
 - **Recipes, schemas, integrations, and skills** are open for community contributions
-- Every PR runs Brain Checks ([`.github/workflows/brain-checks.yml`](.github/workflows/brain-checks.yml)): the suites, the typechecks, the consistency checker (`scripts/check-consistency.ts`, which reads structure, metadata, secrets and SQL safety among its checks), commitlint and actionlint
+- Every PR runs Brain Checks ([`.github/workflows/brain-checks.yml`](.github/workflows/brain-checks.yml)): the suites, the typechecks, the consistency checker (`scripts/check-consistency.ts`, which reads a contribution's folder, its `metadata.json` against the schema, its links and its SQL's safety among its checks), commitlint and actionlint
 - Once Brain Checks passes, the maintainer reviews the PR for quality and clarity
 - Your contribution needs a README with real instructions and a `metadata.json` with structured info
 
