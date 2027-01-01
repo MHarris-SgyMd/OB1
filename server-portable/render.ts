@@ -87,7 +87,8 @@ import type { CapturedWindow, EditedWindow } from "./core/windows.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
 import { PART_REVIEW_MISSING } from "./part-review.ts";
-import { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } from "./store.ts";
+import { PROPOSAL_STATUS_WORDS } from "./store.ts";
+import { PROPOSAL_VERDICT_SAID, proposalVerdictOf, proposalVerdictSaid, proposalVerdictWords, VERDICT_UNKNOWN_WORDS } from "./proposal-verdict.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
 /** A tool's reply: the text a model reads and the typed answer a program reads (SMD-1978's `structuredContent`, now every tool's). */
@@ -140,6 +141,26 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const FINGERPRINT = /^[0-9a-f]{64}$/i;
 
 /**
+ * A listing's cursor as the listing's own picker vouches for it (SMD-4829), where its value is picked: the string the
+ * core made, whole (one with white space around it is none: SMD-2995's review pass 2), which the listing's own parser
+ * reads, so it holds tokens, a pass key, a timestamp's text, numbers and uuids, and no sentence. The guard passes it as
+ * the string it is. The guard knew a cursor by a chain of every listing's parser, kept by hand beside them, and nulled
+ * one none of them read: `cursor: null` is the value's own word for "no page follows", so a listing whose parser nobody
+ * added there would have answered it while its text printed the cursor, and a program paging by the value stopped after
+ * one page with no error (the sixth review of OB1 PR 896, its run with the settled parts' parser taken out). A cursor
+ * a picker hands over unvouched is held as any id is, to a uuid (thought_changes' is one), and test-server's row over
+ * every tool that takes an `after` fails a listing whose cursor does not reach its value.
+ */
+class VouchedCursor {
+  readonly text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+const vouchedCursor = (cursor: string | null, parse: (raw: string) => unknown): VouchedCursor | null =>
+  typeof cursor === "string" && cursor === cursor.trim() && parse(cursor) !== null ? new VouchedCursor(cursor) : null;
+
+/**
  * The rule at the chokepoint (review pass 6): every string a picker hands over
  * is held to the shape its field's name promises — a time, a uuid, or one enum
  * token — and any other string becomes null. A picker that lists a field whose
@@ -148,10 +169,9 @@ const FINGERPRINT = /^[0-9a-f]{64}$/i;
  * cannot carry a sentence through: the guard reads the value, not the type.
  */
 function guard(v: unknown, key = ""): unknown {
-  // list_thoughts' cursor (SMD-2995): not a uuid, but held to its own shape, which carries no sentence.
-  // list_supersession_proposals' (SMD-3249) likewise: a tag, its selection's tokens and pass key, a confidence, a
-  // timestamp's text and a uuid.
-  if (typeof v === "string" && key === "cursor" && v === v.trim() && (parseListCursor(v) || parseProposalCursor(v) || parsePartsCursor(v) || parseThreadCursor(v) || parseRelationsCursor(v) || parseThoughtEntitiesCursor(v) || parseEntityCursor(v) || parseEntitiesCursor(v))) return v;
+  // A listing's cursor (SMD-2995, SMD-3249): not a uuid, but held to its own listing's shape, which carries no
+  // sentence, by the picker that vouched for it (vouchedCursor, SMD-4829).
+  if (v instanceof VouchedCursor) return v.text;
   // A proposal's pass (SMD-3248): held to pass-key.ts's one rule — one token, no space, so no sentence — the rule the
   // input took it by (review pass 4: a full-shape guard nulled keys the input admitted).
   if (typeof v === "string" && key === "judgeKey") return PASS_KEY_CHARS.test(v) ? v : null;
@@ -802,7 +822,7 @@ const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
   thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...notValidField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
-  cursor: v.cursor,
+  cursor: vouchedCursor(v.cursor, parseListCursor),
   ...unreviewedReadField(f),
   ...leftOutField(v),
   ...validAtField(v),
@@ -815,7 +835,7 @@ const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
 const safeProposals: Safe<ProposalsResult> = (v) => ({
   status: v.status, ...(v.lineage === undefined ? {} : { lineage: v.lineage }), ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
   // SMD-3249: the next page's `after` (null once no more follow), how many follow this page, and whether it followed a cursor.
-  cursor: v.cursor, remaining: v.remaining, pastCursor: v.pastCursor,
+  cursor: vouchedCursor(v.cursor, parseProposalCursor), remaining: v.remaining, pastCursor: v.pastCursor,
   proposals: v.proposals.map((p) => ({
     id: p.id, status: p.status, verdict: p.verdict, confidence: p.confidence, similarity: p.similarity,
     // SMD-3248: the judge key names a pass and its models — no writer, so SMD-2707's rule (writers' names in the text) does not hold it back.
@@ -1106,27 +1126,9 @@ export function headShown(head: string, more: boolean): string {
   return `${ownMarks(cut)}${cut !== t || more ? "…" : ""}`;
 }
 
-// Keyed by the store's list, so a verdict added there fails the typecheck until it is worded here. The typecheck
-// reaches this table and no further (review pass 6: this read as if it held every wording). The proposals' listing
-// below, db/consolidate.ts --list and db/board-findings.ts each word a verdict by an else-chain of their own, where
-// a word they do not know still reads as the conflict with no direction: one table for them all is SMD-4826.
-const WHOLE_VERDICT_WORDS: Record<(typeof PROPOSAL_VERDICT_WORDS)[number], string> = {
-  newer_supersedes_older: "the newer thought supersedes the older",
-  older_supersedes_newer: "the older thought supersedes the newer",
-  conflict_undirected: "one is out of date, which not stated",
-};
-/**
- * A whole-thought proposal's verdict in words, inside a sentence: the proposals' listing's three, in lower case (that
- * listing names the side in capitals, and adds what an accept of the third needs). One this server does not know is
- * said to be that (SMD-4446 PR 3a-2, review pass 5: the third wording was the else branch, so any other word read as
- * the conflict with no direction, beside a null verdict in the value). The word is taken by the value's own picker
- * (review pass 6: asked as a key of the table, a list of one known word read as that word here and as no verdict in
- * the value).
- */
-const wholeVerdictWords = (v: unknown): string => {
-  const known = oneOf(PROPOSAL_VERDICT_WORDS, v);
-  return known === null ? "a verdict this server does not know" : WHOLE_VERDICT_WORDS[known];
-};
+// A whole-thought proposal's verdict in words: proposal-verdict.ts's one table (SMD-4826), a module of its own since
+// db/board-findings.ts reads it too, and board-sync, which loads that, must not load the plugins this file's imports reach.
+export { PROPOSAL_VERDICT_SAID, proposalVerdictSaid, proposalVerdictWords, VERDICT_UNKNOWN_WORDS };
 
 /**
  * Whether a part waits for the pass: undecided, and stale or at a text that has moved since it was judged. Undecided
@@ -1218,7 +1220,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
   const settleNote = w?.byPass && typeof w.note === "string" ? ownMarks(snipText(w.note, PROPOSAL_TEXT_MAX)) : "";
   const wholeSays = !w ? ""
     : w.byPass ? "rejected by the pass's own settle, which no reviewer decided"
-    : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${wholeVerdictWords(w.verdict)})`}`;
+    : `${snipText(w.status, 20)}${stood ? `, the ${stood} thought standing` : ` (${proposalVerdictWords(w.verdict)})`}`;
   return [
     // The status on one line and cut, and the group's words by the words' own keys (review pass 2 of PR 3a-2, which
     // hands this block a value off the wire: a status holding a line break started a line of its own, and a group
@@ -1984,7 +1986,7 @@ const anyStale = (data: readonly { relations?: readonly RelationShown[] | null }
 /** An other thought's title as fetch and the relations read quote it: an outside text's marked so, outside the quote (review pass 1). */
 const relatedTitle = (r: RelationShown) => `${r.other.trust === "ingested" ? "[ingested] " : ""}${JSON.stringify(oneLine(r.other.title ?? ""))}`;
 /** relations: the thought, the word asked for, the count and cursor, and each relation's typed fields — no title. */
-const safeRelations: Safe<RelationsResult> = (v) => ({ id: v.id, relation: v.relation, total: v.total, cursor: v.cursor, relations: relationsField(v.relations) });
+const safeRelations: Safe<RelationsResult> = (v) => ({ id: v.id, relation: v.relation, total: v.total, cursor: vouchedCursor(v.cursor, parseRelationsCursor), relations: relationsField(v.relations) });
 
 export function renderRelations(o: Outcome<RelationsResult>): Reply {
   return render(o, ({ id, relation, total, relations, cursor }) => {
@@ -2014,7 +2016,7 @@ const mentionMarks = (m: { role: string | null; confidence: number; extractionKe
   `${m.role ?? "plain mention"}; confidence ${m.confidence.toFixed(2)}; recorded by ${judgeKeyText(m.extractionKey)}`;
 /** thought_entities: the thought, its superseding thought, the count and cursor, each entity's typed fields — no name. */
 const safeThoughtEntities: Safe<ThoughtEntitiesResult> = (v) => ({
-  id: v.id, trust: v.trust, supersededBy: v.supersededBy, total: v.total, cursor: v.cursor,
+  id: v.id, trust: v.trust, supersededBy: v.supersededBy, total: v.total, cursor: vouchedCursor(v.cursor, parseThoughtEntitiesCursor),
   entities: v.entities.map((e) => ({ id: e.id, type: e.type, role: e.role, confidence: e.confidence, extractionKey: e.extractionKey, extractedAt: e.extractedAt })),
 });
 
@@ -2045,7 +2047,7 @@ const neighbourSaid = (n: EntityNeighbour) => {
 /** entity: the entity's typed fields (no name, no alias), the filters, counts and cursor, each thought's and neighbour's typed fields — no title, no name. */
 const safeEntity: Safe<EntityResult> = (v) => ({
   entity: { id: v.entity.id, type: v.entity.type, firstSeenAt: v.entity.firstSeenAt, lastSeenAt: v.entity.lastSeenAt },
-  role: v.role, extractionKey: v.extractionKey, total: v.total, cursor: v.cursor,
+  role: v.role, extractionKey: v.extractionKey, total: v.total, cursor: vouchedCursor(v.cursor, parseEntityCursor),
   thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, trust: t.trust, supersededBy: t.supersededBy, role: t.role, confidence: t.confidence, extractionKey: t.extractionKey })),
   neighbours: v.neighbours.map((n) => ({ id: n.id, type: n.type, relation: n.relation, direction: n.direction, support: n.support, confidence: n.confidence })),
   neighboursTotal: v.neighboursTotal,
@@ -2090,7 +2092,7 @@ const keyHint = (extractionKey: string | null) => extractionKey !== null && !/^(
   ? " A pass's key reads extract:<model>@p<prompt> for the extraction, or source:<system> and source:api:<source> for a statement — source:api:gmail for what a caller recorded under the source gmail (record_thought_mentions' reply names its key)." : "";
 /** list_entities: the selection, the cursor and whether the page stopped short, each entity's typed fields and count — no name, and not the name asked. */
 const safeListEntities: Safe<EntityListResult> = (v) => ({
-  nameMatched: v.nameMatched, type: v.type, role: v.role, extractionKey: v.extractionKey, minMentions: v.minMentions, order: v.order, cursor: v.cursor, partial: v.partial,
+  nameMatched: v.nameMatched, type: v.type, role: v.role, extractionKey: v.extractionKey, minMentions: v.minMentions, order: v.order, cursor: vouchedCursor(v.cursor, parseEntitiesCursor), partial: v.partial,
   entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt, mentions: e.mentions })),
 });
 
@@ -2188,7 +2190,7 @@ function shapedKey(key: string): boolean {
 const safeThread: Safe<ThreadResult> = (v) => ({
   id: v.id,
   threads: v.threads.map((t) => ({
-    key: shapedKey(t.key) ? t.key : null, total: t.total, place: t.place, earlier: t.earlier, cursor: t.cursor,
+    key: shapedKey(t.key) ? t.key : null, total: t.total, place: t.place, earlier: t.earlier, cursor: vouchedCursor(t.cursor, parseThreadCursor),
     members: t.members.map((m) => ({ id: m.id, trust: m.trust, created_at: m.created_at, place: m.place, supersededBy: m.supersededBy, ticket: m.ticket ? { issue: m.ticket.issue, statusType: m.ticket.statusType } : null })),
     linked: t.linked.map((l) => ({ key: l.key, relation: l.relation, total: l.total })), linkedMore: t.linkedMore,
   })),
@@ -2308,10 +2310,10 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
     // Thought content and the judge's reason are untrusted text; snipText
     // is the one cleaner every reply quotes a thought through.
     const snip = (c: string) => snipText(c, 200);
-    const phrase = (v: string) =>
-      v === "newer_supersedes_older" ? "the NEWER thought supersedes the older"
-      : v === "older_supersedes_newer" ? "the OLDER thought supersedes the newer"
-      : "one is out of date, which not stated — accepting needs --direction newer or older";
+    // The verdict in the one table's words, the side in capitals (SMD-4826: an else-chain read any word it did not
+    // know as the conflict with no direction); the conflict adds what its accept needs.
+    const phrase = (v: unknown) =>
+      `${proposalVerdictWords(v, true)}${proposalVerdictSaid(v)?.stands === null ? " — accepting needs --direction newer or older" : ""}`;
     // SMD-2707: each side under its text — the ID line first, as before, then
     // who wrote it (094) and what supersedes it. An ingested side's notice
     // goes before its text (SMD-1724's rule), the text then behind a label
@@ -2402,7 +2404,7 @@ export const PARTS_ARE = "Each is a statement in one thought that the other thou
  */
 const safeParts: Safe<PartsResult> = (v) => ({
   status: v.status, ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
-  cursor: v.cursor, remaining: v.remaining, pastCursor: v.pastCursor,
+  cursor: vouchedCursor(v.cursor, parsePartsCursor), remaining: v.remaining, pastCursor: v.pastCursor,
   parts: v.parts.map((p) => {
     // A side's trust is one of the trust words or null, and what supersedes it an id: neither is a word of a thought.
     const side = (s: PartSide, quoteInText: boolean) => ({ id: s.id, created_at: s.created_at, edited: s.edited, quoteInText, trust: oneOf(TRUST, s.trust), supersededBy: s.supersededBy });
@@ -2417,7 +2419,7 @@ const safeParts: Safe<PartsResult> = (v) => ({
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt, reviewNote: p.reviewNote,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, sideQuote(p, "older").inText), newer: side(p.newer, sideQuote(p, "newer").inText),
-      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(PROPOSAL_VERDICT_WORDS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
+      whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: proposalVerdictOf(p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
       // Who decided: the key's name, whether an agent was recorded, and the kinds.
       reviewer: partReviewerField(p.reviewer),
     };

@@ -1,9 +1,11 @@
 // list_thoughts' cursor (SMD-2995), and list_supersession_proposals' (SMD-3249),
-// on their own: the core makes and reads them, and render.ts's structuredContent
-// guard lets one through by the same rule that reads it — tokens, a pass key, a
-// timestamp's text and a uuid, so no sentence can ride it (review pass 1: the
-// guard took any `cursor` for a uuid and nulled this one, so a program reading
-// structuredContent stopped at page one).
+// on their own: the core makes and reads them, and the listing's own picker in
+// render.ts vouches for its cursor in structuredContent by the same rule that
+// reads it (SMD-4829) — tokens, a pass key, a timestamp's text and a uuid, so no
+// sentence can ride it (review pass 1: the guard took any `cursor` for a uuid and
+// nulled this one, so a program reading structuredContent stopped at page one).
+// A listing added here names its parser in its picker; test-server's row over
+// every tool that takes an `after` fails one whose cursor does not reach the value.
 
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { PART_STATUSES } from "../part-listing.ts";
