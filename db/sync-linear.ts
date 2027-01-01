@@ -2191,7 +2191,7 @@ function selfCheck(): Promise<number> {
       // section's. Under allow with a deny term the rows whose metadata is a raw writer's string are edited with no
       // vector and no tags, each edit recording the rule unreadable-metadata; the same rows with the usual metadata are
       // embedded and tagged as before. The tooth: spread the metadata again at either call site and the string reaches
-      // the gate as an object keyed by character, the deny term misses it, and the first row fails.
+      // the gate as an object keyed by character, the deny term misses it, and the string-metadata row (the second) fails.
       {
         const facetsA = { source: "linear", status: "Done" };
         ok(([["health"], "health", 7, false] as unknown[]).every((m) => gateMetadata(m as Record<string, unknown>, facetsA) === m)
