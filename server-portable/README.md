@@ -3483,7 +3483,9 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `REFUSED_FILTER`, `REFUSED_EGRESS` (with its `rule`), `REFUSED_SINCE`,
   `REFUSED_CURSOR` (list_thoughts' with its `reason`, `shape` or `sort`, and for
   `sort` the one the cursor was made under). Capture's: the pointer and metadata shapes
-  (`REFUSED_SUPERSEDES_SHAPE`, `REFUSED_DERIVED_FROM_SHAPE`,
+  (`REFUSED_SUPERSEDES_SHAPE`, `REFUSED_DERIVED_FROM_SHAPE` with the
+  `positions` of every entry that is no thought id, told to every key since a
+  shape says nothing of what exists, SMD-2470,
   `REFUSED_METADATA_SHAPE` with its `problem`, the `key` unless the key itself
   is malformed, and the `count` or `length` a client trims by; a capture-only key is refused the keys a ticket's lifecycle is read
   from, `issue`, `ticket`, `status`, `status_type` and `linear_updated_at`,

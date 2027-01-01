@@ -2985,7 +2985,14 @@ function captureRefusal(r: Refusal): string {
   if (window !== null) return window;
   switch (r.code) {
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
-    case "REFUSED_DERIVED_FROM_SHAPE": return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}".`;
+    // Each malformed entry by its position (SMD-2470), as DERIVED_FROM_MISSING names a reader's: a session hook reading
+    // the words alone takes its positions from them (verdictOf's prose rule). The first's value quoted, as before.
+    case "REFUSED_DERIVED_FROM_SHAPE": {
+      const [first, ...rest] = r.positions.map((p) => `derived_from[${p}]`);
+      const at = first === undefined ? "" : ` (${first})`;
+      const others = rest.length ? `, nor what ${rest.length > 1 ? `${rest.slice(0, -1).join(", ")} and ${rest.at(-1)}` : rest[0]} hold${rest.length > 1 ? "" : "s"}` : "";
+      return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}"${at}${others}.`;
+    }
     case "REFUSED_METADATA_SHAPE": return metadataShape(r);
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";

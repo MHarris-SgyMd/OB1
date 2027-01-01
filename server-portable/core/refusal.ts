@@ -42,7 +42,7 @@ export type Refusal =
   | { code: "EMBEDDING_PROVIDER_ERROR"; retryable: boolean; reason: string; detail: string; status?: number; setting: "OB1_LLM_BASE_URL"; check: string[]; base?: string; provider?: string }
   // capture_thought's shapes, refused before any model call (032, SMD-2014).
   | { code: "REFUSED_SUPERSEDES_SHAPE"; retryable: false; value: string; orNull: boolean } // `supersedes` is not a thought id (update_thought's also takes null)
-  | { code: "REFUSED_DERIVED_FROM_SHAPE"; retryable: false; value: string }               // a `derived_from` entry is not a thought id
+  | { code: "REFUSED_DERIVED_FROM_SHAPE"; retryable: false; value: string; positions: number[] } // `derived_from` entries that are not thought ids: every one's index (SMD-2470), the first's value
   | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number; plugin?: string } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` too: `client_key`, a plugin's key, a bad `source`)
   // capture_thought's `client_key` (SMD-3314, migration 112).
   | { code: "REFUSED_CLIENT_KEY_SHAPE"; retryable: false; value: string } // not a UUID
@@ -321,7 +321,10 @@ const FACTS: Facts = {
   // provider's own words ride the text, as EMBEDDING_PROVIDER_UNAVAILABLE's endpoint does — a URL is no token.
   EMBEDDING_PROVIDER_ERROR: (r) => ({ reason: r.reason, ...(r.status !== undefined ? { status: r.status } : {}), setting: r.setting, check: r.check }),
   REFUSED_SUPERSEDES_SHAPE: none,
-  REFUSED_DERIVED_FROM_SHAPE: none,
+  // The malformed entries' indices, the ones the session hook drops (SMD-2470) — to every key, the capture-only key
+  // included: a shape says nothing of whether a thought exists (SMD-1298), unlike DERIVED_FROM_MISSING's positions.
+  // The value itself is the caller's raw input, and stays in the text.
+  REFUSED_DERIVED_FROM_SHAPE: (r) => ({ positions: r.positions }),
   // Which rule, and the key, so a client reading values knows what to drop
   // (SMD-2617) — unless the key itself is malformed: a bad key is the
   // caller's raw input, and stays in the text.
