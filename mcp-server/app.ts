@@ -293,21 +293,20 @@ export function outcomeOf(a: Answer): Outcome {
 }
 
 /**
- * An input the REST client refused before it sent anything (its refusedHere: `sent: false`), as a tool's reply: a
- * value no URL can carry — `.`, `..` or an empty id in a route's path, a lone surrogate in a query — is the caller's
- * input refused, said as an input refusal the REST core carries back is, not as a fault (SMD-5316). So: `isError`,
- * the code REFUSED_INPUT, each issue naming its argument, and the call's line `refused`. Null for any other answer.
- * Both registrations below ask it of every answer, so every tool whose route has an id in its path, a plugin's and a
- * tool added later included, is answered so, with no refinement on any tool's schema. The issues are the REST
- * client's own words — an argument's name from the route or the schema, a reason it wrote — never a stored value.
+ * An input the REST client refused before it sent anything (its refusedHere: `sent: false`): its issues, or null
+ * for any other answer. A value no URL can carry — `.`, `..` or an empty id in a route's path, a lone surrogate in a
+ * query — is the caller's input refused, said as an input refusal the REST core carries back is, not as a fault
+ * (SMD-5316): `isError`, the code REFUSED_INPUT, each issue naming its argument, and the call's line `refused`. A
+ * core tool says it by render.ts's renderUnsentInput, whose value guard holds as it holds every core refusal's; a
+ * plugin tool by renderPluginUnsentInput, the facts whole as renderPlugin carries a plugin's. Both registrations
+ * below ask it of every answer, so every tool whose route has an id in its path, a plugin's and a tool added later
+ * included, is answered so, with no refinement on any tool's schema.
  */
-function refusedBeforeSending(a: Answer): say.Reply | null {
+function refusedBeforeSending(a: Answer): { path: string; message: string }[] | null {
   if (a.sent || a.ok) return null;
   const body = (a.body ?? {}) as { code?: unknown; issues?: unknown };
   if (body.code !== "REFUSED_INPUT" || !Array.isArray(body.issues) || body.issues.length === 0) return null;
-  const issues = (body.issues as { path?: unknown; message?: unknown }[]).map((i) => ({ path: String(i.path ?? ""), message: String(i.message ?? "") }));
-  const text = `Refused: ${issues.map((i) => `${i.path || "input"}: ${i.message}`).join("; ")}. Nothing was sent to the brain.`;
-  return { content: [{ type: "text", text }], isError: true, structuredContent: { code: "REFUSED_INPUT", retryable: false, issues, text } };
+  return (body.issues as { path?: unknown; message?: unknown }[]).map((i) => ({ path: String(i.path ?? ""), message: String(i.message ?? "") }));
 }
 
 /** Two calls of one request under one JSON-RPC id: which arguments are whose cannot be told (review pass 3). */
@@ -567,7 +566,7 @@ function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller
       try {
         const answered = await rest.call(name as never, input, credOf(caller));
         const unsent = refusedBeforeSending(answered);
-        if (unsent) return ended(unsent, "refused", span);
+        if (unsent) return ended(say.renderUnsentInput(unsent), "refused", span);
         let outcome = outcomeOf(answered);
         if ("fault" in outcome) return faulted(outcome.fault, () => words.fault((outcome as { fault: Error }).fault, input), span);
         if (name === "scan_thoughts" && outcome.ok) {
@@ -601,7 +600,7 @@ function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller
         const sent = Object.fromEntries(Object.entries(given).filter(([field]) => Object.hasOwn(op.shape, field)));
         const answered = await rest.callPath(op.method, op.path, sent, credOf(caller));
         const unsent = refusedBeforeSending(answered);
-        if (unsent) return ended(unsent, "refused", span);
+        if (unsent) return ended(say.renderPluginUnsentInput(unsent), "refused", span);
         const outcome = outcomeOf(answered);
         if ("fault" in outcome) return faulted(outcome.fault, () => say.failed(outcome.fault), span);
         const reply = say.renderPlugin(outcome as never);

@@ -270,6 +270,31 @@ export function renderPlugin(o: PluginOutcome<Record<string, unknown>>): Reply {
   return { content: [{ type: "text", text: JSON.stringify(o.value) }], structuredContent: { ...o.value } };
 }
 
+/** An input's issues as the REST core and the REST client name them: the argument's path, and why. */
+type InputIssue = { path: string; message: string };
+/** An input the REST client refused before it sent anything, in words: each issue's argument and why, and that nothing was sent. */
+const unsentText = (issues: readonly InputIssue[]) => `Refused: ${issues.map((i) => `${i.path || "input"}: ${i.message}`).join("; ")}. Nothing was sent to the brain.`;
+
+/**
+ * An input the REST client refused before it sent anything (SMD-5316) — a value no URL carries: `.`, `..` or an
+ * empty id in a route's path — as a core tool's reply: an input refusal, REFUSED_INPUT, not a fault. Its value is
+ * the refusal's, held by guard as every core tool's refusal is, so it is shaped as the REST core's own REFUSED_INPUT
+ * is when a tool says it (captureRefusal's): each issue's argument kept, its sentence nulled, the text saying both.
+ */
+export function renderUnsentInput(issues: readonly InputIssue[]): Reply {
+  const refusal = { code: "REFUSED_INPUT", retryable: false, issues: [...issues] } as const;
+  return render<object>({ ok: false, refusal } as Outcome<object>, () => "", () => unsentText(issues), AS_JSON);
+}
+
+/**
+ * The same refusal as a plugin tool's reply (SMD-5316): the refusal's facts whole beside its text, as renderPlugin
+ * carries a plugin operation's refusal — the REST core's REFUSED_INPUT of a plugin's input among them, issues whole.
+ */
+export function renderPluginUnsentInput(issues: readonly InputIssue[]): Reply {
+  const text = unsentText(issues);
+  return { content: [{ type: "text", text }], isError: true, structuredContent: { code: "REFUSED_INPUT", retryable: false, issues: [...issues], text } };
+}
+
 /**
  * capture_thought's fault: the store did not answer as itself — down, a
  * missing function, a front returning 401 — a transient the caller keeps and

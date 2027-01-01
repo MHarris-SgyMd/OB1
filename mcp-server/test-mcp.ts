@@ -324,9 +324,14 @@ console.log("\n[4b] An id no URL path carries (`\"\"`, `.`, `..`) is an input re
           const at = lines.length;
           const got = await callOn(name, { ...base, [field]: bad });
           const line = lines.slice(at).find((l) => l.tool === name);
-          // The REST client's refusal said as an input refusal: REFUSED_INPUT naming the argument, its line `refused`.
-          const refusedHere = got.isError && got.sc.code === "REFUSED_INPUT" && got.sc.retryable === false && got.text.startsWith(`Refused: ${field}: `)
-            && same(got.sc.issues, [{ path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` }]) && line?.outcome === "refused" && line?.code === "REFUSED_INPUT";
+          // The REST client's refusal said as an input refusal: REFUSED_INPUT naming the argument, its line `refused`, the
+          // reason in the text, and the value shaped as the REST core's own REFUSED_INPUT is when a tool says it — held by
+          // render.ts's guard, the argument's name kept and its sentence nulled (review pass 1).
+          const issue = { path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` };
+          const { text: _said, ...valueOf } = got.sc;
+          const { text: _coreSaid, ...coreValue } = say.renderCapture({ ok: false, refusal: { code: "REFUSED_INPUT", retryable: false, issues: [issue] } } as never).structuredContent;
+          const refusedHere = got.isError && got.sc.code === "REFUSED_INPUT" && got.sc.retryable === false && got.text.startsWith(`Refused: ${field}: ${issue.message}. `)
+            && same(valueOf, coreValue) && same(got.sc.issues, [{ path: field, message: null }]) && line?.outcome === "refused" && line?.code === "REFUSED_INPUT";
           // …or the tool's own schema refusing that argument first (entity's `min(1)`, a uuid, an enum), as the SDK does: an input refusal too.
           const bySchema = got.isError && got.sc.code === undefined && /Input validation error/.test(got.text) && got.text.includes(`${field}: `);
           if (refusedHere) mapped.add(name);
@@ -872,8 +877,12 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
         for (const bad of ["", ".", ".."]) {
           sentPaths.length = 0;
           const said = await callTool(name, { [field]: bad }, "write-raw");
-          const refusedHere = said.isError && said.sc.code === "REFUSED_INPUT" && said.text.startsWith(`Refused: ${field}: `)
-            && same(said.sc.issues, [{ path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` }]);
+          // A plugin tool's value carries the refusal's facts whole, as renderPlugin carries a plugin's REFUSED_INPUT.
+          const issue = { path: field, message: `${JSON.stringify(bad)} is no value a URL path can carry` };
+          const { text: _said, ...valueOf } = said.sc;
+          const { text: _pluginSaid, ...pluginValue } = say.renderPlugin({ ok: false, refusal: { code: "REFUSED_INPUT", retryable: false, issues: [issue] } } as never).structuredContent;
+          const refusedHere = said.isError && said.sc.code === "REFUSED_INPUT" && said.text.startsWith(`Refused: ${field}: ${issue.message}. `)
+            && same(valueOf, pluginValue) && same(said.sc.issues, [issue]);
           if (!refusedHere || sentPaths.some((p) => !p.endsWith("/whoami"))) wrong.push(`${name}.${field}=${JSON.stringify(bad)}: ${said.sc.code ?? "no code"} ${said.text.slice(0, 80)}`);
         }
       }

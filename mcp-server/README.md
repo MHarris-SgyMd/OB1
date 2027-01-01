@@ -122,8 +122,10 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   An input the REST client refuses before sending anything (`sent: false`) is an input
   refusal, not a fault (SMD-5316): `.`, `..` or an empty id in a route's path, or a
   value no URL carries. The reply is `REFUSED_INPUT` naming the argument, and the call's
-  line is `refused`. Both registrations, the core tools' and the plugin tools', answer
-  it this way, so every tool with an id in its route's path does.
+  line is `refused`. `render.ts` says it. A core tool's value passes through `guard` and
+  has the shape of the REST core's own `REFUSED_INPUT`; a plugin tool's carries the facts
+  whole, as `renderPlugin` does. Both registrations, the core tools' and the plugin
+  tools', answer it this way, so every tool with an id in its route's path does.
 
   A forwarded capture is answered the whole value, whatever the key's scope, so a
   capture-only key's capture is said as `index.ts` said it. A reply `render.ts` cannot
