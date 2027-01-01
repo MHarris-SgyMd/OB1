@@ -9365,7 +9365,7 @@ console.log("\n[22] --baseline and --force are retired: each is refused by name,
   // A plain run over that schema is refused too, its dry run with it (SMD-3425):
   // it would give each file its own transaction and check nothing first.
   // Nothing written, --reapply named; and over an empty ledger beside it, as a
-  // --dry-run on an empty database leaves one (SMD-2291).
+  // first run failed at 001 leaves one (a --dry-run did too, until SMD-2291).
   for (const flags of [[], ["--dry-run"]] as const) {
     const r = await migrate(...flags);
     assert(r.code === 2 && /refused: public\.thoughts is here and the migration ledger records no migration \(no schema_migrations table\)/.test(r.out)
@@ -9493,8 +9493,8 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
     // A brain in another schema, public empty — as the old migrator left one
     // under a path that put another schema first; here, the brain built in
     // public and the schema renamed. Building on would start a second brain.
-    // Built as a first run often goes: a --dry-run, whose empty ledger in
-    // public is no brain in another schema, then the plain run.
+    // Built as a first run often goes: a --dry-run, which leaves no ledger
+    // (SMD-2291), then the plain run.
     await dropSchema(URL_);
     const dryFirst = await migrate("--dry-run");
     const built = await migrate();
@@ -9530,13 +9530,17 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
       assert(hidden.code === 2 && behind.code === 2 && [hidden, behind].every((r) => /reaches a brain in schema "tu_brain"/.test(r.out))
                && (await schemasOf("schema_migrations")) === "tu_brain, tu_rails",
              `…behind another tool's ledger first on the path, and behind an empty public first, refused alike (exit ${hidden.code}, ${behind.code})`);
-      // An empty ledger in public — what --dry-run leaves (SMD-2291), here
-      // under a path that does not reach the brain — is no brain there: the
-      // next run over the brain's path still refuses.
+      // A --dry-run under a path that does not reach the brain leaves no
+      // ledger in public (SMD-2291; before, it left an empty one). An empty
+      // ledger in public — what a first run failed at 001 leaves, made here
+      // by hand — is no brain there: the next run over the brain's path
+      // still refuses.
       const dry = await migrate("--dry-run");
+      const afterDry = await schemasOf("schema_migrations");
+      await admin.unsafe("CREATE TABLE public.schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
       const emptyLedger = await runMigrator(withPath("tu_brain,public"), MIGRATOR_ENV);
-      assert(dry.code === 0 && (await schemasOf("schema_migrations")) === "public, tu_brain, tu_rails" && emptyLedger.code === 2 && /reaches a brain in schema "tu_brain"/.test(emptyLedger.out),
-             `…and still refused over the empty ledger a --dry-run left in public (exit ${dry.code}, ${emptyLedger.code})`);
+      assert(dry.code === 0 && afterDry === "tu_brain, tu_rails" && (await schemasOf("schema_migrations")) === "public, tu_brain, tu_rails" && emptyLedger.code === 2 && /reaches a brain in schema "tu_brain"/.test(emptyLedger.out),
+             `…a --dry-run there leaves no ledger in public (${afterDry}), and the run is still refused over an empty ledger in public (exit ${dry.code}, ${emptyLedger.code})`);
       // --grant grants on public's objects: refused alike, in its own words.
       await admin.unsafe("DROP ROLE IF EXISTS tu_granted; CREATE ROLE tu_granted");
       let grantRefused: { code: number; out: string };
