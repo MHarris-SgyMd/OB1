@@ -330,6 +330,7 @@ this server records the REST core's door, `open-brain-api`, with this server as 
 carrier (`act`). test-e2e-sql's [18] runs server-portable's own entry: this server holds
 no job store. `stack.ts` builds its app as the entry does, with listen streams and the
 pass over them, so it declares `tools.listChanged` as the entry does and keyed
-`/health` shows its streams: test-server's [7a] holds both (SMD-5491; from SMD-4347's
-PR 2b-2 until then the suites drove a server that held none). What of the entry it
-lacks, and why, its header says.
+`/health` shows its streams: test-server's [7a] holds the first and its [11b] the second
+(SMD-5491; from SMD-4347's PR 2b-2 until then the suites drove a server that held none).
+What of the entry it lacks, and why, its header says: its idle timeout among them, left
+at Bun's 10 s default so that [17] measures the keepalive.

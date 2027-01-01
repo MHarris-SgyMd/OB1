@@ -9,7 +9,7 @@
 // Its app is built as the entry's is (index.ts), listen streams and all (SMD-5491): a registry made as the entry makes
 // its own, so it declares `tools.listChanged` as the entry does (test-server's [7a] holds the two equal), holds a
 // listen a suite opens, and has keyed /health say so; and the listen pass made as the entry makes it, for what keyed
-// /health says of the pass. What the entry has and this has not:
+// /health says of the pass (test-server's [11b] holds that view to the entry's). What the entry has and this has not:
 // - what the entry does only when it is run (`import.meta.main`): its telemetry's start and counts, the pass's timer,
 //   and the stop on a signal. This module is imported, never run, as the entry is by a suite that imports it, which
 //   starts none of them either. So no pass runs here unasked, and no signal closes the streams.
@@ -19,6 +19,11 @@
 //   without OB1_AUTH_SECRET_MCP, and the pass has no second question, to the authorization server.
 // - the REST core's URL in its fault lines, and OB1_LISTEN_HOST and PORT: the REST core is in this process, and a
 //   suite serves this app where it chooses (test-support.ts's serveMcp).
+// - the entry's `idleTimeout` (IDLE_TIMEOUT_S, Bun's ceiling of 255 s): this export declares none, so serveMcp serves
+//   it at Bun's default of 10 s, on purpose. test-server's [17] measures that the keepalive carries a tool call past
+//   that default, which a raised timeout would hide; test-mcp holds the entry's 255. A listen stream is not kept by
+//   that keepalive but by the SDK's own, every 15 s (app.ts), so one opened here could be cut after 8 to 12 s of
+//   silence. No suite opens one here: the listen rows are test-mcp's, over apps of its own and the entry.
 
 import { randomBytes } from "node:crypto";
 import { hashKey, routable } from "../server-portable/auth.ts";
