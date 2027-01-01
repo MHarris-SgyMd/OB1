@@ -15,37 +15,7 @@ Never built a brain? Start here:
 3. **[Companion Prompts](docs/02-companion-prompts.md)** — Five prompts that help you migrate your memories, discover use cases, and build the capture habit.
 4. **Then pick Extension 1** and start building.
 
-**If you hit a wall:** We built a [FAQ](docs/03-faq.md) that covers the most common questions and gotchas. And if you need real-time help, Open Brain's author created dedicated AI assistants that know its system inside and out — they answer for Open Brain's Supabase deployment, so where they say "Edge Function" or "Supabase secrets", read "the server" and `deploy/.env`: a [Claude Skill](https://www.notion.so/product-templates/Open-Brain-Companion-Claude-Skill-31a5a2ccb526802797caeb37df3ba3cb?source=copy_link), a [ChatGPT Custom GPT](https://chatgpt.com/g/g-69a892b6a7708191b00e48ff655d5597-nate-jones-open-brain-assistant), and a [Gemini GEM](https://gemini.google.com/gem/1fDsAENjhdku-3RufY7ystbS1Md8MtDCg?usp=sharing). Use whichever one matches the AI tool you already use.
-
-## Recent Contributions
-
-The 20 most recent merged PRs. This list is generated from GitHub and refreshes daily. Last updated: 2026-08-30.
-
-<!-- recent-contributions:start -->
-
-| Contribution | What changed | Creator |
-| ------------ | ------------ | ------- |
-| [Refresh README recent contributions](README.md) | Refresh README recent contributions. | [@github-actions[bot]](https://github.com/github-actions[bot]) |
-| [Add deploy-pages workflow for openbrain.fyi](.github/workflows/deploy-pages.yml) | Adds deploy-pages workflow for openbrain.fyi. | [@snapsynapse](https://github.com/snapsynapse) |
-| [Google Activity import: include Gemini answers from safeHtmlItem](recipes/google-activity-import/) | Google Activity import: include Gemini answers from safeHtmlItem. | [@araece](https://github.com/araece) |
-| [Repo-learning-coach: load .env via dotenv + fix research frontmatter](docs/vendored-disposition.md) | Retired (SMD-2923) — the study app it fixed retired, unused here; the brain learning a codebase is SMD-3006 | [@eazene](https://github.com/eazene) |
-| [Provenance-chains: fix eval.mjs default model (dated id 404s on OpenRouter)](docs/vendored-disposition.md) | Retired (SMD-2142) with its schema — migration 025 owns derivation (`derived_from`, `supersedes`, `trace_provenance`, `find_derivatives`) | [@eazene](https://github.com/eazene) |
-| [Fix editorial-policy auditor JSON parse under claude-haiku-4-5](recipes/editorial-policy/) | Fixes editorial-policy auditor JSON parse under claude-haiku-4-5. | [@eazene](https://github.com/eazene) |
-| [Fix add_household_item storing details as an escaped JSON string](extensions/household-knowledge/) | Fixes add_household_item storing details as an escaped JSON string. | [@hannahgwilson](https://github.com/hannahgwilson) |
-| [Authorship edges — speaker attribution + self author edges](recipes/authorship-edges/) | Authorship edges — speaker attribution + self author edges. | [@alanshurafa](https://github.com/alanshurafa) |
-| [Add capture_derived_thought MCP tool to provenance-chains](docs/vendored-disposition.md) | Retired (SMD-2142) — the recipe's tools went with it; a capture's `derived_from` is migration 025's, set through the core's capture | [@eazene](https://github.com/eazene) |
-| [Add updating-thoughts and deleting-thoughts skill packs](skills/deleting-thoughts/) | Adds updating-thoughts and deleting-thoughts skill packs. | [@eazene](https://github.com/eazene) |
-| [Report the real cause when all LLM providers fail](docs/vendored-disposition.md) | Retired (SMD-3319) — the worker it fixed retired; the brain's own extract pass, `db/extract-entities.ts`, writes its entities | [@sjgold](https://github.com/sjgold) |
-| [Content-fingerprint-dedup: add write-time fingerprint trigger](recipes/content-fingerprint-dedup/) | Content-fingerprint-dedup: add write-time fingerprint trigger. | [@eazene](https://github.com/eazene) |
-| [Fix readwise-import against content_fingerprint unique index](recipes/readwise-import/) | Fixes readwise-import against content_fingerprint unique index. | [@eazene](https://github.com/eazene) |
-| [Persistent wiki pages](db/README.md#the-migrations) | Retired (SMD-1812) — here the page store is core, migration 064: `pages`, `page_sections`, `page_section_revisions` and `write_page_section`'s regen guard, a page being a thought whose text is its render (`db/README.md`, migration 064) | — |
-| [Fix update-thought-mcp deploy-blocking bugs](skills/updating-thoughts/) | Retired (SMD-1931) — here `update_thought` is a core tool, listed for a write key; `skills/updating-thoughts` uses it | — |
-| [Reject non-POST MCP requests with 405 to prevent GET handshake hang](docs/vendored-disposition.md) | Retired (SMD-2288) — the Kubernetes deployment it fixed retired with compose-only: the brain deploys as the compose stack (`deploy/`), whose server answers a GET on the MCP endpoint with 405. | [@jcpoyser](https://github.com/jcpoyser) |
-| [Fix ob-graph MCP GET route causing SSE reconnect storm](docs/vendored-disposition.md) | Retired (SMD-2920) — ob-graph's hand-curated graph retired; the brain's graph is the one extraction builds | [@eazene](https://github.com/eazene) |
-| [Fix UUID id pagination in thought-enrichment backfills](recipes/thought-enrichment/) | Fixes UUID id pagination in thought-enrichment backfills. | [@themacmarketer](https://github.com/themacmarketer) |
-| [Fix double-encoded metadata writes in thought-enrichment](recipes/thought-enrichment/) | Fixes double-encoded metadata writes in thought-enrichment. | [@jebontheside](https://github.com/jebontheside) |
-
-<!-- recent-contributions:end -->
+**If you hit a wall:** The [FAQ](docs/03-faq.md) covers the most common questions and gotchas. And if you need real-time help, Open Brain's author created dedicated AI assistants that know its system inside and out — they answer for Open Brain's Supabase deployment, so where they say "Edge Function" or "Supabase secrets", read "the server" and `deploy/.env`: a [Claude Skill](https://www.notion.so/product-templates/Open-Brain-Companion-Claude-Skill-31a5a2ccb526802797caeb37df3ba3cb?source=copy_link), a [ChatGPT Custom GPT](https://chatgpt.com/g/g-69a892b6a7708191b00e48ff655d5597-nate-jones-open-brain-assistant), and a [Gemini GEM](https://gemini.google.com/gem/1fDsAENjhdku-3RufY7ystbS1Md8MtDCg?usp=sharing). Use whichever one matches the AI tool you already use.
 
 ## Extensions — The Learning Path
 
@@ -75,7 +45,7 @@ Some concepts show up in multiple extensions. Learn them once, apply them everyw
 
 ## Community Contributions
 
-Beyond the curated learning path, the community builds and shares real tools that real people use. Every contribution below was reviewed, approved, and merged by the maintainer team. Look for the **Community Contribution** badge in each README.
+Beyond the curated learning path, the community builds and shares real tools that real people use. The contributions below came from upstream's community: each was reviewed and merged there, by upstream's maintainers, before Daemonic Brain grew out of it (see [Who Maintains This](#who-maintains-this)). Look for the **Community Contribution** badge in each README.
 
 ### [`/recipes`](recipes/) — Import Your Data
 
@@ -159,11 +129,11 @@ Tables and sidecars that extend the base `thoughts` model without replacing it. 
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full details. The short version:
 
-- **Extensions** are curated — discuss with maintainers before submitting
+- **Extensions** are curated — discuss with the maintainer before submitting
 - **Primitives** should be referenced by 2+ extensions to justify extraction
 - **Recipes, schemas, integrations, and skills** are open for community contributions
-- Every PR runs through an automated review agent that checks structure, secrets, SQL safety, dependencies, and documentation quality
-- If the agent passes, a human maintainer reviews for quality and clarity
+- Every PR runs Brain Checks ([`.github/workflows/brain-checks.yml`](.github/workflows/brain-checks.yml)): the suites, the typechecks, the consistency checker (`scripts/check-consistency.ts`, which reads structure, metadata, secrets and SQL safety among its checks), commitlint and actionlint
+- Once Brain Checks passes, the maintainer reviews the PR for quality and clarity
 - Your contribution needs a README with real instructions and a `metadata.json` with structured info
 
 ## Community
@@ -173,9 +143,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full details. The short version:
 
 ## Who Maintains This
 
-Created by [Nate B. Jones](https://github.com/NateBJones).
+Daemonic Brain is maintained by [@MHarris-SgyMd](https://github.com/MHarris-SgyMd), who reviews every PR once Brain Checks passes. Report a problem or propose a change in [this repository's issues](https://github.com/MHarris-SgyMd/OB1/issues).
 
-The OB1 repo team: [Jonathan Edwards](https://github.com/justfinethanku), Repo Manager; [Matt Hallett](https://github.com/matthallett1), Community Admin; [Alan Shurafa](https://github.com/alanshurafa), Community Maintainer. PRs are reviewed by the automated agent + human maintainers.
+**Credit.** Daemonic Brain grew out of [Open Brain](https://github.com/NateBJones-Projects/OB1), created by [Nate B. Jones](https://github.com/NateBJones) and run by its own repo team: [Jonathan Edwards](https://github.com/justfinethanku), Repo Manager; [Matt Hallett](https://github.com/matthallett1), Community Admin; [Alan Shurafa](https://github.com/alanshurafa), Community Maintainer. They maintain upstream, not this repository.
 
 ## License
 
