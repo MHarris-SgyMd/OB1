@@ -1130,12 +1130,12 @@ async function sweep(
     const down = Date.now();
     err(`  ${cfg.judgeModel} is not answering at start (${startOut.slice(0, 200)}) — the run claims nothing until it does; it calls ${cfg.judgeModel} at ${cfg.chat.base} for one token after ${OUTAGE_MS.first / 1000} s, then doubling, every ${OUTAGE_MS.max / 60_000} min at most`);
     await o.stamper?.startWait?.(true);
-    // Unsaid with whether the provider answered or a stop ended the wait, as a claim pass's start says it (SMD-5704).
+    // Unsaid with whether the provider answered and nothing refuses the start, as a claim pass's start says it (SMD-5704).
     let answered: Probe | null = null;
     try {
       answered = await probeUntil(() => probe(wake), wake, (p) => p.state !== "out");
     } finally {
-      await o.stamper?.startWait?.(false, answered !== null);
+      await o.stamper?.startWait?.(false, answered !== null && probeRefused(answered) === null);
     }
     if (answered === null) return startStopped();
     const own = probeRefused(answered);
@@ -1949,8 +1949,10 @@ async function sweep(
     await waitOnProvider(true);
     let gotAnswer = false;
     try {
-      if ((await probeUntil(() => probe(stop.signal), stop.signal, (p) => !isOut(p))) === null) return false;
-      gotAnswer = true;
+      const settled = await probeUntil(() => probe(stop.signal), stop.signal, (p) => !isOut(p));
+      if (settled === null) return false;
+      // A refusal is left to the next call, and is no answer the row marks (SMD-5704).
+      gotAnswer = settled.state === "up";
       if (after === "outage") outage.end();
       transients = 0;
       streakPoison = null;

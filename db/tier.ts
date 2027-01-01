@@ -772,7 +772,9 @@ async function configTier(sql: SQL): Promise<string | null> {
 export async function settleRefreshed(sql: SQL, tier: Tier): Promise<void> {
   await stampTier(sql, tier);
   await setConfig(sql, "last_refresh", new Date().toISOString());
-  await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
+  // And the source's outage notice (db/outage-notice.ts's NOTICE_KEY, SMD-5704): its count is of the source's passes and
+  // its item's id names an item the copy holds too, which this tier's coordinator would go on from, and close.
+  await sql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%' OR key = 'outage-notice'`;
 }
 
 /** Upsert an ob1_config KV row — the write half beside readConfig. */

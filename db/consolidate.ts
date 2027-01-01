@@ -2660,7 +2660,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const unreturned = new Unreturned((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`);
 
   // A follower's heartbeat, and the passes it stamps and polls (db/claim-run.ts's followerStamper and FollowedPasses).
-  const stamper = followerStamper({ sql, worker: "consolidate", job: JOB, follow: FOLLOW, stamper: opts.stamper, err });
+  const stamper = followerStamper({ sql, worker: "consolidate", job: JOB, follow: FOLLOW, stamper: opts.stamper, err, answered: start.providerAnswered });
   const passes = new FollowedPasses<Counts>({
     stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
     providerStops: () => providerStops, idle: () => lastPassIdle, admit: ADMIT, gateEachPass: !!ADMIT,

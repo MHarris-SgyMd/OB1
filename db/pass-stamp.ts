@@ -26,9 +26,9 @@
  * follower's its own (SMD-2905) — and beside it `reembedWait`, the scheduler's re-embed left waiting mid-pass on an
  * outage that made a thought a suspect, the wait's start and the period's isolation before it against their limits
  * (ReembedThoughtWait, SMD-4254), and `reembedBackoff`, the scheduler's back-off from such waits, by time
- * (ReembedBackoff, SMD-4254 review pass 2); and, once the stamper has said any wait for a provider, `waitRun`, a
- * mark of this stamper's own life, and `answered`, by pass, when a wait of that pass last ended on an answer
- * (SMD-5704: what the coordinator's outage notice reads to know a pass is back, db/outage-notice.ts); and `restart`, on a row ended by db/supervise.ts, the compose
+ * (ReembedBackoff, SMD-4254 review pass 2); and `answered`, by pass, when that pass's provider last answered a
+ * probe and refused nothing — at a start, or as a wait ended (SMD-5704: what the coordinator's outage notice reads
+ * to know a pass that waited is back, db/outage-notice.ts); and `restart`, on a row ended by db/supervise.ts, the compose
  * services' command, which runs the follower again on its own (SMD-3214) — written there, not
  * here; and `models`, the process's model calls by pass since it began — their class, failures and own
  * time, their asks for a slot — where it has made any (SMD-3379 PR 2b-2a: no telemetry runs in a worker); and
@@ -154,12 +154,16 @@ export interface PassStamper {
    */
   waitingMidPass?(passes: readonly string[]): void;
   /**
-   * A wait of `pass` for its provider ended on an answer, now (`answered` in
-   * the value, by pass, kept for the stamper's life and on an ended row;
-   * SMD-5704): the sleep scheduler's per-pass stampers say it of their pass,
-   * and a follower's own stamper marks its own name in providerWait. A wait
-   * a stop or a wake ended marks nothing. The coordinator's outage notice
-   * reads it, by its change, to know the pass is back.
+   * `pass`'s provider answered a probe and refused nothing, now (`answered`
+   * in the value, by pass, kept for the stamper's life and on an ended row;
+   * SMD-5704): a start whose first probe it answered, or a wait that ended on
+   * its answer. The sleep scheduler's per-pass stampers say it of their pass;
+   * a follower's own stamper marks its own name as it is made (it is made
+   * only once the follower's start has passed its probe) and in
+   * providerWait. A wait a stop, a wake or a set-down ended marks nothing,
+   * and neither does an answer that refuses the request. Carried by the
+   * row's next write. The coordinator's outage notice reads it, by its
+   * change, to know a pass that waited is back.
    */
   answered?(pass: string): void;
   /**
@@ -222,15 +226,16 @@ export interface PassStamper {
    * caller's stamper, which the scheduler's per-pass one records and stamps
    * (SMD-2752). A follower's own stamper has none — it does not exist until
    * its pass begins. With the word that it waits no longer, `answered`:
-   * whether the wait ended on a probe the provider answered, a refusal
-   * included, rather than on a stop or a wake (SMD-5704).
+   * whether the wait ended on a probe the provider answered with nothing
+   * refused, rather than on a refusal, a stop or a wake (SMD-5704).
    */
   startWait?(on: boolean, answered?: boolean): Promise<void>;
   /**
-   * A pass's word that its start's first probe was answered, no wait begun
-   * (SMD-5704): a wait of the pass that a wake or a set-down ended earlier is
-   * over, which the scheduler's per-pass stamper marks on the row
-   * (`answered`). A word of its own, not startWait's: a caller's stamper that
+   * A pass's word that its start's first probe was answered and nothing
+   * refused, no wait begun (SMD-5704): the scheduler's per-pass stamper marks
+   * it on the row (`answered`), so a wait of the pass that a set-down or a
+   * stop ended earlier, in this scheduler or the one before it, is known to
+   * be over. A word of its own, not startWait's: a caller's stamper that
    * records the waits hears none where none began.
    */
   startAnswered?(): Promise<void>;
@@ -442,12 +447,8 @@ export function passStamper(opts: {
   let slept: SleepMark | null = null;
   let waiting: readonly string[] = [];
   let waitingMidPass: readonly string[] = [];
-  // Once any wait is said: a mark of this stamper's own life, and when each pass's wait last ended on an answer (SMD-5704).
-  let waitRun: string | null = null;
+  // When each pass's provider last answered a probe and refused nothing (SMD-5704).
   const answeredAt: Record<string, string> = {};
-  const waited = (): void => {
-    waitRun ??= crypto.randomUUID().slice(0, 8);
-  };
   let reembedWait: ReembedThoughtWait | null = null;
   let reembedBackoff: ReembedBackoff | null = null;
   let refused: string | null = null;
@@ -467,7 +468,7 @@ export function passStamper(opts: {
     // stamp carries them — their class, failures and own time, their asks for a slot (SMD-3379 PR 2b-2a).
     const tallies = modelCallTallies();
     const models = Object.keys(tallies).length ? { models: tallies } : {};
-    const value = JSON.stringify({ v: 1, ...(opts.job === undefined ? {} : { job: opts.job }), every_s: everyS, running, outcome, ...(ended ? { ended } : {}), ...(malformed ? { malformed } : {}), ...(slept ? { slept } : {}), ...(waiting.length ? { waiting } : {}), ...(waitingMidPass.length ? { waitingMidPass } : {}), ...(waitRun ? { waitRun } : {}), ...(Object.keys(answeredAt).length ? { answered: answeredAt } : {}), ...(reembedWait ? { reembedWait } : {}), ...(reembedBackoff ? { reembedBackoff } : {}), ...(refused ? { refused } : {}), ...(held ? { held } : {}), ...(budget ? { budget } : {}), ...(resting ? { resting } : {}), ...(paused ? { paused: { since: paused } } : {}), ...(aside ? { aside } : {}), ...(holds.length ? { holds } : {}), ...(limited ? { limited } : {}), ...(opts.reembedJob === undefined ? {} : { reembedJob: opts.reembedJob }), ...(opts.retagJob === undefined ? {} : { retagJob: opts.retagJob }), ...models });
+    const value = JSON.stringify({ v: 1, ...(opts.job === undefined ? {} : { job: opts.job }), every_s: everyS, running, outcome, ...(ended ? { ended } : {}), ...(malformed ? { malformed } : {}), ...(slept ? { slept } : {}), ...(waiting.length ? { waiting } : {}), ...(waitingMidPass.length ? { waitingMidPass } : {}), ...(Object.keys(answeredAt).length ? { answered: answeredAt } : {}), ...(reembedWait ? { reembedWait } : {}), ...(reembedBackoff ? { reembedBackoff } : {}), ...(refused ? { refused } : {}), ...(held ? { held } : {}), ...(budget ? { budget } : {}), ...(resting ? { resting } : {}), ...(paused ? { paused: { since: paused } } : {}), ...(aside ? { aside } : {}), ...(holds.length ? { holds } : {}), ...(limited ? { limited } : {}), ...(opts.reembedJob === undefined ? {} : { reembedJob: opts.reembedJob }), ...(opts.retagJob === undefined ? {} : { retagJob: opts.retagJob }), ...models });
     try {
       await opts.sql`INSERT INTO ob1_config (key, value) VALUES (${key}, ${value})
                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
@@ -538,14 +539,11 @@ export function passStamper(opts: {
     },
     waiting(passes) {
       waiting = [...passes];
-      if (passes.length) waited();
     },
     waitingMidPass(passes) {
       waitingMidPass = [...passes];
-      if (passes.length) waited();
     },
     answered(pass) {
-      waited();
       answeredAt[pass] = new Date().toISOString();
     },
     reembedBackoff(b) {
@@ -559,7 +557,6 @@ export function passStamper(opts: {
     // stamper is its own and sets the sleep's row through waitingMidPass.
     async providerWait(on, _byThought, answered) {
       waitingMidPass = on ? [opts.worker] : [];
-      waited();
       if (!on && answered) answeredAt[opts.worker] = new Date().toISOString();
       await live(inside);
     },

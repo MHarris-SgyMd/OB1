@@ -638,11 +638,12 @@ To try it by hand instead:
   model server (`OB1_OUTAGE_NOTICE_MINUTES`; 0 for never), the coordinator
   opens an item in the brain, which the agenda shows: one for the outage,
   naming the passes that wait and since when. It closes the item once the pass
-  is back for five minutes (its row marks a wait that ended on an answer, or
-  its worker was started again), and leaves one you settled yourself as you
-  set it. A pause shorter than the set time opens nothing. The item says a pass waits, not
-  which of the two it waits on: preflight's decide tier row and `brain_info`
-  say that (`db/outage-notice.ts`, SMD-5704). A `consolidate` follower run by
+  is back for five minutes (its row marks its provider's next answer that
+  refuses nothing; a tier back with a refusal is not back), and leaves one you
+  settled yourself as you set it. One pause shorter than the set time opens
+  nothing; waits less than five minutes apart add up. The item says a pass waits, not
+  which of the two it waits on: preflight's decide tier row dials the tier and
+  says (`db/outage-notice.ts`, SMD-5704). A `consolidate` follower run by
   `OB1_PASSES=workers` writes no row while it waits at its start, so that one
   wait is not seen; the sleep scheduler's is.
 - **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d8`, so turning

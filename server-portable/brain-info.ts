@@ -287,11 +287,10 @@ export interface WorkerHeartbeat {
    */
   waitingMidPass?: SleepPass[];
   /**
-   * Once the row's stamper has said any wait for a provider (SMD-5704): `waitRun`, a mark of that stamper's own
-   * life, and `answered`, by pass, when a wait of that pass last ended on an answer. The coordinator's outage
-   * notice reads both by whether they changed (db/outage-notice.ts); each is left off when not of the shape.
+   * By pass, when that pass's provider last answered a probe and refused nothing: at a start, or as a wait ended
+   * (SMD-5704). The coordinator's outage notice reads it, by whether it changed, to know a pass that waited is
+   * back (db/outage-notice.ts); left off when not of the shape.
    */
-  waitRun?: string;
   answered?: Partial<Record<SleepPass, string>>;
   /**
    * The sleep scheduler's re-embed left waiting mid-pass on an outage that made a thought a suspect (SMD-4254): the
@@ -1024,9 +1023,8 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       ? (mid as SleepPass[])
       : undefined;
     const refused = typeof v!.refused === "string" && (SLEEP_REFUSALS as readonly string[]).includes(v!.refused) ? (v!.refused as SleepRefusal) : undefined;
-    // The stamper's mark of its own life once it has waited, and each pass's last wait that ended on an answer
-    // (SMD-5704): a pass by name, a time of the stamp's shape; anything else leaves the block off.
-    const waitRun = typeof v!.waitRun === "string" && /^[0-9a-f]{8}$/.test(v!.waitRun) ? v!.waitRun : undefined;
+    // When each pass's provider last answered a probe and refused nothing (SMD-5704): a pass by name, a time of the
+    // stamp's shape; anything else leaves the block off.
     const ans = v!.answered as Record<string, unknown> | undefined;
     const answered = ans !== null && typeof ans === "object" && !Array.isArray(ans) && Object.keys(ans).length > 0
         && Object.entries(ans).every(([p, t]) => (SLEEP_PASSES as readonly string[]).includes(p) && typeof t === "string" && UTC_INSTANT.test(t))
@@ -1087,7 +1085,6 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       ...(slept ? { slept } : {}),
       ...(waiting ? { waiting } : {}),
       ...(waitingMidPass ? { waitingMidPass } : {}),
-      ...(waitRun ? { waitRun } : {}),
       ...(answered ? { answered } : {}),
       ...(reembedWait ? { reembedWait } : {}),
       ...(reembedBackoff ? { reembedBackoff } : {}),

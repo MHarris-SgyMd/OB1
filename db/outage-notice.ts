@@ -1,7 +1,7 @@
 /**
  * outage-notice.ts — the coordinator's word to the operator that a pass has
  * waited on its model server or decision tier for longer than a set time, and
- * its word that the pass runs again (SMD-5704, work item 4).
+ * its word that the pass is back (SMD-5704, work item 4).
  *
  * Why. On 2026-12-28 the canary's decision tier could not start after the Mac
  * restarted, and consolidation waited on it for about 85 minutes. The wait was
@@ -15,48 +15,54 @@
  * job that turns the item into a macOS notification is the pull request after
  * this one. Declined: the item alone, and a notification alone.
  *
- * What it reads. Every heartbeat row (brain-info.ts's readHeartbeats), once
- * each `everyS`. A row neither stale nor ended whose `waiting` or
+ * What it reads. Every heartbeat row, once each `everyS`, through
+ * brain-info.ts's parser. A row neither stale nor ended whose `waiting` or
  * `waitingMidPass` names a pass is a pass waiting now. The row says that a
  * pass waits, not on which of the two, so the item names both.
  *
  * The clock. Waiting time is counted between two reads in a row that both saw
- * a wait, so a wait seen once counts nothing and a pause shorter than the set
- * time opens no item. The count is held in ob1_config (`outage-notice`) with
- * the item's id, read and written under the row's lock in one transaction
- * with the item's own write: a coordinator restarted mid-outage goes on from
- * the count, and two coordinators beside each other share one count and one
- * item, each read counting from the last whoever made it. The time between
- * two reads is capped at two periods, so the time a coordinator was not
- * running is never counted as waiting. With no outage in hand before a read
- * or after it, nothing is written: a brain whose passes run writes no row a
- * minute for this.
+ * a wait, so a wait seen once counts nothing, and one pause shorter than the
+ * set time opens no item. The count is the outage's, not one wait's: waits
+ * less than CLEAR_S apart, of one pass or several, are one outage and add up.
+ * It is held in ob1_config (`outage-notice`) with the item's id, read and
+ * written under the row's lock in one transaction with the item's own write:
+ * a coordinator restarted mid-outage goes on from the count, and two
+ * coordinators beside each other share one count and one item, each read
+ * counting from the last whoever made it. The time between two reads counts
+ * as two periods at most, so the time a coordinator was not running is not
+ * counted as waiting. A read that finds no outage in hand and no pass waiting
+ * takes no lock and writes nothing.
  *
  * Back. A pass that runs is not a thing a read a minute apart can count on
  * seeing: on a quiet brain the sleep scheduler's periods last seconds. So the
- * passes say it. A stamper that has said any wait carries `waitRun`, a mark of
- * its own life, and `answered`, by pass, the time a wait of that pass last
- * ended on an answer — as the wait ends on one, or, where a wake or a
- * set-down ended it first, at the pass's next start whose first probe is
- * answered (pass-stamp.ts, sleep.ts's `unanswered`). At each sighting of a
- * wait the count keeps the row's two marks, and the pass is back when the row
- * shows another: a newer `answered` for it, or another `waitRun` or none — the
- * worker started again, which waits anew if its provider is still out — or
- * the row gone. Marks are compared for change, never for order, so the two
- * clocks need not agree. The outage is over once every pass that waited in it
- * is back and none has been seen waiting for CLEAR_S: longer than a
- * follower's pauses for a 5xx (65 s), so a provider that answers one probe
- * and fails the next call is one outage, not two.
+ * passes say it. A heartbeat row carries `answered`, by pass: the time that
+ * pass's provider last answered a probe and refused nothing — at a start
+ * whose first probe it answered, or as a wait ended on its answer
+ * (pass-stamp.ts). A wait a stop, a wake or a set-down ended marks nothing,
+ * and neither does a provider back with a refusal (a key revoked, a model
+ * unserved): the pass still does not run. At each sighting of a wait the
+ * count keeps the row's mark for that pass, and the pass is back when the row
+ * shows another. Marks are compared for change, never for order, so the two
+ * clocks need not agree. A scheduler or a follower started again writes its
+ * own first mark only at a start its provider answers, so a restart alone is
+ * not back. A pass the sleep scheduler holds out (re-embed set down for its
+ * provider, say) is no longer waiting: the hold is the scheduler's own word,
+ * which preflight and brain_info say. A row that is gone waits on nothing.
+ * The outage is over once every pass that waited in it is back, held out or
+ * gone, and none has been seen waiting for CLEAR_S: longer than a follower's
+ * pauses for a 5xx (65 s), so a provider that answers one probe and fails the
+ * next call is one outage, not two.
  *
  * Once. One item for an outage, whatever passes wait in it and however long:
  * opened when the count passes the set time, closed (set done, with the
- * reason) when the passes are back. An item the operator settled by hand
- * meanwhile is left as they set it (it is closed here only while it is still
- * open), and no second one is opened for the same outage. A wait that never
- * reached the set time is forgotten FORGET_S after it was last seen. An
- * outage whose passes never say they are back (a follower held for good, a
+ * reason) when the outage is over. It is closed only while it is still open
+ * and the coordinator's own: an item the operator settled by hand is left as
+ * they set it, and no second one is opened for the same outage. A close the
+ * database refuses or times out is asked again at each read. A wait that
+ * never reached the set time is forgotten FORGET_S after it was last seen. An
+ * outage whose passes never say they are back (a pass refused for good, a
  * worker of a release before these marks) is closed GIVE_UP_S after its last
- * sighting, saying so: no item stays open for ever.
+ * sighting, saying so.
  *
  * Who. The item is opened and closed as `coordinator`, with a write scope.
  * The coordinator classifies no name: set_agent_kind is the operator's, so
@@ -66,15 +72,15 @@
  *
  * Limits. A follower run by `OB1_PASSES=workers` writes no row while it waits
  * at its start (changes/349), so that wait is not seen here: the sleep
- * scheduler's start waits and every mid-pass wait are. Re-embed set down for
- * its provider is held out, not waiting, and is not counted. The role the
+ * scheduler's start waits and the mid-pass waits are, re-embed's under the
+ * scheduler only for the seconds before it is set down. The role the
  * coordinator connects as needs the `items` grant group, and the `capture`
  * group's read of the registry, which a plain `migrate.ts --grant` gives and
  * `--groups worker` alone does not: without them the count is kept, no item
- * is opened, and that is said once.
+ * is opened, and that is said once an outage.
  */
 import type { SQL } from "bun";
-import { freshBeat, readHeartbeats, type SqlTag, type WorkerHeartbeat } from "../server-portable/brain-info.ts";
+import { freshBeat, parseHeartbeats, type WorkerHeartbeat } from "../server-portable/brain-info.ts";
 
 /** The setting, in whole minutes; 0 opens no item. */
 export const NOTICE_SETTING = "OB1_OUTAGE_NOTICE_MINUTES";
@@ -82,7 +88,7 @@ export const NOTICE_SETTING = "OB1_OUTAGE_NOTICE_MINUTES";
 export const DEFAULT_NOTICE_MINUTES = 15;
 /** The setting's bound: a day. */
 export const MAX_NOTICE_MINUTES = 1440;
-/** ob1_config's key for the count and the item. */
+/** ob1_config's key for the count and the item. db/tier.ts's refresh removes it by this name, beside the heartbeat rows. */
 export const NOTICE_KEY = "outage-notice";
 /** The name the item is opened and closed under. */
 export const NOTICE_ACTOR = "coordinator";
@@ -95,6 +101,8 @@ export const GIVE_UP_S = 24 * 3600;
 /** Each statement's bound and each lock's, in ms: the database may be what is down. */
 export const NOTICE_STATEMENT_MS = 3000;
 export const NOTICE_LOCK_MS = 1000;
+/** The heartbeat rows one read takes: a brain holds a handful, and a read that met more says nothing of a row it did not take. */
+export const NOTICE_ROWS = 500;
 
 /**
  * The set time in seconds from the setting, or null for none (0), with a line
@@ -108,34 +116,38 @@ export function noticeSeconds(raw: string | undefined): { seconds: number | null
   return { seconds: DEFAULT_NOTICE_MINUTES * 60, line: `coordinator: ${NOTICE_SETTING} is not whole minutes from 0 to ${MAX_NOTICE_MINUTES}, so the default stands: ${DEFAULT_NOTICE_MINUTES}` };
 }
 
-/** A pass waiting now: its name, where in the pass, the row that says so, and the row's marks as it says so. */
-export type Waiter = { pass: string; at: "start" | "mid-pass"; key: string; run: string | null; answered: string | null };
-/** A pass that waited in the outage in hand: its row, and the row's marks at its last sighting waiting. */
-export type Waited = { pass: string; key: string; run: string | null; answered: string | null };
+/** A pass waiting now: its name, where in the pass, the row that says so, and the row's mark of that pass's last answer. */
+export type Waiter = { pass: string; at: "start" | "mid-pass"; key: string; answered: string | null };
+/** A pass that waited in the outage in hand: its row, and the row's mark for it at its last sighting waiting. */
+export type Waited = { pass: string; key: string; answered: string | null };
 /** What one read of the rows says: a pass waits, every pass that waited is back, or neither. */
 export type Seen = { kind: "waiting"; waiters: Waiter[] } | { kind: "back" } | { kind: "none" };
 
+const answeredOf = (b: WorkerHeartbeat, pass: string): string | null => (b.answered as Record<string, string> | undefined)?.[pass] ?? null;
+
 /**
  * What the heartbeat rows say now, for an outage in which `waited` passes
- * waited (none while no outage is in hand). A pass is back when its row shows
- * marks other than the ones it had waiting: a newer answer, another stamper's
- * life or none, or no row. Pure.
+ * waited (none while no outage is in hand). `present` is every key the read
+ * took, a row the parser left out among them, or null where the read met more
+ * rows than it takes: a row is gone only where the read was whole and did not
+ * hold its key. A pass is back when its row marks another answer for it than
+ * it had waiting, when the scheduler's row holds it out, or when its row is
+ * gone. Pure.
  */
-export function seen(beats: readonly WorkerHeartbeat[], waited: readonly Waited[]): Seen {
+export function seen(beats: readonly WorkerHeartbeat[], waited: readonly Waited[], present: ReadonlySet<string> | null): Seen {
   const waiters: Waiter[] = [];
   for (const b of beats) {
     if (!freshBeat(b)) continue;
-    const marks = (pass: string) => ({ run: b.waitRun ?? null, answered: (b.answered as Record<string, string> | undefined)?.[pass] ?? null });
-    for (const pass of b.waiting ?? []) waiters.push({ pass, at: "start", key: b.key, ...marks(pass) });
-    for (const pass of b.waitingMidPass ?? []) waiters.push({ pass, at: "mid-pass", key: b.key, ...marks(pass) });
+    for (const pass of b.waiting ?? []) waiters.push({ pass, at: "start", key: b.key, answered: answeredOf(b, pass) });
+    for (const pass of b.waitingMidPass ?? []) waiters.push({ pass, at: "mid-pass", key: b.key, answered: answeredOf(b, pass) });
   }
   if (waiters.length) return { kind: "waiting", waiters };
   if (waited.length === 0) return { kind: "none" };
   const back = (w: Waited): boolean => {
     const b = beats.find((x) => x.key === w.key);
-    if (b === undefined) return true;
-    if ((b.waitRun ?? null) !== w.run) return true;
-    const answered = (b.answered as Record<string, string> | undefined)?.[w.pass] ?? null;
+    if (b === undefined) return present !== null && !present.has(w.key);
+    if (b.holds?.some((h) => h.pass === w.pass)) return true;
+    const answered = answeredOf(b, w.pass);
     return answered !== null && answered !== w.answered;
   };
   return waited.every(back) ? { kind: "back" } : { kind: "none" };
@@ -152,7 +164,7 @@ export type NoticeState = {
   waitedS: number;
   since: string | null;
   lastWait: string | null;
-  /** The passes seen waiting in it, each with its row and the row's marks at its last sighting. */
+  /** The passes seen waiting in it, each with its row and the row's mark for it at its last sighting. */
   waited: Waited[];
   /** The first read, with no wait seen since, that found every one of them back. */
   backSince: string | null;
@@ -168,18 +180,25 @@ export const noOutage = (at: string, last: Seen["kind"] = "none"): NoticeState =
 /** The passes of an outage, each once, in the order first seen. */
 export const passesOf = (waited: readonly Waited[]): string[] => [...new Set(waited.map((w) => w.pass))];
 
-const isoOrNull = (v: unknown): string | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : null);
+/** A time as the count writes it, and as a stamp does: nothing else is read as one (a hand-written "1" is a date to Date.parse). */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const instantOrNull = (v: unknown): string | null => (typeof v === "string" && INSTANT.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
 const short = (v: unknown, max: number): string | null => (typeof v === "string" && v.length > 0 && v.length <= max ? v : null);
-const seconds = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(v, 366 * 86_400) : 0);
+/** At most a year of seconds: the count's own bound, so no stored number makes a text of its own. */
+export const MAX_COUNTED_S = 366 * 86_400;
+const seconds = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(v, MAX_COUNTED_S) : 0);
+/** The passes one outage keeps: more than any brain has rows for. */
+export const MAX_WAITED = 40;
 const waitedOf = (v: unknown): Waited[] => {
   if (!Array.isArray(v)) return [];
   const out: Waited[] = [];
-  for (const x of v.slice(0, 40)) {
+  for (const x of v) {
+    if (out.length >= MAX_WAITED) break;
     if (x === null || typeof x !== "object") continue;
     const r = x as Record<string, unknown>;
     const pass = short(r.pass, 100), key = short(r.key, 300);
     if (pass === null || key === null || out.some((w) => w.pass === pass && w.key === key)) continue;
-    out.push({ pass, key, run: short(r.run, 40), answered: short(r.answered, 40) });
+    out.push({ pass, key, answered: short(r.answered, 40) });
   }
   return out;
 };
@@ -194,15 +213,15 @@ export function parseNotice(value: string | null | undefined, now: string): Noti
   } catch {
     return noOutage(now);
   }
-  const at = isoOrNull(v.at);
+  const at = instantOrNull(v.at);
   if (v.v !== 1 || at === null) return noOutage(now);
-  const since = isoOrNull(v.since);
+  const since = instantOrNull(v.since);
   const last = v.last === "waiting" || v.last === "back" ? v.last : "none";
   if (since === null) return noOutage(at, last);
   const item = typeof v.item === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.item) ? v.item.toLowerCase() : null;
   return {
-    v: 1, at, last, waitedS: seconds(v.waitedS), since, lastWait: isoOrNull(v.lastWait) ?? since, waited: waitedOf(v.waited),
-    backSince: isoOrNull(v.backSince), item, opened: item === null ? null : isoOrNull(v.opened),
+    v: 1, at, last, waitedS: seconds(v.waitedS), since, lastWait: instantOrNull(v.lastWait) ?? since, waited: waitedOf(v.waited),
+    backSince: instantOrNull(v.backSince), item, opened: item === null ? null : instantOrNull(v.opened),
   };
 }
 
@@ -218,17 +237,17 @@ const andList = (xs: readonly string[]): string => (xs.length <= 1 ? xs.join("")
 /** At most six names, each at most forty characters: a row's pass names are the scheduler's own, and short. */
 const named = (xs: readonly string[]): string[] => xs.slice(0, 6).map((x) => (x.length > 40 ? `${x.slice(0, 39)}…` : x));
 
-/** The item's text: at most 1000 characters, open_item's bound. Pure. */
+/** The item's text: at most 1000 characters, open_item's bound. The time is the outage's in all, not each pass's. Pure. */
 export function openText(passes: readonly string[], waiters: readonly Pick<Waiter, "pass" | "at">[], waitedS: number, since: string): string {
   const now = waiters.length ? ` Waiting now: ${andList(waiters.slice(0, 6).map((w) => `${named([w.pass])[0]} (${w.at === "start" ? "at its start" : "mid-pass"})`))}.` : "";
-  return `Outage: ${andList(named(passes))} ${passes.length === 1 ? "has" : "have"} waited ${minutes(waitedS)} for the model server or the decision tier, first seen waiting at ${minuteOf(since)}.${now}`
-    + " The pass does nothing until it answers. brain_info and preflight say which of the two does not answer and what to do; for the decision tier on a Mac, jev/h2o/install.sh --check."
+  return `Outage: ${andList(named(passes))} seen waiting ${minutes(waitedS)} in all for the model server or the decision tier, first at ${minuteOf(since)}.${now}`
+    + " A waiting pass does nothing until its provider answers. Preflight says which of the two does not answer and what to do; for the decision tier on a Mac, jev/h2o/install.sh --check."
     + " This item is closed by the coordinator once the pass is back.";
 }
 
-/** The reason the item is closed with once its passes are back. Pure. */
+/** The reason the item is closed with once its passes wait no longer. Pure. */
 export function closeReason(passes: readonly string[], waitedS: number, backSince: string): string {
-  return `${andList(named(passes))} ${passes.length === 1 ? "is" : "are"} back since about ${minuteOf(backSince)} (its provider answered, or the pass was started again), after about ${minutes(waitedS)} seen waiting: closed by the coordinator.`;
+  return `${andList(named(passes))} ${passes.length === 1 ? "waits" : "wait"} no longer since about ${minuteOf(backSince)} (the provider answered, or the scheduler holds the pass out), after about ${minutes(waitedS)} seen waiting in all: closed by the coordinator.`;
 }
 
 /** The reason an item is closed with when its passes never said they were back. Pure. */
@@ -245,10 +264,11 @@ export function step(state: NoticeState, saw: Seen, now: string, cfg: { noticeS:
   const since = (iso: string): number => (Date.parse(now) - Date.parse(iso)) / 1000;
   if (saw.kind === "waiting") {
     const dt = Math.max(0, Math.min(since(state.at), 2 * cfg.everyS));
-    // Each waiter's marks as of now, over the ones kept for it; a pass that waited earlier and does not now keeps its own.
-    const waited = [...state.waited.filter((w) => !saw.waiters.some((x) => x.pass === w.pass && x.key === w.key)), ...saw.waiters.map(({ pass, key, run, answered }) => ({ pass, key, run, answered }))]
-      .filter((w, i, all) => all.findIndex((x) => x.pass === w.pass && x.key === w.key) === i);
-    const waitedS = state.waitedS + (state.last === "waiting" ? dt : 0);
+    // Each waiter's mark as of now, over the one kept for it; a pass that waited earlier and does not now keeps its own.
+    const waited = [...state.waited.filter((w) => !saw.waiters.some((x) => x.pass === w.pass && x.key === w.key)), ...saw.waiters.map(({ pass, key, answered }) => ({ pass, key, answered }))]
+      .filter((w, i, all) => all.findIndex((x) => x.pass === w.pass && x.key === w.key) === i)
+      .slice(0, MAX_WAITED);
+    const waitedS = Math.min(MAX_COUNTED_S, state.waitedS + (state.last === "waiting" ? dt : 0));
     const first = state.since ?? now;
     const next: NoticeState = { ...state, at: now, last: "waiting", waitedS, since: first, lastWait: now, waited, backSince: null };
     return { state: next, action: next.item === null && waitedS >= cfg.noticeS ? { open: openText(passesOf(waited), saw.waiters, waitedS, first) } : null };
@@ -272,26 +292,55 @@ export type TickResult =
   | { did: "counted"; state: NoticeState }
   | { did: "opened"; item: string; text: string; state: NoticeState }
   | { did: "closed"; item: string; outcome: string; state: NoticeState }
-  | { did: "not-opened"; why: string; state: NoticeState };
+  | { did: "not-opened"; why: string; state: NoticeState }
+  | { did: "not-closed"; item: string; why: string; state: NoticeState };
 
 type ItemAnswer = { outcome?: string; code?: string | null; message?: string | null; item?: { id?: string } | null };
+/** A transaction's client, as tick uses one: a tagged statement, and a savepoint. */
+type Tx = ((strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>) & { savepoint<T>(fn: (sp: Tx) => Promise<T>): Promise<T> };
+
+/** Each statement and each lock of the transaction bounded, for the transaction alone. */
+const bound = (tx: Tx) => tx`SELECT set_config('statement_timeout', ${String(NOTICE_STATEMENT_MS)}, true), set_config('lock_timeout', ${String(NOTICE_LOCK_MS)}, true)`;
+
+/** The heartbeat rows, read whole where the brain holds at most NOTICE_ROWS: the parsed rows, and every key taken (null where there were more). */
+async function rowsOf(tx: Tx): Promise<{ beats: WorkerHeartbeat[]; present: ReadonlySet<string> | null }> {
+  const rows = (await tx`
+    SELECT key, value, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at,
+           extract(epoch FROM now() - updated_at)::float8 AS age_s, count(*) OVER () AS total
+      FROM ob1_config WHERE key LIKE 'heartbeat:%' ORDER BY key LIMIT ${NOTICE_ROWS}`) as { key: string; value: unknown; at: unknown; age_s: unknown; total: unknown }[];
+  const whole = rows.length === 0 || Number(rows[0].total) <= rows.length;
+  return { beats: parseHeartbeats(rows).heartbeats, present: whole ? new Set(rows.map((r) => r.key)) : null };
+}
 
 /**
- * One read against the database, in one transaction under the count's row
- * lock: the rows read, the count moved, the item opened or closed, the count
- * written where an outage is in hand before or after. An item that could not
- * be opened (the role's grants) leaves the count written without it, so the
- * next read asks again.
+ * One read against the database. With no outage in hand and no pass waiting
+ * it is two reads in a transaction that takes no lock and writes nothing.
+ * Otherwise one transaction under the count's row lock: the rows read, the
+ * count moved, the item opened or closed, the count written. An item that
+ * could not be opened (the role's grants) leaves the count written without
+ * it, and one that could not be closed (a lock held, a statement's bound)
+ * leaves the outage in hand, so the next read asks again.
  */
 export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): Promise<TickResult> {
-  return (await sql.begin(async (tx) => {
-    await tx`SELECT set_config('statement_timeout', ${String(NOTICE_STATEMENT_MS)}, true), set_config('lock_timeout', ${String(NOTICE_LOCK_MS)}, true)`;
+  const idle = (await sql.begin(async (raw) => {
+    const tx = raw as unknown as Tx;
+    await bound(tx);
+    const [r] = (await tx`SELECT (SELECT value FROM ob1_config WHERE key = ${NOTICE_KEY}) AS value,
+                                 to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now`) as { value: string | null; now: string }[];
+    if (parseNotice(r.value, r.now).since !== null) return null;
+    const { beats, present } = await rowsOf(tx);
+    return seen(beats, [], present).kind === "waiting" ? null : noOutage(r.now);
+  })) as NoticeState | null;
+  if (idle !== null) return { did: "counted", state: idle };
+  return (await sql.begin(async (raw) => {
+    const tx = raw as unknown as Tx;
+    await bound(tx);
     await tx`INSERT INTO ob1_config (key, value) VALUES (${NOTICE_KEY}, '{}') ON CONFLICT (key) DO NOTHING`;
     const [row] = (await tx`SELECT value, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now
                               FROM ob1_config WHERE key = ${NOTICE_KEY} FOR UPDATE`) as { value: string; now: string }[];
     const before = parseNotice(row.value, row.now);
-    const { heartbeats } = await readHeartbeats(tx as unknown as SqlTag);
-    const { state, action } = step(before, seen(heartbeats, before.waited), row.now, cfg);
+    const { beats, present } = await rowsOf(tx);
+    const { state, action } = step(before, seen(beats, before.waited, present), row.now, cfg);
     const save = (s: NoticeState) => tx`UPDATE ob1_config SET value = ${JSON.stringify(s)}, updated_at = now() WHERE key = ${NOTICE_KEY}`;
     if (action === null) {
       if (before.since !== null || state.since !== null) await save(state);
@@ -319,18 +368,31 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
       await save(withItem);
       return { did: "opened", item: withItem.item as string, text: action.open, state: withItem } satisfies TickResult;
     }
-    // Closed while it is still open; one the operator settled by hand, or that is gone, is left. Each leaves no outage in hand.
+    // Closed while it is still open and the coordinator's own. One the operator settled by hand, one that is another's
+    // (the count's row is the worker group's to write, items are not), or one that is gone is left: each leaves no
+    // outage in hand. One the database would not close now (a lock held, a bound passed, a refusal) is asked again.
     let outcome: string;
+    let failed = false;
     try {
       outcome = await tx.savepoint(async (sp) => {
-        const [was] = (await sp`SELECT status FROM open_items WHERE item_id = ${action.item}::uuid FOR UPDATE`) as { status: string }[];
+        const [was] = (await sp`SELECT status, opened_by_name FROM open_items WHERE item_id = ${action.item}::uuid FOR UPDATE`) as { status: string; opened_by_name: string }[];
         if (!was) return "gone";
+        if (was.opened_by_name !== NOTICE_ACTOR) return "left: not the coordinator's item";
         if (was.status !== "open") return `left ${was.status}`;
         const [{ r }] = (await sp`SELECT set_item_status(${action.item}::text, 'done'::text, ${action.close}::text, ${envelope}::jsonb) AS r`) as { r: ItemAnswer }[];
-        return r.outcome === "refused" ? `refused${r.code ? ` ${r.code}` : ""}` : r.outcome ?? "no outcome";
+        if (r.outcome === "changed") return "changed";
+        failed = true;
+        return `${r.outcome ?? "no outcome"}${r.code ? ` ${r.code}` : ""}`;
       });
     } catch (e) {
-      outcome = `error: ${(e as Error).message.split("\n")[0].slice(0, 200)}`;
+      failed = true;
+      outcome = (e as Error).message.split("\n")[0].slice(0, 200);
+    }
+    if (failed) {
+      // The outage stays in hand as it was read: the next read finds it over again and asks again.
+      const kept: NoticeState = { ...before, at: row.now };
+      await save(kept);
+      return { did: "not-closed", item: action.item, why: outcome, state: kept } satisfies TickResult;
     }
     await save(state);
     return { did: "closed", item: action.item, outcome, state } satisfies TickResult;
@@ -339,29 +401,42 @@ export async function tick(sql: SQL, cfg: { noticeS: number; everyS: number }): 
 
 /**
  * The watch the coordinator keeps: a read every `everyS`, never two at once,
- * each one's lines said through `err`; a failure is said once until a read
- * lands, and an item that could not be opened once until one is. The timer
- * holds no process open. `stop` ends it and waits for a read in hand, at most
- * `timeoutMs`.
+ * each one's lines said through `err`. A failure is said once until a read
+ * lands; a read that has not ended in `timeoutMs` (a database that holds the
+ * connection and does not answer) is said once, and no further read starts
+ * until it ends; an item that could not be opened, or closed, is said once an
+ * outage. The timer holds no process open. `stop` ends it and waits for a
+ * read in hand, at most `timeoutMs`.
  */
 export function watchOutages(o: { sql: SQL; noticeS: number; everyS: number; err: (line: string) => void; timeoutMs?: number; run?: typeof tick }): { stop(): Promise<void> } {
   const run = o.run ?? tick;
+  const boundMs = o.timeoutMs ?? 10_000;
   let inHand: Promise<void> | null = null;
+  let began = 0;
   let failing = false;
+  let overdue = false;
   let unopened = false;
+  let unclosed = false;
   const one = async (): Promise<void> => {
     try {
       const r = await run(o.sql, { noticeS: o.noticeS, everyS: o.everyS });
       failing = false;
+      const passes = passesOf(r.state.waited).join(", ");
       if (r.did === "opened") {
-        unopened = false;
-        o.err(`coordinator: ${passesOf(r.state.waited).join(", ")} waited ${minutes(r.state.waitedS)} for the model server or the decision tier: said by open item ${r.item}`);
+        o.err(`coordinator: ${passes} seen waiting ${minutes(r.state.waitedS)} for the model server or the decision tier: said by open item ${r.item}`);
       } else if (r.did === "closed") {
-        unopened = false;
         o.err(`coordinator: the outage is over${r.outcome === "changed" ? ", and open item" : "; open item"} ${r.item} ${r.outcome === "changed" ? "is closed" : `was not closed by this (${r.outcome})`}`);
       } else if (r.did === "not-opened") {
-        if (!unopened) o.err(`coordinator: ${passesOf(r.state.waited).join(", ")} waited ${minutes(r.state.waitedS)} for the model server or the decision tier, and no item could be opened to say so (${r.why}) — the role this connects as needs the items and capture grant groups (db/migrate.ts --grant); asked again every ${o.everyS} s`);
+        if (!unopened) o.err(`coordinator: ${passes} seen waiting ${minutes(r.state.waitedS)} for the model server or the decision tier, and no item could be opened to say so (${r.why}) — the role this connects as needs the items and capture grant groups (db/migrate.ts --grant); asked again every ${o.everyS} s`);
         unopened = true;
+      } else if (r.did === "not-closed") {
+        if (!unclosed) o.err(`coordinator: the outage is over, and open item ${r.item} could not be closed (${r.why}) — asked again every ${o.everyS} s`);
+        unclosed = true;
+      }
+      // Each is said once an outage: with none in hand, the next one says its own.
+      if (r.state.since === null) {
+        unopened = false;
+        unclosed = false;
       }
     } catch (e) {
       if (!failing) o.err(`coordinator: could not read the passes' rows for an outage (${((e as Error)?.message ?? String(e)).split("\n")[0].slice(0, 200)}) — the passes run on, and it is read again every ${o.everyS} s`);
@@ -369,8 +444,18 @@ export function watchOutages(o: { sql: SQL; noticeS: number; everyS: number; err
     }
   };
   const timer = setInterval(() => {
-    if (inHand !== null) return;
-    inHand = one().finally(() => { inHand = null; });
+    if (inHand !== null) {
+      if (!overdue && Date.now() - began > boundMs) {
+        overdue = true;
+        o.err(`coordinator: a read of the passes' rows for an outage has not ended in ${Math.round(boundMs / 1000)} s — the database holds it; no further read starts until it ends`);
+      }
+      return;
+    }
+    began = Date.now();
+    inHand = one().finally(() => {
+      inHand = null;
+      overdue = false;
+    });
   }, o.everyS * 1000);
   timer.unref?.();
   return {
@@ -378,7 +463,7 @@ export function watchOutages(o: { sql: SQL; noticeS: number; everyS: number; err
       clearInterval(timer);
       if (inHand === null) return;
       let late: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([inHand, new Promise<void>((resolve) => { late = setTimeout(resolve, o.timeoutMs ?? 10_000); })]);
+      await Promise.race([inHand, new Promise<void>((resolve) => { late = setTimeout(resolve, boundMs); })]);
       clearTimeout(late);
     },
   };

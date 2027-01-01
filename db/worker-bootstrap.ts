@@ -1122,15 +1122,21 @@ export async function waitAtStart(o: {
   const down = Date.now();
   o.writer.err(`  ${o.who} is not answering at start (${o.why.slice(0, 200)}) — the follower ${o.meanwhile} after ${OUTAGE_MS.first / 1000} s and then twice as long each time, up to ${OUTAGE_MS.max / 60_000} min`);
   await o.stamper?.startWait?.(true);
-  // Unsaid with whether the provider answered, a refusal included, or a stop or a wake ended the wait (SMD-5704).
+  // Unsaid with whether the provider answered and nothing refuses the start (SMD-5704): read before the word, so a
+  // provider back with a refusal (a key revoked, a model unserved) is not said as an answer. A stop or a wake: not one.
   let answered: Probe | null = null;
+  let refused: FollowerRefusal | null = null;
+  let up = false;
   try {
     answered = await probeUntil(() => o.probe(o.wake), o.wake, (p) => p.state !== "out", o.sleep);
+    if (answered !== null) {
+      refused = await o.refusal(answered, o.wake);
+      up = refused === null;
+    }
   } finally {
-    await o.stamper?.startWait?.(false, answered !== null);
+    await o.stamper?.startWait?.(false, up);
   }
   if (answered === null) return null;
-  const refused = await o.refusal(answered, o.wake);
   if (refused) return { refused };
   o.writer.out(`  ${o.who} answers after ${Math.round((Date.now() - down) / 1000)} s`);
   return "up";
@@ -1259,13 +1265,13 @@ export async function waitOutProvider(o: {
     : `after ${outageWait(from) / 1000} s and then twice as long each time, up to ${OUTAGE_MS.max / 60_000} min`;
   o.writer.err(`  ${o.who} is not answering (${(o.outage.reason ?? "").slice(0, 200)}) — unfinished thoughts are back in the pool, recorded nothing; the follower calls ${o.calls} ${schedule}${from > 0 ? (o.pausesBefore ? CARRIED_NOTE_PAUSED : CARRIED_NOTE) : ""}`);
   await o.stamper?.providerWait?.(true, byThought);
-  // Whether a probe got an answer, a refusal included, before the wait's end (SMD-5704): said as the wait is unsaid.
+  // Whether a probe got an answer that refused nothing before the wait's end (SMD-5704): said as the wait is unsaid.
   let gotAnswer = false;
   try {
     let step = from;
     const answered = await probeUntil(() => { step++; return o.probe(o.wake); }, o.wake, (p) => !isOut(p), o.sleep, from, fixed);
     if (answered === null) return null;
-    gotAnswer = true;
+    gotAnswer = answered.state !== "refused";
     if (answered.state === "refused") {
       o.writer.err(`  ${answered.tier ? "the decision tier" : o.who} answers now, refusing the request itself (${answered.why.slice(0, 160)}) — the follower stops; nothing is marked failed`);
       return answered.tier ? { refused: answered.why, tier: true } : { refused: answered.why };

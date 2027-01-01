@@ -2023,6 +2023,9 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
         onError: (e) => err(`  heartbeat ${stampKey("reembed", JOB)} not written: ${e.message.split("\n")[0]} — ${databaseUnavailable(e) ? "the database is not answering" : "a role needs the worker grant group (INSERT, UPDATE on ob1_config)"}${stopping ? "" : "; the follower goes on"}`),
       })
     : null;
+  // The follower's own row marks its provider answered where the start's probe was made and answered (SMD-5704): a
+  // follower started again mid-outage has no row while it waits at its start, and this one says the wait is over.
+  if (opts.stamper === undefined && probed) stamper?.answered?.("reembed");
   /** A pass under the follower's stamp: one that throws ends the run, its row saying so first (extract-entities.ts's). */
   const stamped = async (pass: Promise<void>): Promise<void> => {
     try {

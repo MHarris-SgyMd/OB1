@@ -2717,20 +2717,6 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    */
   const waitingMidPass = new Set<PassName>();
   /**
-   * The passes whose last wait for a provider has had no answer yet (SMD-5704): in from a wait's start, out at the
-   * provider's answer — as the wait ends on one, or, where a set-down or a stop of the pass ended the wait before, at
-   * the pass's next start whose first probe it answers (startAnswered). The answer is marked on the row
-   * (PassStamper.answered), which the coordinator's outage notice reads to know the pass is back; a start with no such
-   * wait behind it marks nothing. A pass's ok word is no such answer: re-embed set down mid-wait stamps one.
-   */
-  const unanswered = new Set<PassName>();
-  /** The pass's provider answered: marked on the row where a wait of its was unanswered, and whether it was. */
-  const nowAnswered = (pass: PassName): boolean => {
-    if (!unanswered.delete(pass)) return false;
-    stamper.answered?.(pass);
-    return true;
-  };
-  /**
    * Re-embed's clock for its bound and cap (SMD-4254 review pass 3, cold read): the scheduler's, stopped while a
    * period's gate is closed. A live write's pause holds the isolated drain at the gate, and the claim passes are paused
    * besides, so the pause is no hold of the isolation's; counted, it used up the cap, and the resume set re-embed down,
@@ -2819,23 +2805,23 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     during: (p) => p,
     alive: async () => {},
     async startWait(on, answered) {
-      if (on) {
-        waitingAtStart.add(pass);
-        unanswered.add(pass);
-      } else waitingAtStart.delete(pass);
-      if (!on && answered === true) nowAnswered(pass);
+      if (on) waitingAtStart.add(pass);
+      else waitingAtStart.delete(pass);
+      // The pass's provider answered and refused nothing (SMD-5704): marked on the row, by pass, which the coordinator's
+      // outage notice reads to know the pass is back. A pass's ok word is no such answer: re-embed set down mid-wait
+      // stamps one.
+      if (!on && answered === true) stamper.answered?.(pass);
       await sayWaiting();
     },
-    // A start whose first probe answered, no wait begun: stamped only where it marks an answer.
+    // A start whose first probe answered, no wait begun: marked too, so a wait a set-down or a stop ended earlier, in
+    // this scheduler or the one before it, is known to be over. No write of its own: the pass's next stamp carries it.
     async startAnswered() {
-      if (nowAnswered(pass)) await sayWaiting();
+      stamper.answered?.(pass);
     },
     async providerWait(on, byThought, answered) {
-      if (on) {
-        waitingMidPass.add(pass);
-        unanswered.add(pass);
-      } else waitingMidPass.delete(pass);
-      if (!on && answered === true) nowAnswered(pass);
+      if (on) waitingMidPass.add(pass);
+      else waitingMidPass.delete(pass);
+      if (!on && answered === true) stamper.answered?.(pass);
       // Each wait its own: its start is the bound's, taken as the word comes (SMD-4254). The first of an isolation
       // begins the isolation's count, which runs on between its waits (review pass 2).
       if (pass === "reembed") {

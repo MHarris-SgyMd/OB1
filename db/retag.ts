@@ -887,7 +887,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
 
   // A follower's heartbeat (db/claim-run.ts's followerStamper).
   const stamper = followerStamper({
-    sql, worker: "retag", job: JOB, follow: FOLLOW, stamper: opts.stamper, err,
+    sql, worker: "retag", job: JOB, follow: FOLLOW, stamper: opts.stamper, err, answered: start.providerAnswered,
     // The database gone is said as such, as reembed.ts says it (review pass 2, walkthrough: a grant was blamed).
     onError: (e) => err(`  heartbeat ${stampKey("retag", JOB)} not written: ${e.message.split("\n")[0]} — ${databaseUnavailable(e) ? "the database is not answering" : "a role needs the worker grant group (INSERT, UPDATE on ob1_config)"}${stops.stopping || limitReached() ? "" : "; the follower goes on"}`),
   });

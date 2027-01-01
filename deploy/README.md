@@ -1882,11 +1882,16 @@ reads the passes' rows every minute, and once a pass has waited
 `OB1_OUTAGE_NOTICE_MINUTES` (15; whole minutes to 1440, 0 for never) it opens
 an item in the brain to say so: one for the outage, which the agenda shows,
 naming the passes that wait and since when. It closes the item once the pass
-is back and has not been seen waiting for five minutes: the pass's row marks a
-wait that ended on an answer (`answered`), or shows that its worker was
-started again. An item you settled yourself is left as you set it, and one
-whose passes never say they are back is closed after a day, saying so. A pause
-shorter than the set time opens nothing. The count is kept in `ob1_config`
+is back and has not been seen waiting for five minutes. The pass says so
+itself: its row marks when its provider last answered a probe and refused
+nothing (`answered`), at a start or as a wait ended, and a newer mark than the
+one it had waiting is the pass back. A provider that comes back with a refusal
+(a key revoked, a model unserved) is not back: the item stays open, and
+preflight says the refusal. A pass the sleep scheduler holds out is no longer
+waiting. An item you settled yourself is left as you set it, and one whose
+passes never say they are back is closed after a day, saying so. One pause
+shorter than the set time opens nothing; waits less than five minutes apart
+are one outage, and their time adds up. The count is kept in `ob1_config`
 (`outage-notice`), so a coordinator restarted mid-outage goes on from it
 (`db/outage-notice.ts`, SMD-5704). The item is opened as `coordinator`, a name
 the coordinator classifies nowhere: it stands at no trust until you give the
@@ -1894,8 +1899,10 @@ name a kind (`SELECT set_agent_kind('coordinator', 'agent')`). The role the
 coordinator connects as needs the `items` and `capture` grant groups, which a
 plain `db/migrate.ts --grant` gives; without them the log says once that no
 item could be opened. Not seen: a `workers` follower waiting at its start,
-which writes no row until its first pass; the sleep scheduler's start waits
-and every mid-pass wait are.
+which writes no row until its first pass. The sleep scheduler's start waits
+and the mid-pass waits are seen, re-embed's under the scheduler only for the
+seconds before it is set down. The item says a pass waits, not on which of the
+two: preflight's rows dial each and say.
 
 `jev` is `unless-stopped` as well, and needs no supervisor: serving, it
 never exits on its own. A fetch that fails or hashes wrong, an engine that does
