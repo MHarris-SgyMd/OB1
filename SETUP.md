@@ -449,8 +449,8 @@ coordinator's dispatch makes where `OB1_DISPATCH_KEY` is set (SMD-5504), and
 every server refuses it as a caller's key. List a run key's line in
 `MCP_ACCESS_KEYS` only for a plugin whose n8n workflows provisioning loads
 ([`plugins/README.md`](plugins/README.md), "Loading into n8n"), and a
-coordinate line only with the dispatch key (`deploy/.env.example` has the
-steps): a stack needs neither otherwise. A release from before these scopes
+coordinate line only with the dispatch key (`plugins/README.md` has the
+steps, and `deploy/.env.example` the settings): a stack needs neither otherwise. A release from before these scopes
 (before 2.4.0) fails its preflight on either line, and its `api` does not
 start. So a rollback to one, or a brain still on one, would be down. Take the
 lines out before rolling back.

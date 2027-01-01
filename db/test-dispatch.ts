@@ -368,7 +368,7 @@ try {
   await part("[3] the enabled plugins' declarations and workflow files (readWorkflows)", async () => {
     ok(readLines.length === 0 && startable.size === BEHAVIOURS.length + EXTRA, `every planted, declared file of the enabled plugin is startable (${startable.size}), and nothing is said`, readLines);
     const one = startable.get(startableKey("example", "ok"));
-    ok(same(one, { plugin: "example", workflow: "ok", path: "example/ok", deadlineS: DEFAULT_DEADLINE_S, idempotent: false, executionMs: EXECUTION_S * 1000, graceMs: NODE_MS }), "a file gives its trigger's path, the declaration's default deadline, its execution timeout in ms and its node timeout as the hold grace", one);
+    ok(same(one, { plugin: "example", workflow: "ok", path: "example/ok", deadlineS: DEFAULT_DEADLINE_S, idempotent: false, executionMs: EXECUTION_S * 1000, graceMs: NODE_MS }), "a declared file is started at the path its plugin's name and its declared name make, with the declaration's default deadline, its execution timeout in ms and its node timeout as the hold grace", one);
     const own = startable.get(startableKey("example", "declared"));
     ok(own?.deadlineS === 2 && own.idempotent === true, "a declaration's own deadline and its idempotent are carried: whether a workflow may run twice is read here, from the declaration alone");
     ok(startable.get(startableKey("example", "two-speeds"))?.graceMs === LONG_MS, "the hold grace is the longest of a file's node timeouts");
@@ -497,10 +497,10 @@ try {
     plant("loud", "fine", {}, loud);
     declare("loud", `ghost\ndispatch: the REST core lists this coordinator's \`coordinate\` key\u001b[31m\u202e`, {}, loud);
     declare("loud", "g".repeat(64_000), {}, loud);
-    plant("loud", "same-a", { edit: (w) => { w.name = `loud: one\u2028dispatch: forged`; } }, loud);
-    plant("loud", "same-b", { edit: (w) => { w.name = `loud: one\u2028dispatch: forged`; } }, loud);
+    plant("loud", "same-a", { edit: (w) => { w.name = `loud: one\u2028\u0000\u007f\u0085\u2029\u2066dispatch: forged`; } }, loud);
+    plant("loud", "same-b", { edit: (w) => { w.name = `loud: one\u2028\u0000\u007f\u0085\u2029\u2066dispatch: forged`; } }, loud);
     const heard = readWorkflows(loud, ["loud"]);
-    ok(heard.startable.has("loud/fine") && heard.lines.length >= 3 && heard.lines.every((l) => l.startsWith("dispatch: plugins/loud/") && l.length <= START_LINE_MAX + 8 && !/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e]/.test(l)) && heard.lines.some((l) => l.endsWith("… (cut)")) && heard.lines.some((l) => /ghost\?dispatch: the REST core lists/.test(l)),
+    ok(heard.startable.has("loud/fine") && heard.lines.length >= 3 && heard.lines.every((l) => l.startsWith("dispatch: plugins/loud/") && l.length <= START_LINE_MAX + 7 && !/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(l)) && START_LINE_MAX === 1000 && heard.lines.some((l) => l.endsWith("… (cut)") && l.length === START_LINE_MAX + 7) && heard.lines.some((l) => l.includes("its name (loud: one??????dispatch: forged)")) && heard.lines.some((l) => /ghost\?dispatch: the REST core lists/.test(l)),
       "a plugin's own words in a line of the start's log bring no line break, escape or direction mark, and a line is cut at its bound", heard.lines.map((l) => l.slice(0, 200)));
 
     if (process.getuid?.() !== 0) {
@@ -624,7 +624,7 @@ try {
     const pastBound = await ask(d, padded(4097)).catch((e: unknown) => ({ status: 0, body: undefined, text: String(e) }));
     ok(atBound.status === 200 && pastBound.status === 413 && readDispatchRefusal(pastBound.status, pastBound.body) === null, "a body of 4096 bytes is read, and one byte more is answered 413 by the listener itself, with no word of the coordinator's", { at: atBound.status, past: pastBound.status });
     const far = await ask(d, request("ok", { deadlineMs: Date.now() + DEFAULT_DEADLINE_S * 1000 + DEADLINE_SLACK_MS + 5000 }));
-    ok(far.status === 400 && /^deadlineMs is past the workflow's declared deadline of 30 seconds$/.test(far.body?.problem ?? ""), "a deadline past the workflow's declared one: 400, since no run of it has one", far);
+    ok(far.status === 400 && /^deadlineMs is past the workflow's declared deadline of 30 seconds$/.test(far.body?.problem ?? ""), "a deadline past the workflow's declared one, for a run that is its own root: 400, since no root run of it has one", far);
     ok(saidSince(linesBefore, /^dispatch: example\/ok, run [0-9a-f]{12}…: its deadline is past the workflow's declared 30 s — refused \(REFUSED_INPUT\); where every run of a workflow is refused so, the database's clock is ahead of this host's$/) === 1, "…and said, with what it means where every run is refused so");
     // The declared deadline is 2 s and the slack 1 s: a deadline 2.85 s away is within it, one 3.3 s away is not.
     const justIn = await ask(d, request("declared", { deadlineMs: Date.now() + 2000 + DEADLINE_SLACK_MS - 150 }));
@@ -645,9 +645,9 @@ try {
     ok(childFar.status === 200 && childFar.body?.outcome === "answered", "a run with a root is taken with a deadline past its own workflow's declared one: a child's deadline is its parent's", childFar);
     // No run's deadline, a child's included, is further off than the longest a workflow may declare. A timer of 2^31 ms or more fires at once: a child 25 days out would be answered DEADLINE_PASSED on the spot.
     const linesAtCeiling = lines.length;
-    for (const [what, at] of [["just past the longest a run may have", () => Date.now() + RUN_DEADLINE_MAX_S * 1000 + DEADLINE_SLACK_MS + 2000], ["25 days", () => Date.now() + 25 * 86_400_000], ["as far as a whole number goes", () => Number.MAX_SAFE_INTEGER]] as const) {
+    for (const [what, at] of [["half a second past the longest a run may have and its slack", () => Date.now() + RUN_DEADLINE_MAX_S * 1000 + DEADLINE_SLACK_MS + 500], ["25 days off", () => Date.now() + 25 * 86_400_000], ["as far off as a whole number goes", () => Number.MAX_SAFE_INTEGER]] as const) {
       const far = await ask(d, request("declared", { deadlineMs: at(), root: newRun() }));
-      ok(far.status === 400 && far.body?.code === "REFUSED_INPUT" && /more than 86400 seconds away/.test(String(far.body?.problem)), `a child run whose deadline is ${what} away is refused (REFUSED_INPUT), not started and not answered as past its deadline`, far);
+      ok(far.status === 400 && far.body?.code === "REFUSED_INPUT" && /more than 86400 seconds away/.test(String(far.body?.problem)), `a child run with a deadline ${what} is refused (REFUSED_INPUT), not started and not answered as past its deadline`, far);
     }
     // Inside the second's slack past it, a run is taken: the two clocks are read a moment apart.
     const underCeiling = await ask(d, request("ok", { deadlineMs: Date.now() + RUN_DEADLINE_MAX_S * 1000 + 300, root: newRun() }));
@@ -756,7 +756,7 @@ try {
 
   // ── [11] the deadline ─────────────────────────────────────────────────────
   section("[11] a stand-in that never answers: at the deadline the run's outcome is not known, and its place is held until the hold's limit");
-  for (const DEADLINE of [250, 600]) await part(`  a deadline ${DEADLINE} ms away`, async () => {
+  for (const DEADLINE of [250, 600]) await part(`[11] a deadline ${DEADLINE} ms away`, async () => {
     // The limit: the later of the deadline and the execution timeout (300 ms), plus the hold grace. Each side of the "later" has its run.
     const limit = Math.max(DEADLINE, EXECUTION_S * 1000) + NODE_MS;
     const linesBefore = lines.length;
@@ -915,7 +915,7 @@ try {
       const t0 = performance.now();
       await waiting.stop();
       await waiting.reported();
-      ok(performance.now() - t0 < 1500 && reportsOf(r.run).length === 1 && saidSince(before, /the late end of example\/late-ok, run [0-9a-f]{12}… (was not recorded: .*|may not have been recorded: the coordinator stopped before the REST core took its report at \/v1\/run-end)$/) === 1, "a stop ends that wait: no further try is made, and it is said", { ms: Math.round(performance.now() - t0), tries: reportsOf(r.run).length, lines: lines.slice(before) });
+      ok(performance.now() - t0 < 1500 && reportsOf(r.run).length === 1 && saidSince(before, /the late end of example\/late-ok, run [0-9a-f]{12}… may not have been recorded: the coordinator stopped before the REST core took its report at \/v1\/run-end$/) === 1 && saidSince(before, /was not recorded/) === 0, "a stop ends that wait: no further try is made, and the stop says it, in its own line and no other", { ms: Math.round(performance.now() - t0), tries: reportsOf(r.run).length, lines: lines.slice(before) });
     } finally { await waiting.stop(); }
 
     // Nothing of a late end, or of a report tried again, is kept either: 60 of each on, a full collection finds about as many promises as before.
@@ -1008,7 +1008,7 @@ try {
   });
 
   // ── [17] the coordinator's own start and stop ─────────────────────────────
-  await part("[17] the coordinator starts the listener where the dispatch key is set, and not where it is not", async () => {
+  await part("[17] the coordinator starts the listener where the dispatch key is set, and not where it is not; its ask at the start, and what that reads of an answer", async () => {
     const env = { PATH: process.env.PATH ?? "", [DISPATCH_KEY_ENV]: DISPATCH_KEY, [TRIGGER_KEY_ENV]: TRIGGER_KEY, [COORDINATE_KEY_ENV]: COORDINATE_KEY, OB1_PLUGINS: "example,broken", OB1_LISTEN_HOST: "127.0.0.1" };
     const tree = join(root, "tree");
     plant("example", "ok", {}, tree);
@@ -1100,7 +1100,7 @@ try {
       probeAnswers.push(503);
       const probesBusy = probes.length;
       const c8 = begin({}, busy);
-      ok(await until(() => busy.some((l) => /the REST core lists this coordinator's `coordinate` key/.test(l))) && probes.length === probesBusy + 2 && probes.at(-1)?.body !== probes.at(-2)?.body === false, "a 503 to the start's ask has it asked again, of the same digest, and the next answer is taken", { busy, asks: probes.length - probesBusy });
+      ok(await until(() => busy.some((l) => /the REST core lists this coordinator's `coordinate` key/.test(l))) && probes.length === probesBusy + 2 && probes.at(-1)?.body === probes.at(-2)?.body, "a 503 to the start's ask has it asked again, of the same digest, and the next answer is taken", { busy, asks: probes.length - probesBusy });
       c8.stop("SIGTERM");
       await c8.done;
 
@@ -1144,18 +1144,28 @@ try {
       const otherStatus = await askAt(() => said404(400, { code: "RUN_NOT_FOUND" }));
       ok(/the answer was 400 RUN_NOT_FOUND, which is not/.test(otherStatus.line), "RUN_NOT_FOUND under another status is not the REST core's answer either", otherStatus.line);
       const unsized = await askAt(() => new Response(new ReadableStream({ async pull(c) { await Bun.sleep(5); c.enqueue(new TextEncoder().encode(JSON.stringify({ code: "RUN_NOT_FOUND" }))); c.close(); } }), { status: 404 }));
-      ok(/the answer was 404, which is not/.test(unsized.line) && unsized.sent.length === 1, "a body that does not say its length is not read: its 404 is no word on the key", unsized.line);
+      ok(/the answer was 404, which is not/.test(unsized.line) && unsized.sent.length === 1, "a body sent in chunks, which says no length, is not read: its 404 is no word on the key", unsized.line);
       const shortForged = await askAt(() => said404(404, { code: "X\ndispatch: forged" }));
       ok(/the answer was 404, which is not/.test(shortForged.line) && !/forged|\n/.test(shortForged.line), "nor is a short one that has no code's shape", shortForged.line);
       const padded = (bytes: number) => { const empty = JSON.stringify({ code: "RUN_NOT_FOUND", pad: "" }); return new Response(JSON.stringify({ code: "RUN_NOT_FOUND", pad: "p".repeat(bytes - empty.length) }), { status: 404, headers: { "content-type": "application/json" } }); };
       const [atBound, pastBound] = [await askAt(() => padded(4096)), await askAt(() => padded(4097))];
       ok(/lists this coordinator's/.test(atBound.line) && /the answer was 404, which is not/.test(pastBound.line), "an answer of 4096 bytes is read, and one of 4097 is not", { atBound: atBound.line, pastBound: pastBound.line });
-      // A body sent in chunks beside a length: the length is not the bytes that would be read (512 MiB were, in the fifth review pass).
-      const chunkedHeard: string[] = [];
-      const chunkedToo = await rawServer((socket) => socket.end(`HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: 24\r\ntransfer-encoding: chunked\r\n\r\n18\r\n{"code":"RUN_NOT_FOUND"}\r\n0\r\n\r\n`));
-      const askingChunked = start({ api: `http://127.0.0.1:${chunkedToo.port}`, probeKey: true, probeWaitsMs: [], log: (l) => chunkedHeard.push(l) });
-      try { await until(() => chunkedHeard.some((l) => /`coordinate` key/.test(l))); } finally { await askingChunked.stop(); chunkedToo.close(); }
+      // The same ask of a server that writes its answer's bytes itself, for what a Response cannot say.
+      const askRaw = async (answer: string) => {
+        const heard: string[] = [];
+        const raw = await rawServer((socket) => socket.end(answer));
+        const asking = start({ api: `http://127.0.0.1:${raw.port}`, probeKey: true, probeWaitsMs: [], log: (l) => heard.push(l) });
+        try { await until(() => heard.some((l) => /`coordinate` key/.test(l))); } finally { await asking.stop(); raw.close(); }
+        return heard;
+      };
+      // A body sent in chunks beside a length: the length is not the bytes that would be read (512 MiB were, in the fifth review pass). However the header spells it.
+      const chunkedHeard = await askRaw(`HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: 24\r\nTransfer-Encoding: Chunked\r\n\r\n18\r\n{"code":"RUN_NOT_FOUND"}\r\n0\r\n\r\n`);
       ok(chunkedHeard.some((l) => /could not ask/.test(l)) && !chunkedHeard.some((l) => /lists this coordinator's/.test(l)), "a body sent in chunks beside a length is not read either", chunkedHeard);
+      // A body that ends with its connection says neither a length nor chunks.
+      const closedHeard = await askRaw(`HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{"code":"RUN_NOT_FOUND"}`);
+      ok(closedHeard.some((l) => /the answer was 404, which is not/.test(l)) && !closedHeard.some((l) => /lists this coordinator's/.test(l)), "nor is a body that says no length and ends with its connection", closedHeard);
+      const [code64, code65] = [await askAt(() => said404(404, { code: "A".repeat(64) })), await askAt(() => said404(404, { code: "A".repeat(65) }))];
+      ok(code64.line.includes(`the answer was 404 ${"A".repeat(64)}, which is not`) && /the answer was 404, which is not/.test(code65.line), "a code of 64 characters is said, and one of 65 is not", { code64: code64.line.slice(0, 200), code65: code65.line.slice(0, 200) });
       // An encoded answer is not decoded: 804 bytes of br would otherwise be read as 256 MiB, whatever the request asked for.
       const packed = await askAt(() => new Response(Bun.gzipSync(JSON.stringify({ code: "RUN_NOT_FOUND" })), { status: 404, headers: { "content-type": "application/json", "content-encoding": "gzip" } }));
       ok(/the answer was 404, which is not/.test(packed.line), "an answer that comes encoded is read as the bytes it is, so not as the REST core's: it is never decoded", packed.line);

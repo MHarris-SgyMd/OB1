@@ -455,11 +455,13 @@ canary_compose() {
 # SMD-3032): its access keys (MCP_ACCESS_KEYS, the legacy MCP_ACCESS_KEY),
 # the forwarder's key, the plugins' webhook secrets and their role's database
 # password. The canary's own are written in their place (env_file own-fix),
-# so they are no drift either. And the run path's two that provisioning puts
-# into n8n, the plugins' run keys and the trigger key (SMD-5502): n8n's own
-# secrets are left out above, and these go with them. A file made from here
-# on takes neither from stable's; nothing clears one from a file already
-# made (own-fix leaves them), where they do nothing, a canary running no n8n.
+# so they are no drift either. And the run path's four: the two provisioning
+# puts into n8n, the plugins' run keys and the trigger key (SMD-5502), and the
+# coordinator's two for its dispatch, one of them a brain key of stable's
+# (SMD-5504). n8n's own secrets are left out above, and these go with them.
+# A file made from here on takes none of them from stable's; nothing clears
+# one from a file already made (own-fix leaves them), where they start
+# nothing, a canary running no n8n.
 CANARY_DROPPED='POSTGRES_PASSWORD|OB1_AUTH_[A-Z0-9_]*|N8N_[A-Z0-9_]*|OB1_RUNNER_[A-Z0-9_]*|OB1_WORKER_KEY|LINEAR_[A-Z0-9_]*|GRAFANA_[A-Z0-9_]*|OB1_MONITOR_[A-Z0-9_]*|MCP_ACCESS_KEYS|MCP_ACCESS_KEY|OB1_FORWARDER_KEY|OB1_HOOK_SECRETS|OB1_PLUGIN_DB_PASSWORD|OB1_CANARY_KEY|OB1_PASSES|OB1_RUN_KEYS|OB1_TRIGGER_KEY|OB1_DISPATCH_KEY|OB1_COORDINATE_KEY'
 # What canary_compose sets in the shell for the canary, whatever the file says,
 # so a difference there is no drift. The file is written with the canary's own
