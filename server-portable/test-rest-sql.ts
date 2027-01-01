@@ -1900,6 +1900,41 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
       && noId.status === 404 && noId.body.code === "CLAIM_NOT_FOUND" && noClaim.status === 404 && noClaim.body.code === "CLAIM_NOT_FOUND",
     `arguments 115 refuses: a ticket key that is none, a malformed token and a blank piece 400 REFUSED_CLAIM_INPUT by rule; a lease of 59 s 400 by the schema; an id that is no uuid, or no claim's, 404 CLAIM_NOT_FOUND (${badTicket.status}/${badTicket.body.problem} ${badToken.status}/${badToken.body.problem} ${badLease.status} ${blankPiece.status}/${blankPiece.body.problem} ${noId.status} ${noClaim.status})`);
 
+  // SMD-5563: a NUL in a claim's text reached Postgres, which refuses the byte (22021) before 115's cleaning runs, and
+  // came back a 500 FAILED in Postgres's words. Now the schema refuses it first: a 400 naming the field, through both
+  // doors, nothing written and nothing released.
+  {
+    const NUL = String.fromCharCode(0);
+    const overMcp = async (name: string, args: Record<string, unknown>): Promise<Reply> => {
+      try { return await mcp(name, args); } catch (e) { return { text: (e as Error).message, sc: {}, isError: true }; }
+    };
+    const restCases: [string, Answer][] = [
+      ["ticket", await rest("POST", "/v1/claims", { ticket: `SMD-9303${NUL}` })],
+      ["piece", await rest("POST", "/v1/claims", { ticket: "SMD-9303", piece: `PR 1${NUL}` })],
+      ["label", await rest("POST", "/v1/claims", { ticket: "SMD-9303", label: `label${NUL}` })],
+      ["ticket", await rest("GET", "/v1/claims?ticket=SMD-9303%00", undefined, KEYS.reader)],
+      ["holder", await rest("GET", "/v1/claims?holder=writer%00", undefined, KEYS.reader)],
+      ["reason", await rest("POST", `/v1/claims/${mine?.id}/release`, { token, reason: `done${NUL}` })],
+    ];
+    const mcpCases: [string, Reply][] = [
+      ["ticket", await overMcp("claim_work", { ticket: `SMD-9303${NUL}` })],
+      ["piece", await overMcp("claim_work", { ticket: "SMD-9303", piece: `PR 1${NUL}` })],
+      ["label", await overMcp("claim_work", { ticket: "SMD-9303", label: `label${NUL}` })],
+      ["ticket", await overMcp("list_claims", { ticket: `SMD-9303${NUL}` })],
+      ["reason", await overMcp("release_claim", { id: mine?.id, token, reason: `done${NUL}` })],
+    ];
+    const restRefused = restCases.filter(([field, r]) => !(r.status === 400 && r.body.code === "REFUSED_INPUT"
+      && (r.body.issues as { path: string; message: string }[] | undefined)?.some((i) => i.path === field && i.message === "may not hold a NUL character")
+      && !/invalid byte sequence|0x00|FAILED/.test(JSON.stringify(r.body))));
+    const mcpRefused = mcpCases.filter(([field, r]) => !(r.isError && r.text.includes("may not hold a NUL character") && r.text.includes(field) && !/invalid byte sequence|0x00|FAILED/.test(r.text) && !r.text.includes(NUL)));
+    const stillMine = await rest("GET", "/v1/claims?ticket=SMD-9301", undefined, KEYS.reader);
+    const unwritten = await rest("GET", "/v1/claims?ticket=SMD-9303&include_ended=true", undefined, KEYS.reader);
+    assert(restRefused.length === 0 && mcpRefused.length === 0
+        && ((stillMine.body.claims as Claim[] | undefined) ?? []).some((c) => c.id === mine?.id && c.state === "live")
+        && ((unwritten.body.claims as Claim[] | undefined) ?? []).length === 0,
+      `a NUL in claim_work's ticket, piece or label, list_claims' ticket or holder, or release_claim's reason is a 400 REFUSED_INPUT naming the field, "may not hold a NUL character", over REST and MCP, never a 500 nor Postgres's words; no claim made, none released (REST off: ${restRefused.map(([f, r]) => `${f} ${r.status} ${JSON.stringify(r.body).slice(0, 120)}`).join(" | ") || "none"}; MCP off: ${mcpRefused.map(([f, r]) => `${f} ${r.text.slice(0, 120)}`).join(" | ") || "none"})`);
+  }
+
   // Release: the rival unforced is refused; the writer as operator forces with a reason; without one, 400.
   const unforced = await rest("POST", `/v1/claims/${rivals?.id}/release`, { reason: "stuck" });
   const forcedAsAgent = await rest("POST", `/v1/claims/${rivals?.id}/release`, { reason: "stuck", force: true });
