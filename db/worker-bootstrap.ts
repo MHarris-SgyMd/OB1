@@ -293,14 +293,19 @@ export function classifyError(e: unknown, opts: { maxTokensFatal?: boolean } = {
   return "thought";
 }
 
+/** The host a provider's base URL names, its query and fragment cut first (a query may hold a key). */
+export function providerHost(base: string): string {
+  return hostOf(base.replace(/[?#].*$/, ""));
+}
+
 /**
- * A provider's failure in words this code owns (SMD-5544), as lint-sweep.ts's providerReason words one: the host
- * `base` names, and the status it answered or the runtime's code. Never the provider's own words (an error body may
- * echo the prompt, a thought, or the Authorization header) nor the URL (a base's query may hold a key, and Telegram's
- * path holds its bot token): an allowlist, not a mask.
+ * A provider's failure in words this code owns (SMD-5544): the host `base` names, and the status it answered or the
+ * runtime's code. Never the provider's own words (an error body may echo the prompt, a thought, or the Authorization
+ * header) nor the URL (a base's query may hold a key, and Telegram's path holds its bot token): an allowlist, not a
+ * mask. The one allowlist: withProviderRetry's lines say it, and lint-sweep.ts's providerReason adds its hints to it.
  */
 export function providerFailure(e: unknown, base: string): string {
-  const host = hostOf(base.replace(/[?#].*$/, ""));
+  const host = providerHost(base);
   if (e instanceof ProviderError) {
     if (e.kind === "http") return `${host} answered ${e.status ?? "with an error"}`;
     if (e.kind === "timeout") return `${host} did not answer in time`;

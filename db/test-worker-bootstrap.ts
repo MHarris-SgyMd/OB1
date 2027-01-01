@@ -28,7 +28,7 @@ import { partWriteError } from "../server-portable/consolidate-decide.ts";
 import { resolveEgressPolicy, ROW_UNITS } from "../server-portable/egress.ts";
 import { hashKey } from "../server-portable/auth.ts";
 import { REEMBED_THOUGHT_BACKOFF_MAX_MS, REEMBED_THOUGHT_BACKOFF_MS, REEMBED_THOUGHT_PERIOD_MS, REEMBED_THOUGHT_PROBE_MS, REEMBED_THOUGHT_WAIT_MS, ThoughtWaitBackoff } from "./sleep.ts";
-import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, unparsedRemedy, waitAtStart, waitForDatabase, waitOut, waitOutProvider, withProviderRetry, workerIdentity, type Probe } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, providerFailure, providerHost, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, unparsedRemedy, waitAtStart, waitForDatabase, waitOut, waitOutProvider, withProviderRetry, workerIdentity, type Probe } from "./worker-bootstrap.ts";
 import { ALLOW_ADVICE, allowAdvice } from "./bio-profile.ts";
 import { wholesaleAdvice } from "./sync-linear.ts";
 import { nothingLeavesLine, refusalAdvice } from "./metadata-norm.ts";
@@ -272,6 +272,16 @@ const suggestsTerm = (s: string): boolean => ALLOW_SUGGESTIONS.some((re) => re.t
     await withProviderRetry("telegram", base, () => Promise.reject(limited), [1], say).catch(() => {});
     ok(lines.length === 1 && lines[0] === "  telegram: transient failure (llm.example.test answered 429); retrying in 0.001s" && !lines.some(leaks),
       `a status on a caller's own error is said as the provider's is, and its message is not (${JSON.stringify(lines)})`);
+
+    // providerFailure's other words, which lint-sweep.ts's providerReason says too beneath its hints: the host alone,
+    // cut of its query, for a body, a refused egress and a failure off the allowlist.
+    ok(providerHost(base) === "llm.example.test", "providerHost cuts the query before it names the host");
+    const bodyWords = providerFailure(new ProviderError(`${base} answered 200 with a body that is not JSON`, "body", 200, echoed), base);
+    const egressWords = providerFailure(new ProviderError(`Chat completion: refused by the egress gate for ${base}`, "egress"), base);
+    const oddWords = providerFailure(Object.assign(new Error(echoed), { code: "not a code!" }), base);
+    ok(bodyWords === "llm.example.test's answer could not be read" && egressWords === "the egress gate refused the call to llm.example.test"
+      && oddWords === "llm.example.test: the request failed" && ![bodyWords, egressWords, oddWords].some(leaks),
+      `a body, a refused egress and a code off the allowlist are said in this code's words alone (${JSON.stringify([bodyWords, egressWords, oddWords])})`);
 
     // A non-transient failure is thrown at once: no retry, no line.
     for (const [what, e] of [
