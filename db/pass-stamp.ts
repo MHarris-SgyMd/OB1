@@ -26,7 +26,9 @@
  * follower's its own (SMD-2905) — and beside it `reembedWait`, the scheduler's re-embed left waiting mid-pass on an
  * outage that made a thought a suspect, the wait's start and the period's isolation before it against their limits
  * (ReembedThoughtWait, SMD-4254), and `reembedBackoff`, the scheduler's back-off from such waits, by time
- * (ReembedBackoff, SMD-4254 review pass 2); and `restart`, on a row ended by db/supervise.ts, the compose
+ * (ReembedBackoff, SMD-4254 review pass 2); and, once the stamper has said any wait for a provider, `waitRun`, a
+ * mark of this stamper's own life, and `answered`, by pass, when a wait of that pass last ended on an answer
+ * (SMD-5704: what the coordinator's outage notice reads to know a pass is back, db/outage-notice.ts); and `restart`, on a row ended by db/supervise.ts, the compose
  * services' command, which runs the follower again on its own (SMD-3214) — written there, not
  * here; and `models`, the process's model calls by pass since it began — their class, failures and own
  * time, their asks for a slot — where it has made any (SMD-3379 PR 2b-2a: no telemetry runs in a worker); and
@@ -152,6 +154,15 @@ export interface PassStamper {
    */
   waitingMidPass?(passes: readonly string[]): void;
   /**
+   * A wait of `pass` for its provider ended on an answer, now (`answered` in
+   * the value, by pass, kept for the stamper's life and on an ended row;
+   * SMD-5704): the sleep scheduler's per-pass stampers say it of their pass,
+   * and a follower's own stamper marks its own name in providerWait. A wait
+   * a stop or a wake ended marks nothing. The coordinator's outage notice
+   * reads it, by its change, to know the pass is back.
+   */
+  answered?(pass: string): void;
+  /**
    * The sleep scheduler's mark of re-embed left waiting mid-pass on an outage
    * that made a thought a suspect (`reembedWait` in the value, left out while
    * re-embed waits on none, and on an ended row; SMD-4254): the wait's start,
@@ -210,9 +221,19 @@ export interface PassStamper {
    * not answer (true), or no longer is (false): the engines say it through a
    * caller's stamper, which the scheduler's per-pass one records and stamps
    * (SMD-2752). A follower's own stamper has none — it does not exist until
-   * its pass begins.
+   * its pass begins. With the word that it waits no longer, `answered`:
+   * whether the wait ended on a probe the provider answered, a refusal
+   * included, rather than on a stop or a wake (SMD-5704).
    */
-  startWait?(on: boolean): Promise<void>;
+  startWait?(on: boolean, answered?: boolean): Promise<void>;
+  /**
+   * A pass's word that its start's first probe was answered, no wait begun
+   * (SMD-5704): a wait of the pass that a wake or a set-down ended earlier is
+   * over, which the scheduler's per-pass stamper marks on the row
+   * (`answered`). A word of its own, not startWait's: a caller's stamper that
+   * records the waits hears none where none began.
+   */
+  startAnswered?(): Promise<void>;
   /**
    * A pass's word that it is waiting mid-pass for a provider that stopped
    * answering (true) — past its workers' pauses for a 5xx, at once for a
@@ -227,9 +248,10 @@ export interface PassStamper {
    * scheduler's per-pass stamper reads for re-embed — such a wait is left
    * running, within a bound a wait and a cap on the period's isolation,
    * rather than set down (SMD-4254). A follower's own
-   * stamper, and the subject sweep's word, leave it out.
+   * stamper, and the subject sweep's word, leave it out. With the word that
+   * it waits no longer, `answered`, as startWait's (SMD-5704).
    */
-  providerWait?(on: boolean, byThought?: boolean): Promise<void>;
+  providerWait?(on: boolean, byThought?: boolean, answered?: boolean): Promise<void>;
   /**
    * The thoughts extraction holds back across the scheduler's wakes (`held`
    * in the value, left out while none is), carried by the row's next write —
@@ -420,6 +442,12 @@ export function passStamper(opts: {
   let slept: SleepMark | null = null;
   let waiting: readonly string[] = [];
   let waitingMidPass: readonly string[] = [];
+  // Once any wait is said: a mark of this stamper's own life, and when each pass's wait last ended on an answer (SMD-5704).
+  let waitRun: string | null = null;
+  const answeredAt: Record<string, string> = {};
+  const waited = (): void => {
+    waitRun ??= crypto.randomUUID().slice(0, 8);
+  };
   let reembedWait: ReembedThoughtWait | null = null;
   let reembedBackoff: ReembedBackoff | null = null;
   let refused: string | null = null;
@@ -439,7 +467,7 @@ export function passStamper(opts: {
     // stamp carries them — their class, failures and own time, their asks for a slot (SMD-3379 PR 2b-2a).
     const tallies = modelCallTallies();
     const models = Object.keys(tallies).length ? { models: tallies } : {};
-    const value = JSON.stringify({ v: 1, ...(opts.job === undefined ? {} : { job: opts.job }), every_s: everyS, running, outcome, ...(ended ? { ended } : {}), ...(malformed ? { malformed } : {}), ...(slept ? { slept } : {}), ...(waiting.length ? { waiting } : {}), ...(waitingMidPass.length ? { waitingMidPass } : {}), ...(reembedWait ? { reembedWait } : {}), ...(reembedBackoff ? { reembedBackoff } : {}), ...(refused ? { refused } : {}), ...(held ? { held } : {}), ...(budget ? { budget } : {}), ...(resting ? { resting } : {}), ...(paused ? { paused: { since: paused } } : {}), ...(aside ? { aside } : {}), ...(holds.length ? { holds } : {}), ...(limited ? { limited } : {}), ...(opts.reembedJob === undefined ? {} : { reembedJob: opts.reembedJob }), ...(opts.retagJob === undefined ? {} : { retagJob: opts.retagJob }), ...models });
+    const value = JSON.stringify({ v: 1, ...(opts.job === undefined ? {} : { job: opts.job }), every_s: everyS, running, outcome, ...(ended ? { ended } : {}), ...(malformed ? { malformed } : {}), ...(slept ? { slept } : {}), ...(waiting.length ? { waiting } : {}), ...(waitingMidPass.length ? { waitingMidPass } : {}), ...(waitRun ? { waitRun } : {}), ...(Object.keys(answeredAt).length ? { answered: answeredAt } : {}), ...(reembedWait ? { reembedWait } : {}), ...(reembedBackoff ? { reembedBackoff } : {}), ...(refused ? { refused } : {}), ...(held ? { held } : {}), ...(budget ? { budget } : {}), ...(resting ? { resting } : {}), ...(paused ? { paused: { since: paused } } : {}), ...(aside ? { aside } : {}), ...(holds.length ? { holds } : {}), ...(limited ? { limited } : {}), ...(opts.reembedJob === undefined ? {} : { reembedJob: opts.reembedJob }), ...(opts.retagJob === undefined ? {} : { retagJob: opts.retagJob }), ...models });
     try {
       await opts.sql`INSERT INTO ob1_config (key, value) VALUES (${key}, ${value})
                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
@@ -510,9 +538,15 @@ export function passStamper(opts: {
     },
     waiting(passes) {
       waiting = [...passes];
+      if (passes.length) waited();
     },
     waitingMidPass(passes) {
       waitingMidPass = [...passes];
+      if (passes.length) waited();
+    },
+    answered(pass) {
+      waited();
+      answeredAt[pass] = new Date().toISOString();
     },
     reembedBackoff(b) {
       reembedBackoff = b === null ? null : { ...b };
@@ -523,8 +557,10 @@ export function passStamper(opts: {
     // A follower's own: its row says it waits mid-pass for the provider, at
     // once — inside `during`, so running (SMD-2905). The scheduler's per-pass
     // stamper is its own and sets the sleep's row through waitingMidPass.
-    async providerWait(on) {
+    async providerWait(on, _byThought, answered) {
       waitingMidPass = on ? [opts.worker] : [];
+      waited();
+      if (!on && answered) answeredAt[opts.worker] = new Date().toISOString();
       await live(inside);
     },
     refused(kind) {

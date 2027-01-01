@@ -51,6 +51,13 @@
  * ended or stale; one of the same host (a container restarted after a hard
  * stop) at once.
  *
+ * An outage said (SMD-5704). Every MIN_STAMP_EVERY_S it reads the passes'
+ * rows, and a pass that has waited on its model server or decision tier for
+ * OB1_OUTAGE_NOTICE_MINUTES (15) is said by an open item in the brain, closed
+ * once the pass is back: db/outage-notice.ts, which keeps the count in
+ * ob1_config so a restart goes on from it. 0 opens none. With no database
+ * there is no watch.
+ *
  * Output. Each child's lines go to this process's, after `[<name>] `.
  *
  * Signals. Its handlers are installed before anything else. Each SIGTERM or
@@ -83,6 +90,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { followerKey, STAMP_TIMEOUT_MS, supervise, type FollowerState, type Supervisor } from "./supervise.ts";
 import { RELAY_PATH, RELAY_PORT, serveRelay, startRelay, type Relay, type RelayListener } from "./slot-relay.ts";
+import { NOTICE_SETTING, noticeSeconds, watchOutages } from "./outage-notice.ts";
 import { relayKeyProblem } from "../server-portable/slots.ts";
 import { andList, consoleWriter, readNumber, wrapperLine, type Writer } from "./cli.ts";
 import { BOARD_INTERVAL_RULE, DEFAULT_BOARD_INTERVAL_S, MIN_STAMP_EVERY_S, rowWriter } from "./pass-stamp.ts";
@@ -201,9 +209,9 @@ export const SYNC_WAIT_MS = 2500;
  * The coordinator's own settings, handed to no child. PORT is the server's, which no pass reads. The slot broker's URL
  * and key are the brain's own to the host's broker (SMD-3379 PR 3b-1): only the coordinator holds them, and its
  * children ask through it (docs/brain-coordinator.md, row 2); OB1_SLOT_RELAY_KEY is its listener's and the api's
- * (PR 3b-2), no pass's.
+ * (PR 3b-2), no pass's; the outage notice's set time is the watch's, which only the coordinator keeps (SMD-5704).
  */
-export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY"];
+export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY", NOTICE_SETTING];
 
 /**
  * The relay's settings, where both are set: the broker's WebSocket URL and the brain's key to it; null where neither
@@ -483,6 +491,8 @@ export type CoordinatorOptions = {
   relay?: Relay | null;
   /** The port the api's listener takes, where OB1_SLOT_RELAY_KEY is set: RELAY_PORT unless a test asks for another (0, any free). */
   relayPort?: number;
+  /** The outage watch's period: MIN_STAMP_EVERY_S unless a test drives it faster. */
+  noticeEveryS?: number;
 };
 
 /** Start the children OB1_PASSES names; `done` settles with 0 once a stop has ended them all and the row says so. */
@@ -515,6 +525,11 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
     err: writer.err,
     value: (ended) => coordinatorValue({ id, host, passes, children: plan.children, keys, states, now: Date.now(), everyS, ended, relay: relayMark(relay, listener) }),
   });
+  // A pass that has waited on its model server or decision tier past the set time, said by an open item (SMD-5704).
+  const notice = opts.sql === null ? null : noticeSeconds(env[NOTICE_SETTING]);
+  if (notice?.line) writer.err(notice.line);
+  const outages = opts.sql === null || !notice || notice.seconds === null ? null
+    : watchOutages({ sql: opts.sql, noticeS: notice.seconds, everyS: opts.noticeEveryS ?? MIN_STAMP_EVERY_S, err: writer.err, timeoutMs: opts.stampTimeoutMs ?? STAMP_TIMEOUT_MS });
   // The host's slot broker, through this process alone (SMD-3379 PR 3b-1): each child started with a channel to it,
   // and, where OB1_SLOT_RELAY_KEY is set, the api with a socket to it on the brain's network (PR 3b-2).
   const listenKey = env.OB1_SLOT_RELAY_KEY?.trim() || null;
@@ -561,7 +576,7 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
     : new Promise<void>((settle) => stopped.signal.addEventListener("abort", () => settle(), { once: true }));
   // The relay last: its close starts the broker's keeping of the api's calls, which the next coordinator's hello must
   // reach within (review pass 2 of 3b-2: the row's write after it lengthened that gap).
-  const done = ended.then(() => listener?.stop()).then(() => row.end()).then(() => relay?.stop()).then(() => 0);
+  const done = ended.then(() => listener?.stop()).then(() => outages?.stop()).then(() => row.end()).then(() => relay?.stop()).then(() => 0);
   return {
     done,
     stop(signal) {

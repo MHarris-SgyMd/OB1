@@ -1115,14 +1115,20 @@ export async function waitAtStart(o: {
   refusal: (p: Probe, wake: AbortSignal) => Promise<FollowerRefusal | null>;
   wake: AbortSignal;
   writer: FollowerWriter;
-  stamper?: { startWait?: (on: boolean) => Promise<void> | void } | null;
+  stamper?: { startWait?: (on: boolean, answered?: boolean) => Promise<void> | void } | null;
   /** db/lease.ts's sleepUnless; the suite's own, to run the schedule without the wall clock. */
   sleep?: (ms: number, wake: AbortSignal) => Promise<void>;
 }): Promise<"up" | { refused: FollowerRefusal } | null> {
   const down = Date.now();
   o.writer.err(`  ${o.who} is not answering at start (${o.why.slice(0, 200)}) — the follower ${o.meanwhile} after ${OUTAGE_MS.first / 1000} s and then twice as long each time, up to ${OUTAGE_MS.max / 60_000} min`);
   await o.stamper?.startWait?.(true);
-  const answered = await probeUntil(() => o.probe(o.wake), o.wake, (p) => p.state !== "out", o.sleep).finally(() => o.stamper?.startWait?.(false));
+  // Unsaid with whether the provider answered, a refusal included, or a stop or a wake ended the wait (SMD-5704).
+  let answered: Probe | null = null;
+  try {
+    answered = await probeUntil(() => o.probe(o.wake), o.wake, (p) => p.state !== "out", o.sleep);
+  } finally {
+    await o.stamper?.startWait?.(false, answered !== null);
+  }
   if (answered === null) return null;
   const refused = await o.refusal(answered, o.wake);
   if (refused) return { refused };
@@ -1231,7 +1237,7 @@ export async function waitOutProvider(o: {
   wake: AbortSignal;
   writer: FollowerWriter;
   /** Its providerWait hears, as the wait begins, whether the outage is a thought's doing (ProviderOutage's byThought, SMD-4254): the sleep scheduler's per-pass stamper reads it. */
-  stamper?: { providerWait?: (on: boolean, byThought?: boolean) => Promise<void> | void } | null;
+  stamper?: { providerWait?: (on: boolean, byThought?: boolean, answered?: boolean) => Promise<void> | void } | null;
   /** db/lease.ts's sleepUnless; the suite's own, to run the schedule without the wall clock. */
   sleep?: (ms: number, wake: AbortSignal) => Promise<void>;
   /**
@@ -1253,10 +1259,13 @@ export async function waitOutProvider(o: {
     : `after ${outageWait(from) / 1000} s and then twice as long each time, up to ${OUTAGE_MS.max / 60_000} min`;
   o.writer.err(`  ${o.who} is not answering (${(o.outage.reason ?? "").slice(0, 200)}) — unfinished thoughts are back in the pool, recorded nothing; the follower calls ${o.calls} ${schedule}${from > 0 ? (o.pausesBefore ? CARRIED_NOTE_PAUSED : CARRIED_NOTE) : ""}`);
   await o.stamper?.providerWait?.(true, byThought);
+  // Whether a probe got an answer, a refusal included, before the wait's end (SMD-5704): said as the wait is unsaid.
+  let gotAnswer = false;
   try {
     let step = from;
     const answered = await probeUntil(() => { step++; return o.probe(o.wake); }, o.wake, (p) => !isOut(p), o.sleep, from, fixed);
     if (answered === null) return null;
+    gotAnswer = true;
     if (answered.state === "refused") {
       o.writer.err(`  ${answered.tier ? "the decision tier" : o.who} answers now, refusing the request itself (${answered.why.slice(0, 160)}) — the follower stops; nothing is marked failed`);
       return answered.tier ? { refused: answered.why, tier: true } : { refused: answered.why };
@@ -1266,7 +1275,7 @@ export async function waitOutProvider(o: {
     o.writer.out(`  ${o.who} answers again after ${Math.round((Date.now() - down) / 1000)} s; polling resumes`);
     return "answered";
   } finally {
-    await o.stamper?.providerWait?.(false);
+    await o.stamper?.providerWait?.(false, undefined, gotAnswer);
   }
 }
 

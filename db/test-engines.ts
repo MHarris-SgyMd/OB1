@@ -1548,9 +1548,10 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   // startWait: nothing to wait for, null; an answer, null and said; a refusal of what answered, heard by its kind and
   // 2; a stop, 130; said through the caller's stamper while it lasts. The wait's sleep is the suite's: no wall clock.
   const w8 = capture();
-  const stamps: boolean[] = [];
+  // Each word with whether the provider answered (SMD-5704): a first probe answered says so in a word of its own, no wait begun.
+  const stamps: string[] = [];
   const waitHeard: unknown[] = [];
-  const waitKit = passStart({ stamper: { startWait: (on) => { stamps.push(on); } }, onStart: (r) => waitHeard.push(r) }, w8, { stopped: "STOPPED", waits: true });
+  const waitKit = passStart({ stamper: { startWait: (on, answered) => { stamps.push(`${on}:${answered}`); }, startAnswered: () => { stamps.push("answered at once"); } }, onStart: (r) => waitHeard.push(r) }, w8, { stopped: "STOPPED", waits: true });
   const instant = async () => {};
   const nothing = await startWait(waitKit, { why: null, model: "m", base: "b", probe: p("up"), refusal: refuseMissing, sleep: instant });
   const answered = await startWait(waitKit, { why: "down", model: "m", base: "b", probe: p("up"), refusal: refuseMissing, sleep: instant });
@@ -1562,11 +1563,15 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const outThenUp = async (): Promise<Probe> => (++outCalls > 50 ? { state: "up" } : { state: "out", why: "still down" });
   const stoppedWait = await startWait(early, { why: "down", model: "m", base: "b", probe: outThenUp, refusal: refuseMissing, sleep: instant });
   const saidAtStop = w2.errs.slice(saidBefore);
+  // A wait a stop ends is unsaid as not answered.
+  const stoppedStamps: string[] = [];
+  const stoppedKit = passStart({ stamper: { startWait: (on, answered) => { stoppedStamps.push(`${on}:${answered}`); } }, signal: AbortSignal.abort() }, capture(), { stopped: "STOPPED", waits: true });
+  await startWait(stoppedKit, { why: "down", model: "m", base: "b", probe: async (): Promise<Probe> => ({ state: "out", why: "still down" }), refusal: refuseMissing, sleep: instant });
   ok(nothing === null && answered === null && refusedWait === 2 && stoppedWait === 130
      && /the provider is not answering at start \(down\) — the follower claims nothing until it does; it calls m at b for one token/.test(w8.errs[0] ?? "") && /the provider answers after/.test(w8.outs.join("|"))
-     && JSON.stringify(waitHeard) === JSON.stringify([{ ok: false, refused: "model" }]) && w8.errs.includes("  not served") && JSON.stringify(stamps) === JSON.stringify([true, false, true, false])
+     && JSON.stringify(waitHeard) === JSON.stringify([{ ok: false, refused: "model" }]) && w8.errs.includes("  not served") && JSON.stringify(stamps) === JSON.stringify(["answered at once", "true:undefined", "false:true", "true:undefined", "false:true"]) && JSON.stringify(stoppedStamps) === JSON.stringify(["true:undefined", "false:false"])
      && saidAtStop.at(-1) === "STOPPED" && saidAtStop.filter((l) => l === "STOPPED").length === 1,
-     `startWait: nothing to wait for and an answer go on, a refusal is said, heard by its kind and 2, a stop 130 with the engine's line, each said in the follower's words and through the stamper (${JSON.stringify({ nothing, answered, refusedWait, stoppedWait, waitHeard, stamps, saidAtStop })})`);
+     `startWait: nothing to wait for and an answer go on, a refusal is said, heard by its kind and 2, a stop 130 with the engine's line, each said in the follower's words and through the stamper, with whether the provider answered (${JSON.stringify({ nothing, answered, refusedWait, stoppedWait, waitHeard, stamps, stoppedStamps, saidAtStop })})`);
 }
 
 // ---------------------------------------------------------------------------

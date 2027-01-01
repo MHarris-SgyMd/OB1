@@ -1343,6 +1343,10 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     if (waited === null) return stoppedWaiting();
     if (waited !== "up") return refused(waited.refused.kind, waited.refused.line);
     probed = true;
+  } else if (probed) {
+    // The start's probe answered: said through the caller's stamper, so a wait of re-embed's that a set-down ended
+    // earlier is known to be over (SMD-5704, the outage notice's mark).
+    await opts.stamper?.startAnswered?.();
   }
   if (stoppedEarly()) return 130;
   let start: Start | null;

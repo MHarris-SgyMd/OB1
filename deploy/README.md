@@ -1876,6 +1876,27 @@ The row is one coordinator's: a second started beside it (`compose run
 coordinator`, a checkout's run) writes nothing over it and says so in its log —
 two coordinators run their passes twice.
 
+A pass whose model server or decision tier does not answer waits for it and
+does nothing meanwhile, while every container reads healthy. The coordinator
+reads the passes' rows every minute, and once a pass has waited
+`OB1_OUTAGE_NOTICE_MINUTES` (15; whole minutes to 1440, 0 for never) it opens
+an item in the brain to say so: one for the outage, which the agenda shows,
+naming the passes that wait and since when. It closes the item once the pass
+is back and has not been seen waiting for five minutes: the pass's row marks a
+wait that ended on an answer (`answered`), or shows that its worker was
+started again. An item you settled yourself is left as you set it, and one
+whose passes never say they are back is closed after a day, saying so. A pause
+shorter than the set time opens nothing. The count is kept in `ob1_config`
+(`outage-notice`), so a coordinator restarted mid-outage goes on from it
+(`db/outage-notice.ts`, SMD-5704). The item is opened as `coordinator`, a name
+the coordinator classifies nowhere: it stands at no trust until you give the
+name a kind (`SELECT set_agent_kind('coordinator', 'agent')`). The role the
+coordinator connects as needs the `items` and `capture` grant groups, which a
+plain `db/migrate.ts --grant` gives; without them the log says once that no
+item could be opened. Not seen: a `workers` follower waiting at its start,
+which writes no row until its first pass; the sleep scheduler's start waits
+and every mid-pass wait are.
+
 `jev` is `unless-stopped` as well, and needs no supervisor: serving, it
 never exits on its own. A fetch that fails or hashes wrong, an engine that does
 not load and a port taken are tried again on the same clock, the service

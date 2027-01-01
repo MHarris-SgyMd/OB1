@@ -8437,7 +8437,14 @@ provider answering clears it, and so does a period's end. A follower's own row
 the `workers` row and the follower's own pass row (`consolidate pass`,
 `re-embed pass`, `retag pass`) say it. A follower's start wait stays unsaid:
 its row does not exist until its
-first pass begins. Since SMD-4254 the sleep's row carries, beside
+first pass begins. Since SMD-5704 a row whose stamper has said any such wait
+carries two marks: `waitRun`, eight hex digits of that stamper's own life, and
+`answered`, by pass, the time a wait of that pass last ended on an answer — as
+the wait ends on one, or, where a wake or a set-down ended it first, at the
+pass's next start whose first probe is answered. A wait a stop or a wake ended
+marks nothing, and an ended row keeps both. The coordinator's outage notice
+reads them, by whether they changed, to know a pass that waited is back
+(`db/outage-notice.ts`); a row that never waited carries neither. Since SMD-4254 the sleep's row carries, beside
 `waitingMidPass` naming `reembed`, `reembedWait` while the scheduler leaves
 re-embed waiting on an outage that made a thought a suspect: `since`, the
 wait's start, on the database's clock as the row's other times are;

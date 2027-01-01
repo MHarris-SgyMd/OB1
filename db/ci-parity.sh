@@ -458,6 +458,7 @@ free_rows() {
   nodb .                 scripts/check-consistency.ts
   nodb .                 scripts/check-migration-edits.ts
   nodb db                 test-coordinator.ts
+  nodb db                 test-outage-notice.ts
   typecheck server-portable
   nodb .                 scripts/agent-runner/probes.ts --self-check
   nodb .                 scripts/agent-runner/setup.ts --self-check

@@ -1118,6 +1118,8 @@ async function sweep(
     const own = probeRefused(first);
     if (own) return refused(probeRefusal(first), own);
     if (first.state === "out") startOut = first.why;
+    // Answered at the first probe: said, so a wait a wake ended earlier is known to be over (SMD-5704).
+    else await o.stamper?.startAnswered?.();
   }
   // A following run whose judge model did not answer the start's probe waits for it here, claiming nothing, before the
   // pool's gate, naming and pooling, said through the caller's row while it lasts (startWait, PR 6b-1: as a claim pass
@@ -1128,7 +1130,13 @@ async function sweep(
     const down = Date.now();
     err(`  ${cfg.judgeModel} is not answering at start (${startOut.slice(0, 200)}) — the run claims nothing until it does; it calls ${cfg.judgeModel} at ${cfg.chat.base} for one token after ${OUTAGE_MS.first / 1000} s, then doubling, every ${OUTAGE_MS.max / 60_000} min at most`);
     await o.stamper?.startWait?.(true);
-    const answered = await probeUntil(() => probe(wake), wake, (p) => p.state !== "out").finally(() => o.stamper?.startWait?.(false));
+    // Unsaid with whether the provider answered or a stop ended the wait, as a claim pass's start says it (SMD-5704).
+    let answered: Probe | null = null;
+    try {
+      answered = await probeUntil(() => probe(wake), wake, (p) => p.state !== "out");
+    } finally {
+      await o.stamper?.startWait?.(false, answered !== null);
+    }
     if (answered === null) return startStopped();
     const own = probeRefused(answered);
     if (own) return refused(probeRefusal(answered), own);
@@ -1641,10 +1649,10 @@ async function sweep(
    * said from the first error, a scheduler reading it as a claim pass's would set the sweep down on one 503), and
    * unsaid as the run ends (sweepSubjects).
    */
-  const waitOnProvider = async (on: boolean): Promise<void> => {
+  const waitOnProvider = async (on: boolean, answered?: boolean): Promise<void> => {
     if (o.waits.provider === on) return;
     o.waits.provider = on;
-    await o.stamper?.providerWait?.(on);
+    await o.stamper?.providerWait?.(on, undefined, answered);
   };
   /** Whether the run's last hand-back of what it held landed (releaseHeld), for the stop line. */
   let handedBack = true;
@@ -1939,8 +1947,10 @@ async function sweep(
     }[after];
     err(`  the provider is not answering (${why.slice(0, 200)}) — ${afterSaid}; the run calls ${cfg.judgeModel} at ${cfg.chat.base} for one token after ${OUTAGE_MS.first / 1000} s, then doubling, every ${OUTAGE_MS.max / 60_000} min at most`);
     await waitOnProvider(true);
+    let gotAnswer = false;
     try {
       if ((await probeUntil(() => probe(stop.signal), stop.signal, (p) => !isOut(p))) === null) return false;
+      gotAnswer = true;
       if (after === "outage") outage.end();
       transients = 0;
       streakPoison = null;
@@ -1948,7 +1958,7 @@ async function sweep(
       out(`  the provider answers again after ${Math.round((Date.now() - down) / 1000)} s; the run claims again`);
       return true;
     } finally {
-      await waitOnProvider(false);
+      await waitOnProvider(false, gotAnswer);
     }
   };
   /**

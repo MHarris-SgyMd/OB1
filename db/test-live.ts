@@ -84,6 +84,8 @@ import type { Ingested } from "./ingest-contract.ts";
 import { priorityWritersProblem } from "./priority-writers.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { endRow, followerKey, guardRefusal, restartWait, supervise } from "./supervise.ts";
+import { coordinate } from "./coordinator.ts";
+import { NOTICE_ACTOR, NOTICE_KEY, parseNotice, tick as noticeTick, type NoticeState } from "./outage-notice.ts";
 import { newestLive, passDumpFile, run as runSleep, schedulerSession, usText, vectorCome, vectorMark } from "./sleep.ts";
 import { readThoughts } from "./weekly-digest.ts";
 import { assertDistinctBackends, closedLoop } from "./bench-load.ts";
@@ -4311,6 +4313,22 @@ if (want("9")) {
       const seen = ((await sql`SELECT DISTINCT setting FROM zz_reembed_seen`) as { setting: string }[]).map((r) => r.setting);
       assert(stamped && idleAge < 2.5 && embedded && movedBack && followed.code === 0 && JSON.stringify(started) === JSON.stringify([{ ok: true, provider: "up" }]) && ended?.ended === true && ended.outcome === "stopped" && ended.every_s === 60 && JSON.stringify(seen) === JSON.stringify(["7s 3MB"]),
         `reembed --follow pools at each poll: idle, its row as fresh as a poll (${idleAge.toFixed(1)} s); a thought captured after its start, with no vector, is re-embedded, and moved to another model since, re-embedded again at the next poll; a stop exits 0, its own row ${ROW} ended stopped, and its connections carry the session's settings (exit ${followed.code}; started ${JSON.stringify(started)}; row ${JSON.stringify(ended)}; seen ${JSON.stringify(seen)})`);
+
+      // The start's probe answered: said through a caller's stamper in a word of its own, once, before anything is
+      // pooled (SMD-5704: the sleep scheduler marks a wait of re-embed's that a set-down ended as over). The run is
+      // stopped as the word is heard.
+      const startWords: string[] = [];
+      const acWord = new AbortController();
+      const wordRow = {
+        key: "heartbeat:sleep", stamp: async (o: string) => { startWords.push(`stamp:${o}`); }, end: async (o: string) => { startWords.push(`end:${o}`); },
+        startWait: async (on: boolean) => { startWords.push(`startWait:${on}`); }, providerWait: async (on: boolean) => { startWords.push(`providerWait:${on}`); },
+        startAnswered: async () => { startWords.push("startAnswered"); acWord.abort(); },
+        during: <T,>(p: Promise<T>) => p, alive: async () => {},
+      } as unknown as PassStamper;
+      // Bounded: a start that never says the word must fail this row, not hold the suite (a mutant without the word hung it for hours).
+      const wordRun = await reembedInProcess({ job: undefined, follow: 1, workers: 1, batch: 1, signal: AbortSignal.any([acWord.signal, AbortSignal.timeout(20_000)]), stamper: wordRow });
+      assert([0, 130].includes(wordRun.code) && startWords[0] === "startAnswered" && startWords.filter((w) => w === "startAnswered").length === 1 && !startWords.some((w) => w.startsWith("startWait")),
+        `re-embed's start whose probe the provider answers says so through a caller's stamper, once, with no wait said (exit ${wordRun.code}; ${startWords.join(",")})`);
 
       // The check: the start alone, through, and nothing pooled.
       const unpooled = await newThought("a thought the check leaves unpooled");
@@ -30515,9 +30533,22 @@ if (want("37")) {
       await waiter.providerWait?.(false);
       doneRow = await row(waiter.key);
     })());
+    // The marks the coordinator's outage notice reads (SMD-5704): a mark of the stamper's own life once it has waited,
+    // and a wait's end marked as an answer only when it was one, kept on the ended row.
+    type Marked = { waitRun?: string; answered?: Record<string, string> } | null;
+    const firstRun = (waitingRow as Marked)?.waitRun;
+    const unmarked = (doneRow as Marked)?.answered;
+    await waiter.providerWait?.(true);
+    await waiter.providerWait?.(false, undefined, true);
+    const answeredRow = await row(waiter.key) as Marked;
+    assert(typeof firstRun === "string" && /^[0-9a-f]{8}$/.test(firstRun) && unmarked === undefined && (doneRow as Marked)?.waitRun === firstRun
+           && answeredRow?.waitRun === firstRun && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(answeredRow?.answered?.extract ?? "") && Object.keys(answeredRow?.answered ?? {}).join() === "extract"
+           && !("waitRun" in ((atStart ?? {}) as object)) && !("answered" in ((atStart ?? {}) as object)),
+      `a stamper that has waited marks its row with its own life, and a wait that ended on an answer with when, by its own name; a wait unsaid without one marks nothing, and a stamper that never waited carries neither (${JSON.stringify(answeredRow)})`);
     await waiter.providerWait?.(true);
     await waiter.end("stopped");
     const endedRow = await row(waiter.key) as { waitingMidPass?: unknown } | null;
+    assert((endedRow as Marked)?.waitRun === firstRun && (endedRow as Marked)?.answered?.extract === answeredRow?.answered?.extract, "and the ended row keeps both marks: what was answered stays a fact");
     assert(JSON.stringify((waitingRow as { waitingMidPass?: unknown } | null)?.waitingMidPass) === JSON.stringify(["extract"]) && (waitingRow as { running?: boolean } | null)?.running === true
            && doneRow !== null && !("waitingMidPass" in (doneRow as object)) && endedRow !== null && !("waitingMidPass" in endedRow),
       `a follower's mid-pass wait is on its own row, its own name, running; gone when the wait ends and at the row's end (${JSON.stringify(waitingRow)} → ${JSON.stringify(doneRow)}; ended ${JSON.stringify(endedRow)})`);
@@ -31028,6 +31059,186 @@ if (want("37b")) {
     assert(guardRunning && guardCode === 0 && /names both sleep and workers, which never run together — sleep runs/.test(guardErr) && /^sleep: OB1_WORKER_KEY is not set in deploy\/\.env/m.test(guardErr)
         && !/^extract: /m.test(guardErr) && (await row(EXTRACT_KEY)) === null,
       `sleep and workers named together: sleep alone, held by its guard with the scheduler unstarted, the followers never started, and a SIGTERM ends it with 0 (exit ${guardCode})`);
+
+    // The outage notice (db/outage-notice.ts, SMD-5704): a pass that has waited on its model server or decision tier
+    // past the set time is said by one open item, closed once the pass runs again. The count's rules are
+    // db/test-outage-notice.ts's; here the transaction: the row's lock, the item's two writes, the name it opens under,
+    // a role without the grants, and the coordinator keeping the watch.
+    {
+      const NOTICE = { noticeS: 900, everyS: 60 };
+      const ago = async (sec: number) => ((await ssql`SELECT to_char((now() - make_interval(secs => ${sec})) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`) as { t: string }[])[0].t;
+      /** The scheduler's row as it stamps it, asleep and running, with whatever waits. */
+      const sleepRow = (v: Record<string, unknown>) => ssql`INSERT INTO ob1_config (key, value) VALUES ('heartbeat:sleep', ${JSON.stringify({ v: 1, every_s: 60, running: true, outcome: null, slept: { from: "2026-12-28T19:00:00.000Z", to: null }, ...v })})
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+      const stored = async (): Promise<NoticeState> => parseNotice(((await ssql`SELECT value FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { value: string }[])[0]?.value, "1970-01-01T00:00:00.000Z");
+      /** The scheduler's mark of its own life in these rows, and a wait's answer newer than any the count holds. */
+      const RUN = "0a1b2c3d";
+      const ANSWER = "2026-12-28T20:40:00.000Z";
+      /**
+       * An outage in hand as the count would hold it: `waitedS` counted, the last read a minute ago and a wait, of
+       * consolidate on the scheduler's row with no answer yet; `back`, the seconds since it was first found back.
+       */
+      const plant = async (o: { waitedS: number; item?: string | null; back?: number }) => {
+        const state: NoticeState = { v: 1, at: await ago(60), last: o.back === undefined ? "waiting" : "back", waitedS: o.waitedS, since: await ago(o.waitedS + 120), lastWait: await ago(o.back === undefined ? 60 : o.back + 60),
+          waited: [{ pass: "consolidate", key: "heartbeat:sleep", run: RUN, answered: null }], backSince: o.back === undefined ? null : await ago(o.back), item: o.item ?? null, opened: o.item ? await ago(30) : null };
+        await ssql`INSERT INTO ob1_config (key, value) VALUES (${NOTICE_KEY}, ${JSON.stringify(state)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+      };
+      const items = () => ssql`SELECT item_id::text AS id, status, text, opened_by_name, opened_by_trust FROM open_items WHERE opened_by_name = ${NOTICE_ACTOR} ORDER BY opened_at, item_id` as Promise<{ id: string; status: string; text: string; opened_by_name: string; opened_by_trust: string | null }[]>;
+      const wipe = async () => {
+        await ssql`DELETE FROM ob1_config WHERE key = ${NOTICE_KEY} OR key LIKE 'heartbeat:%'`;
+        await ssql`DELETE FROM open_items WHERE opened_by_name = ${NOTICE_ACTOR}`;
+        await ssql`DELETE FROM ob1_agents WHERE label = ${NOTICE_ACTOR}`;
+      };
+      await wipe();
+      try {
+        const rawCount = async () => ((await ssql`SELECT value, updated_at::text AS at FROM ob1_config WHERE key = ${NOTICE_KEY}`) as { value: string; at: string }[])[0];
+        const first = await noticeTick(ssql, NOTICE);
+        const made = await rawCount();
+        await sleepRow({});
+        const second = await noticeTick(ssql, NOTICE);
+        const idle = await rawCount();
+        assert(first.did === "counted" && first.state.since === null && second.did === "counted" && made?.value === "{}" && idle.value === "{}" && idle.at === made.at && (await items()).length === 0,
+          `outage notice: with no outage in hand a read makes the count's row once and writes nothing after, the passes running or not (${first.did}, ${second.did}, ${idle?.value})`);
+        // A wait seen for the first time: counted from here, nothing opened.
+        await sleepRow({ waiting: ["consolidate"], waitRun: RUN });
+        const sighted = await noticeTick(ssql, NOTICE);
+        assert(sighted.did === "counted" && sighted.state.since !== null && sighted.state.waitedS === 0 && JSON.stringify(sighted.state.waited) === JSON.stringify([{ pass: "consolidate", key: "heartbeat:sleep", run: RUN, answered: null }]) && (await items()).length === 0,
+          `outage notice: the scheduler's row with consolidate waiting at its start is a first sighting, read from the row itself with its marks: nothing counted yet, nothing opened (${JSON.stringify(sighted)})`);
+        // Fourteen and a half minutes counted and the wait still on: the next read passes fifteen, and one item opens.
+        await plant({ waitedS: 870 });
+        const opened = await noticeTick(ssql, NOTICE);
+        const after = await items();
+        const [reg] = (await ssql`SELECT kind FROM ob1_agents WHERE label = ${NOTICE_ACTOR}`) as { kind: string | null }[];
+        assert(opened.did === "opened" && after.length === 1 && after[0].id === opened.item && after[0].status === "open" && after[0].opened_by_trust === null && reg === undefined
+            && /^Outage: consolidate has waited 16 min for the model server or the decision tier, first seen waiting at \d{4}-\d\d-\d\d \d\d:\d\d UTC\. Waiting now: consolidate \(at its start\)\./.test(after[0].text) && (await stored()).item === opened.item,
+          `outage notice: past the set time one item is open, as the coordinator, a name it classifies nowhere (the registry holds none, the item no trust), and the count holds its id (${JSON.stringify(opened).slice(0, 200)})`);
+        // The wait goes on: no second item, however many reads.
+        await plant({ waitedS: 5000, item: opened.did === "opened" ? opened.item : null });
+        const still = await noticeTick(ssql, NOTICE);
+        assert(still.did === "counted" && (await items()).length === 1 && still.state.item === (opened.did === "opened" ? opened.item : "none"), `outage notice: the wait going on opens no second item (${still.did})`);
+        // The wait ended by a wake, the scheduler awake, its marks as they were: neither a wait nor back, the item left open.
+        await sleepRow({ waitRun: RUN, running: false });
+        await plant({ waitedS: 5000, item: opened.did === "opened" ? opened.item : null });
+        const awakeRead = await noticeTick(ssql, NOTICE);
+        assert(awakeRead.did === "counted" && awakeRead.state.last === "none" && awakeRead.state.waitedS === 5000 && (await items())[0]?.status === "open", `outage notice: the scheduler awake with no answer marked is not back: the count is held and the item stays open (${awakeRead.state.last})`);
+        // A wait of the pass ended on an answer, marked on the row: found back, and not closed until that has held five minutes.
+        await sleepRow({ waitRun: RUN, running: false, answered: { consolidate: ANSWER } });
+        await plant({ waitedS: 5000, item: opened.did === "opened" ? opened.item : null });
+        const foundBack = await noticeTick(ssql, NOTICE);
+        assert(foundBack.did === "counted" && foundBack.state.last === "back" && foundBack.state.backSince !== null && (await items())[0]?.status === "open", `outage notice: an answer marked on the row since the wait is the pass back, the scheduler awake or not; the item stays open for the five minutes (${foundBack.state.last})`);
+        await plant({ waitedS: 5000, item: opened.did === "opened" ? opened.item : null, back: 310 });
+        const closed = await noticeTick(ssql, NOTICE);
+        const [ev] = (await ssql`SELECT status, reason, actor_name FROM open_item_events WHERE item_id = ${after[0]?.id ?? null}::uuid ORDER BY seq DESC LIMIT 1`) as { status: string; reason: string | null; actor_name: string }[];
+        assert(closed.did === "closed" && closed.outcome === "changed" && (await items())[0]?.status === "done" && ev?.status === "done" && ev.actor_name === NOTICE_ACTOR
+            && /^consolidate is back since about .* UTC \(its provider answered, or the pass was started again\), after about 83 min seen waiting: closed by the coordinator\.$/.test(ev.reason ?? "") && (await stored()).since === null && (await stored()).item === null,
+          `outage notice: the pass back for five minutes closes the item with its reason, and no outage is left in hand (${JSON.stringify(closed).slice(0, 160)}; ${ev?.reason})`);
+
+        // Two coordinators beside each other read at once: one item between them.
+        await wipe();
+        await sleepRow({ waiting: ["consolidate"], waitRun: RUN });
+        await plant({ waitedS: 870 });
+        const other = new SQL({ url: URL_!, max: 1 });
+        try {
+          const both = await Promise.all([noticeTick(ssql, NOTICE), noticeTick(other, NOTICE)]);
+          assert(both.map((r) => r.did).sort().join() === "counted,opened" && (await items()).length === 1, `outage notice: two reads at once open one item, the second finding it under the row's lock (${both.map((r) => r.did)})`);
+          // The lock itself: another coordinator's read in hand, which has just opened the item and not yet written so. This
+          // read waits for it and finds the item; one that read the count without the lock would open a second.
+          const theirs = (await items())[0].id;
+          await plant({ waitedS: 870 });
+          const withTheirs = JSON.stringify({ ...(await stored()), item: theirs, opened: await ago(0) });
+          const held = other.begin(async (tx) => {
+            await tx`SELECT 1 FROM ob1_config WHERE key = ${NOTICE_KEY} FOR UPDATE`;
+            await Bun.sleep(400);
+            await tx`UPDATE ob1_config SET value = ${withTheirs} WHERE key = ${NOTICE_KEY}`;
+          });
+          await Bun.sleep(100);
+          const waitedForIt = await noticeTick(ssql, NOTICE);
+          await held;
+          assert(waitedForIt.did === "counted" && waitedForIt.state.item === theirs && (await items()).length === 1, `outage notice: a read waits for the count's row while another holds it, and finds the item that one opened (${waitedForIt.did})`);
+        } finally {
+          await other.close();
+        }
+        // The operator settled the item by hand while the wait went on: left as they set it, no second opened, and at the end nothing reopened.
+        const mine = (await items())[0];
+        await ssql`SELECT set_item_status(${mine.id}::text, 'dropped'::text, 'known, the tier is being moved'::text, ${{ name: "op-live", scope: "write" }}::jsonb)`;
+        await plant({ waitedS: 3000, item: mine.id });
+        const during = await noticeTick(ssql, NOTICE);
+        // The scheduler started again since (its row carries no mark): back.
+        await sleepRow({});
+        await plant({ waitedS: 3000, item: mine.id, back: 310 });
+        const settled = await noticeTick(ssql, NOTICE);
+        const left = await items();
+        assert(during.did === "counted" && settled.did === "closed" && settled.outcome === "left dropped" && left.length === 1 && left[0].status === "dropped" && (await stored()).since === null,
+          `outage notice: an item the operator dropped is left dropped, no second is opened for the same outage, and its end leaves nothing in hand (${during.did}; ${settled.did === "closed" ? settled.outcome : settled.did})`);
+
+        // A name the registry already holds is the operator's to classify: left as it is, and the item takes its trust.
+        await wipe();
+        await ssql`SELECT set_agent_kind(${NOTICE_ACTOR}, 'operator')`;
+        await sleepRow({ waitingMidPass: ["extract"], waitRun: RUN });
+        await plant({ waitedS: 870 });
+        const asOperator = await noticeTick(ssql, NOTICE);
+        const [regAfter] = (await ssql`SELECT kind FROM ob1_agents WHERE label = ${NOTICE_ACTOR}`) as { kind: string | null }[];
+        assert(asOperator.did === "opened" && regAfter?.kind === "operator" && (await items())[0]?.opened_by_trust === "operator" && /Waiting now: extract \(mid-pass\)\./.test((await items())[0]?.text ?? ""),
+          `outage notice: a name the registry already holds keeps the kind the operator gave it; a pass waiting mid-pass is said so (${regAfter?.kind})`);
+
+        // A role with the worker group alone writes no item: the count is kept without one, the reason given, and the grants mend it.
+        const NROLE = "ob1_live_notice";
+        const nUrl = URL_!.replace(/\/\/[^@]*@/, `//${NROLE}:ob1notice@`);
+        const [{ mayCreate: mayCreateN }] = (await ssql`SELECT (rolsuper OR rolcreaterole) AS "mayCreate" FROM pg_roles WHERE rolname = current_user`) as { mayCreate: boolean }[];
+        if (nUrl === URL_ || !mayCreateN) {
+          skip("outage notice: a role without the items and capture groups opens no item, keeps the count and says why; the grants mend it", nUrl === URL_ ? "DATABASE_URL carries no credentials to swap for the role's" : "the connecting role may not create roles");
+        } else {
+          const dropN = () => ssql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${NROLE}') THEN EXECUTE 'DROP OWNED BY ${NROLE}'; EXECUTE 'DROP ROLE ${NROLE}'; END IF; END $$`);
+          await dropN();
+          try {
+            await wipe();
+            await ssql.unsafe(`CREATE ROLE ${NROLE} LOGIN PASSWORD 'ob1notice'`);
+            const grantedW = await migrateInProcess({ grant: NROLE, groups: "worker" });
+            await sleepRow({ waiting: ["consolidate"], waitRun: RUN });
+            await plant({ waitedS: 870 });
+            const asRole = new SQL({ url: nUrl, max: 1 });
+            try {
+              const denied = await noticeTick(asRole, NOTICE);
+              const kept = await stored();
+              assert(grantedW.code === 0 && denied.did === "not-opened" && /permission denied/.test(denied.why) && (await items()).length === 0 && kept.item === null && kept.waitedS >= 900 && kept.last === "waiting",
+                `outage notice: under the worker group alone no item is opened, the database's own reason is given, and the count is written without one (${denied.did === "not-opened" ? denied.why : denied.did})`);
+              const grantedI = await migrateInProcess({ grant: NROLE, groups: "worker,capture,items" });
+              const mended = await noticeTick(asRole, NOTICE);
+              assert(grantedI.code === 0 && mended.did === "opened" && (await items()).length === 1, `outage notice: with the items and capture groups granted too, the next read opens the item (${mended.did === "not-opened" ? mended.why : mended.did})`);
+            } finally {
+              await asRole.close();
+            }
+          } finally {
+            await wipe();
+            await dropN();
+          }
+        }
+
+        // The coordinator keeps the watch: a wait already counted to the set time is said by an item and a line, and the stop ends it.
+        await wipe();
+        await sleepRow({ waiting: ["consolidate"], waitRun: RUN });
+        await plant({ waitedS: 59.9 });
+        const heard: string[] = [];
+        const watched = coordinate({ sql: ssql, children: [], env: { OB1_OUTAGE_NOTICE_MINUTES: "1" }, writer: { out: (l) => void heard.push(l), err: (l) => void heard.push(l) }, noticeEveryS: 0.2, rowEveryS: 60, host: "live-notice" });
+        const saidItem = await pollUntil(async () => heard.some((l) => /^coordinator: consolidate waited 1 min for the model server or the decision tier: said by open item [0-9a-f-]{36}$/.test(l)), 10_000);
+        watched.stop("SIGTERM");
+        const watchedCode = await within(watched.done, 5000);
+        assert(saidItem && watchedCode === 0 && (await items()).length === 1 && (await items())[0].status === "open", `outage notice: the coordinator's watch opens the item at OB1_OUTAGE_NOTICE_MINUTES and says so, and its stop ends with 0 (${heard.join(" | ").slice(0, 200)})`);
+        // Set to 0 it keeps no watch, and says so once.
+        await wipe();
+        await sleepRow({ waiting: ["consolidate"], waitRun: RUN });
+        await plant({ waitedS: 5000 });
+        const quiet: string[] = [];
+        const off = coordinate({ sql: ssql, children: [], env: { OB1_OUTAGE_NOTICE_MINUTES: "0" }, writer: { out: (l) => void quiet.push(l), err: (l) => void quiet.push(l) }, noticeEveryS: 0.2, rowEveryS: 60, host: "live-notice" });
+        await Bun.sleep(1000);
+        off.stop("SIGTERM");
+        const offCode = await within(off.done, 5000);
+        assert(offCode === 0 && quiet.filter((l) => /OB1_OUTAGE_NOTICE_MINUTES is 0, so a pass waiting .* opens no item$/.test(l)).length === 1 && (await items()).length === 0 && (await stored()).waitedS === 5000,
+          `outage notice: set to 0 the coordinator says once that no item is opened, and neither reads nor writes the count (${quiet.join(" | ").slice(0, 160)})`);
+      } finally {
+        await wipe();
+      }
+    }
   } finally {
     await ssql`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
     await ssql.close();
@@ -33275,9 +33486,19 @@ if (want("38")) {
       try {
         let waitingBeat = null as { waiting?: string[]; running?: boolean } | null;
         await pollUntil(async () => ((waitingBeat = (await beat()) as typeof waitingBeat)?.waiting?.length ?? 0) > 0, 15_000);
+        // The coordinator's outage notice reads the row as the scheduler itself stamps it (SMD-5704): a wait, of this pass, on this row.
+        await sql`DELETE FROM ob1_config WHERE key = ${NOTICE_KEY}`;
+        const noticedWait = await noticeTick(sql, { noticeS: 900, everyS: 60 });
         sw.unavailable = false;
         let answeredBeat = null as { waiting?: string[] } | null;
         await pollUntil(async () => (answeredBeat = (await beat()) as typeof answeredBeat) !== null && answeredBeat.waiting === undefined, 20_000);
+        const noticedAnswer = await noticeTick(sql, { noticeS: 900, everyS: 60 });
+        await sql`DELETE FROM ob1_config WHERE key = ${NOTICE_KEY}`;
+        const answeredMarks = answeredBeat as unknown as { waitRun?: string; answered?: Record<string, string> } | null;
+        const [sighting] = noticedWait.state.waited;
+        assert(noticedWait.did === "counted" && noticedWait.state.since !== null && noticedWait.state.waited.length === 1 && sighting?.pass === "extract" && sighting.key === "heartbeat:sleep" && /^[0-9a-f]{8}$/.test(sighting.run ?? "") && sighting.answered === null
+            && answeredMarks?.waitRun === sighting.run && typeof answeredMarks?.answered?.extract === "string" && noticedAnswer.state.last === "back",
+          `the outage notice reads the scheduler's own row as extract waiting, with the scheduler's mark; the wait's end on an answer is marked on the row, and read as the pass back (${JSON.stringify(sighting)}; then ${JSON.stringify(answeredMarks?.answered)}, ${noticedAnswer.state.last})`);
         const waitingCode = await waitingRun.stop();
         assert(JSON.stringify(waitingBeat?.waiting) === JSON.stringify(["extract"]) && waitingBeat?.running === true && answeredBeat !== null && (answeredBeat as { waiting?: string[] }).waiting === undefined && waitingCode === 0,
           `a pass waiting at its start for the provider is on the row, and gone once it answers (${JSON.stringify(waitingBeat)} → ${JSON.stringify(answeredBeat)}; exit ${waitingCode})`);
@@ -33520,7 +33741,7 @@ if (want("38r")) {
         IF NEW.key = 'heartbeat:sleep' THEN INSERT INTO zz_sleep_beats VALUES (NEW.value); END IF; RETURN NEW; END $$;
       CREATE TRIGGER zz_sleep_beats AFTER INSERT OR UPDATE ON ob1_config FOR EACH ROW EXECUTE FUNCTION zz_sleep_beats()`);
     const waiting = follow({ poll: 3 });
-    let sawWait = false, waitFailed = -1, wentOn = false, heldPending = false, downWord: unknown, outageOutcome: string | null | undefined, waitingCode = -9;
+    let sawWait = false, waitFailed = -1, wentOn = false, heldPending = false, downWord: unknown, outageOutcome: string | null | undefined, waitingCode = -9, unmarkedAtSetDown = false;
     try {
       await pollUntil(async () => (await reClaimed()) > 0, 15_000);
       sw.embedDown = true;
@@ -33533,6 +33754,10 @@ if (want("38r")) {
       downWord = outageBeat?.aside;
       outageOutcome = outageBeat?.outcome;
       heldPending = (await claims(EMBED_JOB)).failed === undefined;
+      // The wait was ended by the set-down, not by an answer: nothing is marked answered, whatever word the pass set
+      // down stamps (SMD-5704: the outage notice reads the mark as the pass back; an ok word marked it in a draft).
+      type Marks = { waitRun?: string; answered?: Record<string, string> } | null;
+      unmarkedAtSetDown = ((await sleepBeat()) as unknown as Marks)?.answered?.reembed === undefined && typeof ((await sleepBeat()) as unknown as Marks)?.waitRun === "string";
     } finally {
       sw.embedDown = false;
       sw.embedSlowMs = 0;
@@ -33543,6 +33768,7 @@ if (want("38r")) {
     const leftWaiting = lines.some((l) => /re-embed waits for its provider after an outage that made the thought in hand a suspect/.test(l));
     assert(sawWait && waitFailed === 0 && wentOn && JSON.stringify(downWord) === JSON.stringify({ reembed: { kind: "outage" } }) && outageOutcome !== "failed" && heldPending && waitingCode === 0 && !leftWaiting,
       `the embedding provider gone mid-pass: the row reads re-embed waiting mid-pass, never failed, then set down for the period — a 503, no thought's doing, so not left waiting — extraction going on meanwhile, nothing recorded failed (waited ${sawWait}; ${waitFailed} wait write(s) read failed; went on ${wentOn}; row ${JSON.stringify(downWord)}, outcome ${outageOutcome} — an outage is the provider's state, not failed; none failed ${heldPending}; left waiting ${leftWaiting}; exit ${waitingCode})`);
+    assert(unmarkedAtSetDown, `…and the wait the set-down ended is not marked answered on the row, which carries the scheduler's mark of its own life (${unmarkedAtSetDown})`);
     await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array(waitOld, "TEXT")}::uuid[])`;
 
     // A model switch at the check: re-embed set aside, said by the dry run, the log and the row; extraction runs on.

@@ -142,7 +142,7 @@ export function cliNumbers<T extends number | undefined>(cli: CommandLine<"worke
 // ── The start ────────────────────────────────────────────────────────────────
 
 /** A caller's stamper (the sleep scheduler's), through which the start's wait says itself. */
-type StartStamper = { startWait?: (on: boolean) => Promise<void> | void } | null;
+type StartStamper = { startWait?: (on: boolean, answered?: boolean) => Promise<void> | void; startAnswered?: () => Promise<void> | void } | null;
 
 /** What a claim pass's start reads of its run() options. */
 type StartOptions = { url?: string; signal?: AbortSignal; check?: boolean; banner?: boolean; summary?: boolean; admit?: Admit; onStart?: (r: StartResult) => void; stamper?: StartStamper };
@@ -306,7 +306,12 @@ export async function startWait(start: PassStart, o: {
   /** db/lease.ts's sleepUnless; the suite's own, to run the wait without the wall clock. */
   sleep?: (ms: number, wake: AbortSignal) => Promise<void>;
 }): Promise<number | null> {
-  if (o.why === null) return null;
+  if (o.why === null) {
+    // The first probe answered: said through the caller's stamper too, so a wait of this pass that a stop or a
+    // wake ended earlier is known to be over (SMD-5704, the outage notice's mark).
+    await start.stamper?.startAnswered?.();
+    return null;
+  }
   const waited = await waitAtStart({
     who: "the provider",
     why: o.why,
