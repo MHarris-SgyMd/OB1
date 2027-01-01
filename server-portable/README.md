@@ -1335,10 +1335,12 @@ whole before `db/threads.ts` has linked it.
     its `place` marked.
   - **Paging.** `limit` thoughts a page, 1–100, default 20. A thread with more carries a `cursor`, which is passed back
     as `after` with the same key.
-  - **Each member** carries its id, title, time and place. A superseded member carries `supersededBy` and stays in its
-    thread, which keeps its history. A board ticket's own row — board-sync's (`metadata.source` `linear`, which no key
-    may write), and the ticket's head row (068's `ob1_ticket_head`; board-sync chains a ticket's older rows under it) —
-    carries `ticket`, its status as that row records it: the row is rewritten in place, so it keeps its first place.
+  - **Each member** carries its id, title, `trust`, time and place. The text marks an outside text's title
+    (`trust` `ingested`) `[ingested]`, before its quotes, as the `relations` read marks a related thought's (SMD-4151).
+    A superseded member carries `supersededBy` and stays in its thread, which keeps its history. A board ticket's own
+    row — board-sync's (`metadata.source` `linear`, which no key may write), and the ticket's head row (068's
+    `ob1_ticket_head`; board-sync chains a ticket's older rows under it) — carries `ticket`, its status as that row
+    records it: the row is rewritten in place, so it keeps its first place.
   - **Linked threads.** A ticket's thread names the threads its ticket's board links reach (`linked`): from 053's
     `linear` links in either direction, `parent`, `child`, `blocks`, `blocked_by` or `relates_to`, each with how many
     thoughts its thread holds. The first 50 are shown, and `linkedMore` says when there are more. No thread runs across
@@ -1349,9 +1351,10 @@ whole before `db/threads.ts` has linked it.
   - **MCP's value** carries a ticket's, pull request's or version's key. A phrase key, the judge model's words, rides
     the text alone.
 - **`fetch`** carries `threads` where the thought stands in a thread: each one's key, the thought's place and the
-  thread's size, and the member it continues (`continues`) and the one that continues it (`continuedBy`), each labelled
-  when superseded. It is `threads: null` when they couldn't be read, such as for a role without `thought_facets`, and
-  the log says why.
+  thread's size, and the member it continues (`continues`) and the one that continues it (`continuedBy`), each with its
+  title and `trust` and labelled when superseded. Over MCP an outside text's title is marked `[ingested]`, as its
+  `relations` titles are (SMD-4151). It is `threads: null` when they couldn't be read, such as for a role without
+  `thought_facets`, and the log says why.
 
 The `thread` read reads `thought_facets` and 068's `ob1_ticket_head`, as `prefer_current` does: a role without SELECT on
 either faults it, the error naming the table.
@@ -1541,7 +1544,9 @@ dry-run preview mutates nothing, so it stamps none:
 Each is mirrored by a keyed **`POST`** — `POST /worker-retry-failed`,
 `POST /worker-release-leases` and `POST /worker-run` — with the args in the JSON body,
 gated by a **write** key (stricter than the read routes; a read/capture/no key gets the
-bodiless `ok`).
+bodiless `ok`). A body that is there and is no JSON object, or that could not be read, is
+refused 400 `REFUSED_MIRROR_BODY` and nothing runs; no body, or white space alone, is no
+arguments (SMD-4461).
 
 ## Forgetting a thought (SMD-1723)
 
@@ -3725,7 +3730,7 @@ each shard's, as main's last run counted them, is on the wiki's
 which Brain Checks writes on every push to main (SMD-3614).
 
 ```bash
-bun test-server.ts        # transport, auth, tool surface, OAuth discovery and the public origin's challenge, the method guard, /health, the store default, the tool-call keepalive, the stop on SIGTERM and a tool call past its client waited on by the MCP server's, the replies' fenced text and one-line metadata, the legacy route's marker read no more, a proposal's one-line reason and note, the board-sync watermark's shape, the heartbeats' parsing, the proposal queue's and the relations' counts and rows, what became of the findings posted and its row (SMD-2682), one lock wait per table, a `Host` the URL parser refuses, or none, the request line's allow-list and its one line per request, the spans, the request-duration histogram and the log record, a provider call's and a store operation's spans and points, a job's and a webhook's deferred work's traces, the budget for requests no key was accepted for (SMD-1849), a monitor's keyed HEADs outside it, a tool call one trace, the uptime gauge (SMD-3050), the stop's telemetry flush under a bound of its own and what it cut said by signal, an export past its deadline and a partial success counted (SMD-2902), a list cursor through structuredContent at its own field alone (SMD-2995), preflight's telemetry row judged by each line's kind (SMD-2909), a whole-number setting ignored or held said without its value (SMD-3235), the stop's telemetry mark taken at its signal (SMD-3297), the address OB1_LISTEN_HOST names, every stub and child on 127.0.0.1 (SMD-3323), through the MCP server as a REST client and its own entry (mcp-server/, SMD-2287)
+bun test-server.ts        # transport, auth, tool surface, OAuth discovery and the public origin's challenge, the method guard, /health, the store default, the tool-call keepalive, the stop on SIGTERM and a tool call past its client waited on by the MCP server's, the replies' fenced text and one-line metadata, the legacy route's marker read no more, a proposal's one-line reason and note, the board-sync watermark's shape, the heartbeats' parsing, the proposal queue's and the relations' counts and rows, what became of the findings posted and its row (SMD-2682), one lock wait per table, a `Host` the URL parser refuses, or none, the request line's allow-list and its one line per request, the spans, the request-duration histogram and the log record, a provider call's and a store operation's spans and points, a job's and a webhook's deferred work's traces, the budget for requests no key was accepted for (SMD-1849), a monitor's keyed HEADs outside it, a tool call one trace, the uptime gauge (SMD-3050), the stop's telemetry flush under a bound of its own and what it cut said by signal, an export past its deadline and a partial success counted (SMD-2902), a list cursor through structuredContent at its own field alone (SMD-2995), the cursor of every tool that takes an `after` in its value, vouched for by its listing's own picker (SMD-4829), preflight's telemetry row judged by each line's kind (SMD-2909), a whole-number setting ignored or held said without its value (SMD-3235), the stop's telemetry mark taken at its signal (SMD-3297), the address OB1_LISTEN_HOST names, every stub and child on 127.0.0.1 (SMD-3323), through the MCP server as a REST client and its own entry (mcp-server/, SMD-2287)
 bun test-auth.ts          # scoped, hashed, named keys, through the MCP server as a REST client (mcp-server/, SMD-2287)
 bun test-rest.ts          # the REST core's routes, OpenAPI, authorization ladder, its JSON request line and its spans, a forwarder's traceparent continued, over a stub core, `bun api.ts` stopped mid-request, and where it listens (OB1_LISTEN_HOST, SMD-3323)
 bun test-plugins.ts       # plugins in the contract: manifests, OB1_PLUGINS, an operation through REST, OpenAPI, whoami and MCP behind the scope gate, ctx.call, the plugin login URL, the GUI's registry at GET /v1/plugins, and webhooks: verifyTimestamped, onceById, ctx.defer and the example's replay refusals, a plugin operation's span, a webhook fault's and its deferred work's, through the MCP server as a REST client (mcp-server/, SMD-2287)

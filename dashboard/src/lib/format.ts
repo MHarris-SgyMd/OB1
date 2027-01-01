@@ -47,8 +47,10 @@ export function top(counts: Record<string, number> | null | undefined, n = 8): [
  * Text any key or a model wrote — a judge's reason, a review note, a logged
  * query, a change's text — on one line, as the listing's reply prints it
  * (one-line.ts's oneLine): every line break a space (NEL and the line and
- * paragraph separators among them), the C0 and C1 controls and the
- * bidirectional controls dropped, white space collapsed; then cut as a first
+ * paragraph separators among them), the C0 and C1 controls, the
+ * bidirectional controls and the characters no reply quotes (one-line.ts's
+ * HIDDEN: zero-width, private-use and tag characters, a joiner outside emoji
+ * or a joining script's word; SMD-5257) dropped, white space collapsed; then cut as a first
  * line is (SMD-2280 PR 2b). SMD-4614: it folded white space alone, so a text
  * holding U+202E laid out the rest of its line right to left, and an ESC
  * sequence or a NEL stood in it. The Settled parts page cuts its texts here too.
@@ -65,7 +67,8 @@ export function shortWord(v: unknown): string | null {
 /**
  * A thought's first line, cut at `max` code points, for a list. Its lines are
  * split where the listing's cleaner breaks one (one-line.ts's LINE_BREAK), and
- * the characters that cleaner drops are dropped, before the first line that
+ * the characters that cleaner drops are dropped (HIDDEN's among them since
+ * SMD-5257, a joiner read in its line), before the first line that
  * holds anything but white space is taken (SMD-4614: a line ended at LF alone,
  * and kept every control, so a thought opening on U+202E or an ESC sequence
  * printed it on the thoughts, search and proposals pages).

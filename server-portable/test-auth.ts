@@ -493,6 +493,44 @@ console.log("\n[14] One reader of the key forms for both servers: KEY_HEADERS, b
   assert(headerKeys(same).join() === "k" && presentedKeys(same).join() === "k", `one key in every form is read once (${JSON.stringify([headerKeys(same), presentedKeys(same)])})`);
 }
 
+console.log("\n[15] The suites' MCP client: an answer holding no MCP message throws naming its status, its URL and its body, not Bun's JSON parse error (SMD-5361)");
+{
+  // A stack broken under a suite answers as this stub does: a 500, as the REST core did when a suite replaced
+  // MCP_ACCESS_KEYS after the server loaded and so lost the forwarder's key (SMD-4327 review pass 2), an empty body, or
+  // an SSE line that is not JSON. Each read as "JSON Parse error: Unexpected EOF" at a line of test-support.ts, and
+  // nothing more. The key rides in the URL, which the error prints without its query string.
+  const answers: Record<string, [number, string]> = {
+    "/text": [500, "Internal Server Error"],
+    "/empty": [500, ""],
+    "/nothing": [200, ""],
+    "/garbled": [200, 'event: message\ndata: {"jsonrpc": "2.0", "id"\n\n'],
+  };
+  const LONG = `<html>${"x".repeat(5000)}</html>`;
+  const broken = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => {
+    const path = new URL(req.url).pathname;
+    const [status, body]: [number, string] = path === "/long" ? [502, LONG] : (answers[path] ?? [404, "no such path"]);
+    return new Response(body, { status });
+  } });
+  const client = mcpClient(`http://127.0.0.1:${broken.port}`, READ_KEY);
+  /** What a request threw: its message, or "no throw". */
+  const thrown = async (go: () => Promise<unknown>): Promise<string> => {
+    try { await go(); return "no throw"; } catch (e) { return String((e as Error)?.message ?? e); }
+  };
+  for (const [path, [status, body]] of Object.entries(answers)) {
+    const got = await thrown(() => client.rpc("tools/list", {}, { path, via: "query" }));
+    assert(got.includes(`HTTP ${status} from POST ${client.base}${path},`) && got.endsWith(`body ${JSON.stringify(body)}`),
+      `HTTP ${status} with ${body ? `the body ${JSON.stringify(body.slice(0, 30))}` : "an empty body"} throws naming the status, the URL and the body (${got})`);
+    assert(!got.includes(READ_KEY) && !got.includes("key="), `…and neither the key the URL carried nor its query string (${path})`);
+  }
+  const long = await thrown(() => client.rpc("tools/list", {}, { path: "/long", via: "query" }));
+  assert(long.includes(`HTTP 502 from POST ${client.base}/long, body "<html>xxx`) && long.length < 1000 && !long.includes("</html>"),
+    `a long body is quoted by its start alone (${long.length} characters: ${long.slice(0, 120)})`);
+  const called = await thrown(() => client.call("search_thoughts", { query: "anything" }, { path: "/text", via: "query" }));
+  assert(called.startsWith("no MCP message in the answer to tools/call: HTTP 500 from POST") && !called.includes(READ_KEY),
+    `call(), through result(), throws the same, naming tools/call (${called})`);
+  broken.stop(true);
+}
+
 server.stop();
 
 report();

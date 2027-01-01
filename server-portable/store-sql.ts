@@ -28,7 +28,7 @@ import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
 import type { EmbeddedChunk } from "./embed.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
-import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
+import { listedReviewer, reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartsQuery, type PartStatus } from "./part-listing.ts";
 import { reviewPart, type PartReviewResult } from "./part-review.ts";
 import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
@@ -40,7 +40,6 @@ import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { normaliseImpact, type ImpactRead } from "./impact.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { normaliseUpstreamsRead, normaliseUpstreamsWrite, normaliseWithdrawUpstream, type UpstreamInput, type UpstreamsRead, type UpstreamsWrite, type WithdrawUpstreamAnswer } from "./upstreams.ts";
-import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
 import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, msUp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, writeEventOf, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normalisePendingMarks, type PendingMarks, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
@@ -2828,18 +2827,10 @@ export class SqlStore implements ThoughtStore {
     const proposals = withWriters(rows, writers, read).map(normaliseProposal);
     const decided = proposals.filter((p) => p.status === "accepted" || p.status === "rejected").map((p) => p.id);
     const reviewers = await reviewersOf(this.sql, decided);
-    // A decided row that records none (a raw call, or a decision before 114 that wrote no pointer) reads null, as an
-    // undecided one does: `reviewer` null is "none recorded" to a client (review pass 1 of PR 2).
+    // Each row's reviewer as a listing gives it (listedReviewer), read as db/consolidate.ts --list reads it (SMD-4825):
+    // none recorded, or a name that shows nothing with no agent, reads null; the agent's id stays out.
     if (reviewers !== "no-114") {
-      for (const p of proposals) {
-        const r = reviewers.get(p.id);
-        // A name that shows nothing is none, as the reply reads it (pass 2: an empty one; SMD-4446 PR 3a-1's review
-        // pass 6: any that shows nothing, by the question the reply's nameShown asks, one-line.ts's, so the value
-        // names nobody exactly where the text does, and gives no name where the text prints none, as the settled
-        // parts' row does). The agent's id stays out (pass 3, ListedReviewer).
-        const name = r && r.name !== null && visibleIn(r.name) ? r.name : null;
-        p.reviewer = r && (name !== null || r.agentId) ? { name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
-      }
+      for (const p of proposals) p.reviewer = listedReviewer(reviewers.get(p.id));
     }
     return { proposals, next, remaining, reviewersRead: reviewers !== "no-114" };
   }
@@ -3003,7 +2994,8 @@ export class SqlStore implements ThoughtStore {
   async threadPage(key: string, w: ThreadWindow): Promise<ThreadPage> {
     // SMD-3306 PR 7a-2a: the thread from its standing subjects (111's key index), numbered in 120's order — created_at,
     // ties by id, an undated thought last — then the page cut from it. A thread is read whole to number it, which a
-    // subject's size allows: stable's largest held 47 thoughts on 11-06.
+    // subject's size allows: stable's largest held 47 thoughts on 11-06. Each member's trust rides along, which the
+    // text marks an outside text's title by (SMD-4151).
     const after = w.after ?? null;
     const cut = w.around !== undefined
       ? this.sql`place >= (SELECT place FROM thread WHERE id = ${w.around}::uuid) - ${w.before}::int`
@@ -3014,7 +3006,7 @@ export class SqlStore implements ThoughtStore {
     try {
       rows = await this.sql`
         WITH thread AS (
-          SELECT t.id, t.created_at, t.created_at::text AS at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content,
+          SELECT t.id, t.created_at, t.created_at::text AS at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content, t.metadata->>'trust' AS trust,
                  t.metadata->>'source' AS source, h.head_id IS NOT NULL AS head, t.metadata->>'issue' AS issue, t.metadata->>'status' AS status, t.metadata->>'status_type' AS status_type,
                  row_number() OVER (ORDER BY t.created_at, t.id) AS place
             FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
@@ -3023,7 +3015,7 @@ export class SqlStore implements ThoughtStore {
            WHERE f.kind = 'subject' AND f.valid_until IS NULL AND f.payload->>'key' = ${key}::text),
         page AS (SELECT * FROM thread WHERE ${cut} ORDER BY place LIMIT ${w.limit}::int)
         SELECT (SELECT count(*) FROM thread)::int AS total,
-               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'place', place, 'at', at, 'created_at', created_at, 'content', content,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'place', place, 'at', at, 'created_at', created_at, 'content', content, 'trust', trust,
                                                              'source', source, 'head', head, 'issue', issue, 'status', status, 'status_type', status_type) ORDER BY place)
                            FROM page), '[]'::jsonb) AS members`;
     } catch (e) {
@@ -3092,18 +3084,19 @@ export class SqlStore implements ThoughtStore {
 
   async threadPlaces(id: string): Promise<ThreadPlace[]> {
     if (!UUID_RE.test(id)) return [];
-    // Each standing subject's thread, numbered as threadPage numbers it, and the thought's neighbours there.
+    // Each standing subject's thread, numbered as threadPage numbers it, and the thought's neighbours there, each with
+    // its trust, which fetch marks an outside text's title by (SMD-4151).
     const rows = await this.sql`
       WITH k AS (
         SELECT DISTINCT payload->>'key' AS key FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'subject' AND valid_until IS NULL),
       thread AS (
-        SELECT k.key, t.id, t.created_at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content,
+        SELECT k.key, t.id, t.created_at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content, t.metadata->>'trust' AS trust,
                row_number() OVER (PARTITION BY k.key ORDER BY t.created_at, t.id) AS place, count(*) OVER (PARTITION BY k.key) AS total
           FROM k JOIN thought_facets f ON f.kind = 'subject' AND f.valid_until IS NULL AND f.payload->>'key' = k.key
           JOIN thoughts t ON t.id = f.thought_id)
       SELECT me.key, me.place, me.total,
-             p.id::text AS prev_id, p.created_at AS prev_created_at, p.content AS prev_content,
-             n.id::text AS next_id, n.created_at AS next_created_at, n.content AS next_content
+             p.id::text AS prev_id, p.created_at AS prev_created_at, p.content AS prev_content, p.trust AS prev_trust,
+             n.id::text AS next_id, n.created_at AS next_created_at, n.content AS next_content, n.trust AS next_trust
         FROM thread me
         LEFT JOIN thread p ON p.key = me.key AND p.place = me.place - 1
         LEFT JOIN thread n ON n.key = me.key AND n.place = me.place + 1

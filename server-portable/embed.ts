@@ -49,6 +49,7 @@ import {
 import { flagOn, hostOf, mayLeaveBox, resolveEgressPolicy, type EgressDecision, type EgressPolicy, type EgressSubject } from "./egress.ts";
 import { statusType, usageOf, withProviderSpan } from "./spans.ts";
 import { currentCallClass, modelCall } from "./model-call.ts";
+import { answerText, type ChatCompletion } from "./model-answer.ts";
 
 /** The environment keys this module reads. A subset of root.ts's Env. */
 export type EmbedEnv = {
@@ -1152,7 +1153,7 @@ export function createEmbedder(config: () => EmbedConfig, opts: { rememberRefusa
       return { text: "", error };
     };
     try {
-      const d = await providerCall<{ choices?: [{ message?: { content?: string } }] }>(cfg, "/chat/completions", {
+      const d = await providerCall<ChatCompletion>(cfg, "/chat/completions", {
         model: cfg.metadataModel,
         // The same two settings extractMetadata sends, for the same reason:
         // this is the other LLM call on the interactive capture path, and a
@@ -1164,7 +1165,7 @@ export function createEmbedder(config: () => EmbedConfig, opts: { rememberRefusa
         ...cfg.metadataReasoning,
         messages: [{ role: "user", content: prompt }],
       }, subject, signal);
-      const out = (d?.choices?.[0]?.message?.content ?? "").trim();
+      const out = (answerText(d) ?? "").trim();
       // The rule lives in db/config.mjs so the benchmark applies the same one. A
       // blurb this file accepted and the harness rejected would mean every
       // measured number described text the server does not embed.

@@ -77,6 +77,7 @@ import { isRecord } from "./is-record.ts";
 import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox, type EgressSubject } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
+import { answerText, clampConfidence, stripFences, type ChatCompletion } from "./model-answer.ts";
 import { chunkContent, DEFAULT_EXTRACT_WINDOW_TOKENS, estimateTokens, type Chunk } from "./chunk.ts";
 import { extractOutputBudget } from "../db/extract-config.mjs";
 
@@ -709,12 +710,6 @@ function cleanName(v: unknown): string {
   return v.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").trim().slice(0, MAX_NAME_CHARS);
 }
 
-function clampConfidence(v: unknown): number {
-  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
-  if (!Number.isFinite(n)) return 0.5;
-  return Math.min(1, Math.max(0, Math.round(n * 100) / 100));
-}
-
 const EMPTY = (): Extraction => ({ entities: [], relations: [], rejected: { entities: 0, relations: 0 }, malformed: false, windows: 1 });
 /** An answer that was not an extraction: nothing found, and `malformed` so the thought is not recorded terminal on it. */
 const MALFORMED = (): Extraction => ({ ...EMPTY(), malformed: true });
@@ -789,11 +784,6 @@ export function parseExtraction(raw: string): Extraction {
     }
   }
   return out;
-}
-
-/** An answer without the markdown fence a chat model may wrap it in — parseExtraction's first step, shared with the stream reader's "is this whole JSON" question. */
-function stripFences(raw: string): string {
-  return raw.trim().replace(/^```(?:json)?\s*\n?/, "").replace(/\n?\s*```$/, "");
 }
 
 /** Whether `text`, fences stripped, parses as JSON at all — a stream that ended with no end sign but a whole answer is an answer, not a closed socket (sixth review pass). */
@@ -963,7 +953,7 @@ async function extractExchange(text: string, cfg: EmbedConfig, timeoutMs: number
   // application/json fell to r.json()): a body opening with `{` is the whole
   // answer a provider that ignores `stream` sends — the suites' stubs — and is
   // read as before; anything else is the stream.
-  let d: { choices?: [{ message?: { content?: string }; finish_reason?: string }] };
+  let d: ChatCompletion;
   if (stream && r.body) {
     const got = await readStreamedAnswer(r.body, cfg.chat.base);
     if (got.kind === "sse") {
@@ -979,7 +969,7 @@ async function extractExchange(text: string, cfg: EmbedConfig, timeoutMs: number
   } else {
     d = (await r.json()) as typeof d;
   }
-  const answer = d?.choices?.[0]?.message?.content;
+  const answer = answerText(d);
   const finish = d?.choices?.[0]?.finish_reason;
   // A cut answer is a runaway only when the call was budgeted: without a
   // budget the provider's own limit is what `length` names.

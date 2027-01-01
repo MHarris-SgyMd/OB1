@@ -56,7 +56,8 @@
  * not hold; where it leaves a key out that the row holds, the key cleared (a
  * list to [], as a reader's jsonb_array_length expects, the type keys to
  * null); a failure marker the row holds cleared; nothing else, so a re-tag
- * that came out the same moves nothing (review passes 1 to 3) — the
+ * that came out the same moves nothing (review passes 1 to 3; metadata.ts's
+ * tagsOverExisting, the rule board-sync's edit shares since SMD-4503) — the
  * row's stamp as p_if_unchanged_since, the worker as the actor, and
  * `p_lineage = {"metadata": metadataRecipe(…)}`. Migration 148 makes that
  * write record the tags row — at the text, under the recipe, the mark
@@ -156,7 +157,7 @@ import type { SQL } from "bun";
 import { ProviderError, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, mayLeaveBox, ROW_UNITS, type EgressSubject } from "../server-portable/egress.ts";
-import { extractMetadata, metadataRefused, METADATA_PROMPT_VERSION, TAG_KEYS } from "../server-portable/metadata.ts";
+import { extractMetadata, metadataRefused, METADATA_PROMPT_VERSION, tagsOverExisting } from "../server-portable/metadata.ts";
 import { metadataRecipe } from "../server-portable/lineage.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
@@ -196,8 +197,6 @@ const SHAPE_STREAK = 3;
 export const SHAPE_NOTE = "A short note to tag: the request's shape, checked after three thoughts in a row were refused.";
 /** What a follower's shape check found (shapeOf): the request's shape refused, taken, or not known. */
 type ShapeVerdict = "refused" | "taken" | "unknown";
-/** The tag keys whose value is a list: cleared to [], not null, so a reader's jsonb_array_length or _elements meets a list (review pass 2). */
-const LIST_TAGS: ReadonlySet<string> = new Set(["people", "action_items", "dates_mentioned", "topics"]);
 
 /**
  * What one re-tag run is asked to do — the CLI's flags, typed. A number left
@@ -709,22 +708,14 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     if (!recipe) return { outcome: "failed", error: "the answer carried none of the extractor's keys; nothing was written" };
     shapeStreak = 0;
     // The answer is the thought's tags, key by key (review pass 3: three passes of filtering tagsOverExisting's nulls
-    // each left a seam — a [] dropped over a JSON null, an old tag kept). The answer's value where it gives one the row
-    // does not hold; where it leaves out a key the row holds, the key cleared, a list to [] (a reader's
-    // jsonb_array_length refuses JSON null) and the type keys to null; a failure marker the row holds, cleared. Nothing
-    // else: a re-tag that came out the same sends no change, and 148 settles its row with no event.
+    // each left a seam — a [] dropped over a JSON null, an old tag kept), by metadata.ts's tagsOverExisting, the rule
+    // board-sync's edit uses too (SMD-4503): the answer's value where it gives one; where it leaves out a key the row
+    // holds, the key cleared, a list to [] (a reader's jsonb_array_length refuses JSON null) and the type keys to null; a
+    // failure marker the row holds, cleared. Sent is what differs from the row: a re-tag that came out the same sends no
+    // change, and 148 settles its row with no event.
     const held = row.metadata as Record<string, unknown>;
     const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-    const patch: Record<string, unknown> = {};
-    for (const k of TAG_KEYS) {
-      const empty = LIST_TAGS.has(k) ? [] : null;
-      if (k in answer) {
-        if (!same(held[k], answer[k])) patch[k] = answer[k];
-      } else if (k in held && !same(held[k], empty)) {
-        patch[k] = empty;
-      }
-    }
-    if (!same(held.metadata_extraction_failed, null)) patch.metadata_extraction_failed = null;
+    const patch = Object.fromEntries(Object.entries(tagsOverExisting(answer, held)).filter(([k, v]) => !same(held[k], v)));
     const [r] = (await sql`
       SELECT update_thought(
         ${row.id}::uuid, NULL::text, ${patch}::jsonb, NULL::vector, NULL::jsonb,

@@ -1024,7 +1024,7 @@ console.log("\n[9] list_supersession_proposals renders the queue for a client: b
   assert(/1 pending supersession proposal/.test(await call("list_supersession_proposals", {})), "…and 110 applied, the queue lists again");
   await sql`SELECT update_thought(${newer}::uuid, ${"queue newer: the plan is B, revised"}, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, NULL::text)`;
   const edited = await call("list_supersession_proposals", { status: "pending", limit: 5 });
-  assert(/newer \[[^\]]+\] \(edited since judged\)/.test(edited) && edited.includes(`--accept ${pid} --direction <newer|older> --force`) && /verdict is about an earlier text/.test(edited),
+  assert(/newer \(B\) \[[^\]]+\] \(edited since judged\)/.test(edited) && edited.includes(`--accept ${pid} --direction <newer|older> --force`) && /verdict is about an earlier text/.test(edited),
          "after an edit the tool marks the side, adds --force to the accept command and says why");
   assert(/No accepted supersession proposals/.test(await call("list_supersession_proposals", { status: "accepted" })), "an empty status says so and names the pass that fills it");
   // 070: a lineage pair accepted before it was one (the pointer standing) is
@@ -1065,8 +1065,8 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
       && lines.includes("1. [pending] done or settled (the writer's word: implements)") && lines.includes("2. [pending] done or settled (the writer's word: updates)")
       && listed.indexOf(`part ${p1}`) > 0 && listed.indexOf(`part ${p1}`) < listed.indexOf(`part ${p2}`),
     `the tool lists the pending parts, oldest judged first, under a line that says what a part is (${lines[0].slice(0, 60)})`);
-  assert(lines.some((l) => /^ {3}older \[[^\]]+\] holds the statement: in its text: parts older: «we ship the exporter by Friday» /.test(l)) && lines.some((l) => /^ {3}newer \[[^\]]+\] shows it: in its text: parts newer: «the exporter shipped on Thursday»; the count is 52 now$/.test(l))
-      && lines.some((l) => /^ {3}older \[[^\]]+\] holds the statement: in its text: .*forged line; «the count stands at 40»$/.test(l)) && lines.filter((l) => l === `      ID: ${older}`).length === 2 && lines.filter((l) => l === `      ID: ${newer}`).length === 2
+  assert(lines.some((l) => /^ {3}older \(A\) \[[^\]]+\] holds the statement: in its text: parts older: «we ship the exporter by Friday» /.test(l)) && lines.some((l) => /^ {3}newer \(B\) \[[^\]]+\] shows it: in its text: parts newer: «the exporter shipped on Thursday»; the count is 52 now$/.test(l))
+      && lines.some((l) => /^ {3}older \(A\) \[[^\]]+\] holds the statement: in its text: .*forged line; «the count stands at 40»$/.test(l)) && lines.filter((l) => l === `      ID: ${older}`).length === 2 && lines.filter((l) => l === `      ID: ${newer}`).length === 2
       && lines.some((l) => l.startsWith(`   part ${p1} — judged by ${KEY} on `)) && lines.some((l) => l.startsWith(`   part ${p2} — judged by ${KEY} on `)) && !listed.includes("\x1b") && lines.includes("   reason: the plan was carried out [31mred"),
     "…each quote in its thought's text between its marks, at the text's end too, with both thoughts' ids under each part and the part's own; an escape sequence in a text or a reason reaches no terminal");
 
@@ -1151,7 +1151,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   const [{ id: whole }] = await sql`SELECT record_supersession_proposal(${older}::uuid, ${newer}::uuid, 'newer_supersedes_older', 0.8, 'a whole', 0.9, ${KEY}, NULL) AS id`;
   const moved = await result("list_settled_parts", {});
   const movedLines = moved.text.split("\n");
-  assert(movedLines.some((l) => /^ {3}newer \[[^\]]+\] \(edited since judged\) shows it: no longer in its text: «the count is 52 now»$/.test(l)) && movedLines.some((l) => /^ {3}newer \[[^\]]+\] \(edited since judged\) shows it: in its text: parts newer: «the exporter shipped on Thursday»; the count was corrected$/.test(l))
+  assert(movedLines.some((l) => /^ {3}newer \(B\) \[[^\]]+\] \(edited since judged\) shows it: no longer in its text: «the count is 52 now»$/.test(l)) && movedLines.some((l) => /^ {3}newer \(B\) \[[^\]]+\] \(edited since judged\) shows it: in its text: parts newer: «the exporter shipped on Thursday»; the count was corrected$/.test(l))
       // Each waiting part's short line, and what WAITS means once for the page (review pass 2: the sentence stood under each).
       && movedLines.filter((l) => l === "   WAITS: a text has moved since this part was judged").length === 2
       && moved.text.split("A part marked WAITS is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees").length === 2
@@ -1188,9 +1188,9 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   const markedLines = marked.text.split("\n");
   await sql`DELETE FROM thoughts WHERE id IN (${outside}::uuid, ${inside}::uuid, ${third}::uuid)`;
   reads(() => m3?.older?.trust === "ingested" && m3.older.supersededBy === null && m3.newer.supersededBy === third && m3.newer.trust !== "ingested" && m3.whole === null
-      && markedLines.some((l) => l.startsWith("   older [") && l.endsWith(`] ${INGESTED_NOTICE}`))
+      && markedLines.some((l) => l.startsWith("   older (A) [") && l.endsWith(`] ${INGESTED_NOTICE}`))
       && markedLines.includes("      holds the statement: in its text: parts outside: an importer's page says «the gate is open»") && markedLines.includes(`      superseded by ${third}`)
-      && !markedLines.some((l) => l.startsWith("   newer [") && l.includes(INGESTED_NOTICE)),
+      && !markedLines.some((l) => l.startsWith("   newer (B) [") && l.includes(INGESTED_NOTICE)),
     `an ingested side carries the outside-text notice before its text and its trust in the value, and a side a third thought supersedes names it under its id and in the value (${JSON.stringify(m3?.older ?? null)}; ${String(m3?.newer?.supersededBy === third)})`);
 
   // A brain without the listing: the tool's error names the file.
@@ -1646,6 +1646,18 @@ console.log("\n[10c] Who wrote it, over MCP: a hit says By: <key> (kind) from th
   assert(/\nID: [0-9a-f-]{36}\nVersion: fingerprint [0-9a-fA-F]{64}, [^\n]*\n(⚠[^\n]*\n)?Captured: [^\n]*\nType: [^\n]*\nBy: /.test(both), "…on its own line under Type:, so the ID: line is still the id alone and [8]'s reach through it holds");
   const onlyOp = await call("search_thoughts", { query: "theta schedule", limit: 10, threshold: -1, said_by: "operator" });
   assert(/operator typed/.test(onlyOp) && !/agent concluded/.test(onlyOp) && /^Found 1 thought/.test(onlyOp), `said_by: operator returns the operator's row and not the agent's (${onlyOp.split("\n")[0]})`);
+  // SMD-3185: a filtered search with hits counts its literals inside its scope, so a literal only the agent's row holds
+  // counts 0 under said_by: operator. Said as held by none within said_by, not absent; unscoped, both literals are held,
+  // and a literal no thought holds is still said absent.
+  const twoQuoted = '"operator typed" "agent concluded" schedule';
+  const scopedHead = (await call("search_thoughts", { query: twoQuoted, limit: 10, threshold: -1, said_by: "operator" })).split("\n")[0];
+  assert(/^Found 1 thought/.test(scopedHead) && /Searched exactly for: [^.]*agent concluded/.test(scopedHead) && /None within this search's said_by contains: agent concluded\./.test(scopedHead) && !/No thought contains/.test(scopedHead),
+    `a filtered search with hits: the literal held only outside said_by is said held by none within it, not absent (${scopedHead})`);
+  const unscopedHead = (await call("search_thoughts", { query: twoQuoted, limit: 10, threshold: -1 })).split("\n")[0];
+  const absentHead = (await call("search_thoughts", { query: '"operator typed" "nobody wrote 3185" schedule', limit: 10, threshold: -1 })).split("\n")[0];
+  assert(/Searched exactly for: [^.]*agent concluded/.test(unscopedHead) && !/No thought contains|None within/.test(unscopedHead)
+      && /No thought contains: nobody wrote 3185\./.test(absentHead) && !/None within/.test(absentHead),
+    `…the same query unscoped: both literals held, and a literal no thought holds still said absent (${unscopedHead} | ${absentHead})`);
   const onlyBot = await call("search_thoughts_keyword", { query: "theta", actor: "bot-key" });
   assert(/agent concluded/.test(onlyBot) && !/operator typed/.test(onlyBot) && /\nBy: bot-key \(agent\) · trust agent\n/.test(onlyBot), "actor: bot-key on the keyword arm returns that key's row, with its By: line");
   const listed = await call("list_thoughts", { limit: 20, said_by: "agent" });
@@ -1909,8 +1921,8 @@ console.log("\n[12] list_supersession_proposals renders an infinity/undated prop
     await sql`SELECT record_supersession_proposal(${infOlder}::uuid, ${undatedNewer}::uuid, 'conflict_undirected', 0.7, 'infinity vs undated', 0.9, 'consolidate:smd1803@p1', NULL)`;
     // This line itself is the tooth: pre-fix, call() throws on the tool's isError.
     const listed = await call("list_supersession_proposals", {});
-    assert(/older \[infinity\]/.test(listed), `the infinity-dated thought renders as [infinity], not a throw (${listed.replace(/\n/g, " ⏎ ")})`);
-    assert(/newer \[undated\]/.test(listed), `the undated thought renders as [undated], not the epoch (${listed.replace(/\n/g, " ⏎ ")})`);
+    assert(/older \(A\) \[infinity\]/.test(listed), `the infinity-dated thought renders as [infinity], not a throw (${listed.replace(/\n/g, " ⏎ ")})`);
+    assert(/newer \(B\) \[undated\]/.test(listed), `the undated thought renders as [undated], not the epoch (${listed.replace(/\n/g, " ⏎ ")})`);
     // TZ/locale-robust: [infinity]/[undated] above are the positives; the epoch
     // fabrication renders "Invalid Date" (infinity) or an epoch date the render
     // localises, so key on its two forms rather than a bare year a hex uuid
@@ -2830,8 +2842,8 @@ console.log("\n[13i] list_supersession_proposals names who wrote each side: a ca
   assert(b2 !== "" && !/WRITER/.test(b2) && !b2.includes(`--accept ${p2} --force`) && b2.includes(`By: session-hook (agent) · trust agent · a capture-only key's text`),
     `the operator's text standing over the hook's is not flagged, its accept without --force, the hook's side still named (${b2.replace(/\n/g, " ⏎ ").slice(0, 300)})`);
   assert(b3.includes("WRITER: an accept would make the NEWER side stand: its trust is below the other side's") && b3.includes(`--accept ${p3} --force`)
-      && b3.includes(`newer [${b3.match(/newer \[([^\]]+)\]/)?.[1]}] ${INGESTED_NOTICE}\n      text: [13i] a page the importer captured`)
-      && b3.includes(`ID: ${I}\n      By: bot-key (ingested) · trust ingested`) && !b3.includes(`older [${b3.match(/older \[([^\]]+)\]/)?.[1]}] ${INGESTED_NOTICE}`),
+      && b3.includes(`newer (B) [${b3.match(/newer \(B\) \[([^\]]+)\]/)?.[1]}] ${INGESTED_NOTICE}\n      text: [13i] a page the importer captured`)
+      && b3.includes(`ID: ${I}\n      By: bot-key (ingested) · trust ingested`) && !b3.includes(`older (A) [${b3.match(/older \(A\) \[([^\]]+)\]/)?.[1]}] ${INGESTED_NOTICE}`),
     `an ingested side standing over the operator's is flagged for its trust, its notice before its text, none before the operator's (${b3.replace(/\n/g, " ⏎ ").slice(0, 500)})`);
 
   // SMD-1873's case as it is met, at equal trust (review pass 4): a write

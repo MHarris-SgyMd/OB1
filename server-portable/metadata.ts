@@ -24,6 +24,7 @@ import type { EgressSubject } from "./egress.ts";
 import { normaliseType } from "./thoughts.ts";
 import { gatePeople } from "./entity-gate.ts";
 import { isRecord } from "./is-record.ts";
+import { answerText, type ChatCompletion } from "./model-answer.ts";
 
 /**
  * What a capture records when the egress gate did not let its text reach the
@@ -59,6 +60,9 @@ export function metadataUnavailable(reason: string): Record<string, unknown> {
 /** The keys extractMetadata writes — the tag set a capture gets, `type_raw` (the model's uncoerced type) among them. */
 export const TAG_KEYS = ["people", "action_items", "dates_mentioned", "topics", "type", "type_raw"] as const;
 
+/** The tag keys whose value is a list: a full answer that leaves one out clears it to [], not null, so a reader's jsonb_array_length or _elements meets a list (SMD-2298 PR 1b review pass 2). */
+const LIST_TAG_KEYS: ReadonlySet<string> = new Set(["people", "action_items", "dates_mentioned", "topics"]);
+
 /**
  * The extractor's system prompt, a named constant so its version and hash can
  * ride the tags' lineage row (SMD-1731, migration 061): `prompt_version` is
@@ -76,23 +80,38 @@ export const METADATA_PROMPT = `Extract metadata from the user's captured though
 Only extract what's explicitly there.`;
 
 /**
- * What an answer writes over an EXISTING row's tags. A capture has no previous
- * tags, so the answer alone is right there; an edit has the previous text's
- * people, topics and action items on the row, and a shallow merge would leave
- * them standing as the new text's. So: a refusal or a fallback — an answer
- * carrying `metadata_extraction_failed` — nulls every tag key it does not set,
- * or the old tags would stand under a marker that says no extraction happened
- * (the tag set dressed as an extraction the marker exists to prevent); a full
- * answer nulls a stale marker, or fresh tags would stand under one. A merge
- * cannot remove a key; null is the nearest, and a patch compare that treats
- * null and absent as one writes nothing when there was none. The writer that
- * edits a tagged row with a fresh answer over it, board-sync (db/sync-linear.ts,
- * SMD-1954), uses it; the re-tag worker (db/retag.ts, SMD-2298) builds its own
- * patch, key by key, since its answer is the thought's whole tag set.
+ * What an answer writes over an EXISTING row's tags, `held` being the row's
+ * metadata. A capture has no previous tags, so the answer alone is right
+ * there; an edit has the previous text's people, topics and action items on
+ * the row, and a shallow merge would leave them standing as the new text's.
+ *
+ * A full answer is the text's whole tag set, key by key: its value where it
+ * gives one; where it leaves out a key the row holds, the key cleared — a list
+ * to [] (LIST_TAG_KEYS: a reader's jsonb_array_length refuses JSON null), the
+ * type keys to null — so a person no longer named, a list the model dropped or
+ * a `type_raw` from an earlier alias does not stand beside the new text's tags
+ * under a tags row recorded at the new text (SMD-4503); a key the row does not
+ * hold is not written; and a stale marker nulled, or fresh tags would stand
+ * under one. A refusal or a fallback — an answer whose
+ * `metadata_extraction_failed` is a reason — nulls every tag key it does not
+ * set, or the old tags would stand under a marker that says no extraction
+ * happened (the tag set dressed as an extraction the marker exists to
+ * prevent). The marker's value is read, not its presence, as metadataRecipe
+ * reads it (lineage.ts): a full answer carrying the cleared marker is a full
+ * answer still.
+ *
+ * What it returns is the tags as the row should hold them, not the patch: the
+ * caller sends what differs from `held`, reading null and absent as one, so a
+ * re-tag that came out the same sends nothing. Both writers that tag a row
+ * over its old tags use it: board-sync's edit (db/sync-linear.ts, SMD-1954)
+ * for refusals, fallbacks and full answers alike, the re-tag worker
+ * (db/retag.ts, SMD-2298) for full answers alone, since it writes nothing for
+ * the others.
  */
-export function tagsOverExisting(answer: Record<string, unknown>): Record<string, unknown> {
-  if (!("metadata_extraction_failed" in answer)) return { metadata_extraction_failed: null, ...answer };
-  return { ...Object.fromEntries(TAG_KEYS.filter((k) => !(k in answer)).map((k) => [k, null])), ...answer };
+export function tagsOverExisting(answer: Record<string, unknown>, held: Record<string, unknown>): Record<string, unknown> {
+  if (answer.metadata_extraction_failed != null) return { ...Object.fromEntries(TAG_KEYS.filter((k) => !(k in answer)).map((k) => [k, null])), ...answer };
+  const cleared = TAG_KEYS.filter((k) => !(k in answer) && k in held).map((k) => [k, LIST_TAG_KEYS.has(k) ? [] : null]);
+  return { metadata_extraction_failed: null, ...Object.fromEntries(cleared), ...answer };
 }
 
 /**
@@ -118,7 +137,7 @@ export async function extractMetadata(text: string, subject: EgressSubject, cfg:
   // and discarded the embedding that had finished — for as long as the
   // platform allowed. A timeout is one more recorded way the tags can be
   // missing, told apart from a refused status and from a body that is not JSON.
-  let d: { choices?: [{ message?: { content?: string } }] };
+  let d: ChatCompletion;
   try {
     d = await providerCall(cfg, "/chat/completions", {
       model: cfg.metadataModel,
@@ -154,7 +173,7 @@ export async function extractMetadata(text: string, subject: EgressSubject, cfg:
     throw e;
   }
 
-  const content = d?.choices?.[0]?.message?.content;
+  const content = answerText(d);
   if (typeof content !== "string") {
     console.error("extractMetadata: provider response had no message content");
     return fallback("no_message_content");

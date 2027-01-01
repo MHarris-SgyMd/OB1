@@ -128,12 +128,55 @@ console.log("\n[5b] displayDate maps NULL and no-ISO-form timestamps for the too
   assert(displayDate("0044-03-15T00:00:00+00:00 BC") === "0044-03-15T00:00:00+00:00 BC",
          "a value with no ISO form passes through unchanged, as isoTimestamp keeps it");
   const finite = displayDate("2026-01-15T10:00:00Z");
-  assert(finite !== null && !/1970|Invalid/.test(finite) && finite === new Date("2026-01-15T10:00:00Z").toLocaleDateString(),
-         `a finite timestamp becomes the locale date (${finite})`);
+  assert(finite === "2026-01-15" && thoughtTitle("x", "2026-01-15T10:00:00Z") === "2026-01-15 - x",
+         `a finite timestamp becomes its UTC day, YYYY-MM-DD, in a title too (SMD-5309; ${finite})`);
   // Teeth: the fix bans FABRICATION from NULL, not the value 0. A row genuinely
   // dated at the epoch still renders as the epoch.
-  assert(displayDate("1970-01-01T00:00:00.000Z") === new Date(0).toLocaleDateString(),
+  assert(displayDate("1970-01-01T00:00:00.000Z") === "1970-01-01",
          "a genuine epoch timestamp still renders — the null case is the only one suppressed");
+  assert(displayDate("2026-12-14 12:28:03.342+00") === "2026-12-14" && displayDate("+275760-09-13T00:00:00.000Z") === "+275760-09-13",
+         "Postgres's text of a time is its UTC day, and an extended year keeps its sign, as store.ts isoDay gives them");
+}
+
+console.log("\n[5c] A reply's day is the UTC date of the instant, whatever the server's zone (SMD-5309)");
+{
+  // The day was the locale date in the server's zone: a settled part's block
+  // opened `[accepted 12/14/2026]`, or `12/15/2026` under Pacific/Auckland, above
+  // its own `decided at: 2026-12-14T12:28:03.342Z`. A child per zone, as TZ is
+  // read when a process starts; one ahead of UTC, whose locale date of AT is the
+  // 15th, and one behind it, whose locale date of THEN is the 12th.
+  const AT = "2026-12-14T12:28:03.342Z", THEN = "2026-12-13T04:00:00.000Z";
+  const script = [
+    `const { displayDate, thoughtTitle } = await import(${JSON.stringify(`${import.meta.dir}/thoughts.ts`)});`,
+    `const { partBlock } = await import(${JSON.stringify(`${import.meta.dir}/render.ts`)});`,
+    `const { normalisePart } = await import(${JSON.stringify(`${import.meta.dir}/part-listing.ts`)});`,
+    `const AT = ${JSON.stringify(AT)}, THEN = ${JSON.stringify(THEN)}, P = "00000000-0000-4000-8000-000000005309", Q = "00000000-0000-4000-8000-00000000530a";`,
+    `const block = partBlock(normalisePart({ id: P, status: "accepted", holder: "older", statement: "s", shown_by: "t", word: "updates", word_group: "done_or_settled", reason: "r", judge_key: "consolidate:a+b@p4d6",`,
+    `  judged_at: THEN, reviewed_at: AT, review_note: null, reviewed_by: "op", reviewed_by_agent: true, reviewed_by_kind: "operator", reviewed_by_kind_now: "operator",`,
+    `  older_id: P, older_created_at: THEN, older_head: "", newer_id: Q, newer_created_at: AT, newer_head: "" }), 1);`,
+    `console.log(JSON.stringify({ locale: [AT, THEN].map((t) => new Date(t).toLocaleDateString()), days: [displayDate(AT), displayDate(THEN)], title: thoughtTitle("x", AT), block }));`,
+  ].join("\n");
+  const zones = ["UTC", "Pacific/Auckland", "Pacific/Honolulu"];
+  const said = zones.map((TZ) => {
+    const child = Bun.spawnSync([process.execPath, "-e", script], { env: { ...process.env, TZ }, stdout: "pipe", stderr: "pipe" });
+    try { return JSON.parse(child.stdout.toString()) as { locale: string[]; days: string[]; title: string; block: string }; }
+    catch { return { locale: [], days: [], title: "", block: `exit ${child.exitCode}: ${child.stderr.toString().trim().slice(-300)}` }; }
+  });
+  const [utc, ahead, behind] = said;
+  const lines = utc.block.split("\n");
+  const decidedAt = lines.find((l) => l.startsWith("   decided at: "))?.slice("   decided at: ".length) ?? "";
+  // Teeth: each child ran in its zone, where the locale date names another day.
+  assert(ahead.locale[0] !== utc.locale[0] && behind.locale[1] !== utc.locale[1],
+         `each child reads its zone: the locale dates differ from UTC's (${said.map((s) => s.locale.join(" ")).join("; ")})`);
+  assert(said.every((s) => s.days.join() === "2026-12-14,2026-12-13" && s.title === "2026-12-14 - x"),
+         `each instant's day is its UTC date in every zone (${said.map((s) => s.days.join(" ")).join("; ")})`);
+  assert(decidedAt === AT && lines[0].startsWith(`1. [accepted ${decidedAt.slice(0, 10)}] `)
+      && lines.includes(`   older (A) [${THEN.slice(0, 10)}] holds the statement: no longer in its text: «s»`)
+      && lines.includes(`   newer (B) [${AT.slice(0, 10)}] shows it: no longer in its text: «t»`)
+      && lines.some((l) => l.endsWith(` — judged by consolidate:a+b@p4d6 on ${THEN.slice(0, 10)}`)),
+         `a settled part's block gives each day as the date part of the instant's ISO time, its decision's as its own decided at: line's (${lines[0]})`);
+  assert(said.every((s) => s.block === utc.block),
+         `the block is the same under ${zones.join(", ")} (${said.map((s) => s.block.split("\n")[0]).join("; ")})`);
 }
 
 console.log("\n[6] Citation URLs join cleanly whatever the base looks like");
@@ -2528,7 +2571,11 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // One implementation (SMD-4529): the text the check reads and the text the map is made from are the same steps,
   // the map carried or not; each folded character's range lies in order; and the steps read a text as oneLine and the
   // plain folds did before they were one (final sigma, a capital dotted I, every break and control oneLine takes).
-  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", ...openers.map(([t]) => t)];
+  // SMD-5257: what oneLine drops as no reply's to quote (zero-width, tag, private-use characters, a joiner in a Latin
+  // word) beside the joiners it keeps (an emoji's, a Persian word's, a Hindi one's), by code point.
+  const cp = (...points: number[]) => String.fromCodePoint(...points);
+  const hiddenText = `Har${cp(0x200b)}bour${cp(0xe0069, 0xe007f)} sur${cp(0x200d)}vey ${cp(0xf0000)}closed${cp(0x2060, 0xfeff)}, a family ${cp(0x1f468, 0x200d, 0x1f469)} and ${cp(0x645, 0x6cc, 0x200c, 0x62e)} and ${cp(0x915, 0x94d, 0x200d, 0x937)} ${cp(0x200c)}`;
+  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", hiddenText, ...openers.map(([t]) => t)];
   const oldPlain = (t: string) => oneLine(t).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
   const mapsAgree = foldBank.every((t) => {
     const f = foldForQuote(t);
