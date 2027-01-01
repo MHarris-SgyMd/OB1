@@ -28,12 +28,12 @@ import { join } from 'node:path';
 import { render } from 'svelte/server';
 import { approvalDone, approvalRefusal, approvalsInput, defaultReasons, readApprovals, shownText, TICKET_KEY } from './src/lib/approvals.ts';
 import { HIDDEN_TEXT } from '../scripts/agent-runner/select.ts';
-import { compileAsBuilt, core, said, unescaped } from './page-harness.ts';
+import { type Asked, compileAsBuilt, core, said, unescaped } from './page-harness.ts';
 
 const SESSION = 'session-one';
 const TAG = createHash('sha256').update(SESSION).digest('hex').slice(0, 16);
 const Page = (await import('./src/routes/approvals/+page.svelte')).default;
-type Served = { load: (event: never) => Promise<unknown>; actions: Record<'approve' | 'withdraw', (event: never) => Promise<unknown>> };
+type Served = { load: (event: never) => Promise<unknown>; actions: Record<string, (event: never) => Promise<unknown>> };
 let load: Served['load'] | null = null;
 let actions: Served['actions'] | null = null;
 let loadFailed = '';
@@ -449,7 +449,7 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 // as the core pages them: by a cursor that names the status and lineage it was made under, and refused under others.
 // Held here, beside the proposals page's flash, since a suite of its own would need a CI step of its own.
 {
-	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions: Record<'accept' | 'reject', (event: never) => Promise<unknown>> };
+	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions: Record<string, (event: never) => Promise<unknown>> };
 	const server = (await import('./src/routes/proposals/+page.server.ts')) as Route;
 	const Proposals = (await import('./src/routes/proposals/+page.svelte')).default;
 	const eventAt = (address: string, body?: FormData) => ({
