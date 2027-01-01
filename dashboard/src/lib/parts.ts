@@ -295,8 +295,6 @@ export function partRow(p: Part) {
 		const holds = (p.holder === 'newer' ? 'newer' : 'older') === label;
 		return {
 			label,
-			// The side's name with its letter, as its line begins (SMD-5237): the reason above names the thoughts by letter.
-			named: sideNamed(label),
 			id: s.id,
 			created_at: s.created_at,
 			edited: s.edited,

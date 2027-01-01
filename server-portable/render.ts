@@ -1095,6 +1095,18 @@ export const partWaits = (p: SettledPart): boolean =>
 export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for.";
 
 /**
+ * The letter each side of a pair had in the pass's prompts, which name the older thought THOUGHT A and the newer
+ * THOUGHT B (consolidate.ts's CONSOLIDATE_PROMPT, consolidate-decide.ts's writer prompts). A reason is the writer's
+ * own sentence and names its thoughts by letter, and the listings call the sides older and newer: each side's line
+ * says its letter beside its name (SMD-5237, the maintainer's choice of 2026-12-30), so a reason reads the same
+ * whichever thought holds the statement. The reason itself is printed as it was judged. The dashboard's lib keeps a
+ * copy for its two pages (PART_SIDE_LETTER), which test-server [40] holds to this.
+ */
+export const SIDE_LETTER = { older: "A", newer: "B" } as const;
+/** A side's name on its line in every listing of a pair's two thoughts: `older (A)`, `newer (B)`. */
+export const sideName = (label: "older" | "newer"): string => `${label} (${SIDE_LETTER[label]})`;
+
+/**
  * The label a part's reason stands behind: `reason`, and where a thought of the pair is outside text (`trust:
  * ingested`), that said before the reason. A reason is the pass's writer's words, written after it read both
  * thoughts, and a writer says why by repeating what a thought says. The block prints it on its second line, above
@@ -1104,18 +1116,6 @@ export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of i
  * notice stays on that side's line. The mark and the rule are the notice's own words (core/filter.ts's
  * INGESTED_NOTICE), held to it by a row of test-server [38].
  */
-/**
- * The letter each side of a pair had in the pass's prompts, which name the older thought THOUGHT A and the newer
- * THOUGHT B (consolidate.ts's CONSOLIDATE_PROMPT, consolidate-decide.ts's writer prompts). A reason is the writer's
- * own sentence and names its thoughts by letter, and the listings call the sides older and newer: each side's line
- * says its letter beside its name (SMD-5237, the maintainer's choice of 2026-12-30), so a reason reads the same
- * whichever thought holds the statement. The reason itself is printed as it was judged. The dashboard's parts page
- * keeps a copy (PART_SIDE_LETTER), which test-server [40] holds to this.
- */
-export const SIDE_LETTER = { older: "A", newer: "B" } as const;
-/** A side's name on its line in every listing of a pair's two thoughts: `older (A)`, `newer (B)`. */
-export const sideName = (label: "older" | "newer"): string => `${label} (${SIDE_LETTER[label]})`;
-
 const reasonLabel = (p: Pick<SettledPart, "older" | "newer">): string => {
   const outside = (["older", "newer"] as const).filter((side) => ingestedNotice({ trust: p[side].trust }) !== null);
   if (outside.length === 0) return "reason";

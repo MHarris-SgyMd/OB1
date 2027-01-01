@@ -2,7 +2,7 @@
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
 	import { PART_NOTE_MAX, partOffers } from '$lib/part-decision';
-	import { firstPageOf, PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_LIMIT_MAX, partsIntro, reasonSaid } from '$lib/parts';
+	import { firstPageOf, PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_LIMIT_MAX, partsIntro, reasonSaid, sideNamed } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import type { ActionData, PageData } from './$types';
 
@@ -122,7 +122,7 @@
 						{#if p.reason}<div class="others-text text-text-muted [overflow-wrap:anywhere]" data-testid="reason">{reasonSaid(p.sides)}: {p.reason}</div>{/if}
 						{#each p.sides as s (s.label)}
 							<div class="pl-3 border-l border-white/10 space-y-0.5 [overflow-wrap:anywhere]" data-testid="side" data-holds={s.holds}>
-								<div class="text-text-muted">{s.named} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''} · {s.holds ? 'holds the statement' : 'shows it'}</div>
+								<div class="text-text-muted">{sideNamed(s.label)} · {s.created_at ? when(s.created_at) : 'undated'}{s.edited ? ' · edited since judged' : ''} · {s.holds ? 'holds the statement' : 'shows it'}</div>
 								<!-- Outside text is said before it is shown (SMD-1724), as the listing's reply says it. -->
 								{#if s.ingested}<div class="text-xs text-amber-300" role="note" data-testid="ingested">{PART_INGESTED}</div>{/if}
 								<!-- The quote in its thought's text as the text stands: the thought's own words either side, the quote

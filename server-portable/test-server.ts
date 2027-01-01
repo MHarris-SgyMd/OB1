@@ -15106,11 +15106,13 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && gui.PART_WAITS_KEY === PARTS_WAIT_KEY.replace("A part marked WAITS ", "A part marked Waits ") && gui.PART_WAITS_KEY.startsWith("A part marked Waits ")
       // Review pass 3: what a part is, above the page's list, is the listing's own sentence (it was typed in the markup).
       && gui.PARTS_ARE === PARTS_ARE && gui.partsIntro(false).startsWith(`${PARTS_ARE}. `) && gui.partsIntro(true).startsWith(`${PARTS_ARE}. `) && gui.partsIntro(true) !== gui.partsIntro(false)
-      // SMD-5237: each side's letter is the listing's own (render.ts's SIDE_LETTER), and the page's side names its
-      // letter as the block's line does, whichever side holds the statement.
+      // SMD-5237: each side's letter is the listing's own (render.ts's SIDE_LETTER), and the page names a side by its
+      // label and letter (sideNamed, which its line begins with) as the block's line does, whichever side holds the
+      // statement. The page's test (dashboard/test-parts-page.ts) holds the printed line.
       && JSON.stringify(gui.PART_SIDE_LETTER) === JSON.stringify(SIDE_LETTER) && gui.sideNamed("older") === sideName("older") && gui.sideNamed("newer") === sideName("newer")
-      && sideOf({}, 0).named === "older (A)" && sideOf({}, 1).named === "newer (B)" && sideOf({ holder: "newer" }, 0).named === "older (A)" && sideOf({ holder: "newer" }, 1).named === "newer (B)"
-      && blockLines({}).some((l) => l.startsWith(`   ${sideOf({}, 0).named} [`)) && blockLines({}).some((l) => l.startsWith(`   ${sideOf({}, 1).named} [`))
+      && gui.sideNamed(sideOf({}, 0).label) === "older (A)" && gui.sideNamed(sideOf({}, 1).label) === "newer (B)"
+      && gui.sideNamed(sideOf({ holder: "newer" }, 0).label) === "older (A)" && gui.sideNamed(sideOf({ holder: "newer" }, 1).label) === "newer (B)"
+      && blockLines({}).some((l) => l.startsWith(`   ${gui.sideNamed(sideOf({}, 0).label)} [`)) && blockLines({}).some((l) => l.startsWith(`   ${gui.sideNamed(sideOf({}, 1).label)} [`))
       && blockLines({ ...DECIDED, older_edited: true }).includes(`   MOVED: ${gui.PART_MOVED}`)
       && shown({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).whole?.said === gui.PART_WHOLE_BY_PASS
       && blockLines({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, ${gui.PART_WHOLE_BY_PASS} — proposal ${W}`
