@@ -58,16 +58,51 @@ const JOINS = [
 ].join("|");
 
 /**
+ * The variation selectors, 256 of them: U+FE00 to U+FE0F and U+E0100 to U+E01EF (SMD-5789). Each chooses a form of
+ * the character before it and draws nothing of its own, so a run of them, one byte a selector, spells a message after
+ * any character that a model reads and a person never sees.
+ */
+const SELECTOR = String.raw`[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]`;
+/**
+ * Where a selector chooses a form, asked from just before it. U+FE0E and U+FE0F, an emoji's or a sign's plain or
+ * coloured form, after a character with the Emoji property (a digit, `#` and `*` among them, for a keycap). U+E0100
+ * and up, the forms of a Chinese or Japanese character some names are written in (the Ideographic Variation
+ * Database's), after an ideograph. U+FE00 to U+FE0D, Unicode's standardized variants, after any character visibleIn
+ * counts: their bases are math signs, the digit zero, Myanmar, Phags-pa and Manichaean letters, East Asian
+ * punctuation, CJK ideographs and more, a list too long to carry here and one each Unicode version grows.
+ */
+const CHOOSES = [
+  String.raw`(?<=\p{Emoji})[\ufe0e\ufe0f]`,
+  String.raw`(?<=\p{Ideographic})[\u{e0100}-\u{e01ef}]`,
+  String.raw`(?<=[^\p{C}\p{Z}])[\ufe00-\ufe0d]`,
+].join("|");
+/**
+ * A selector that chooses nothing, in two halves: one after another selector, since one character takes one
+ * selector and a run of two or more has no use; and one after nothing it can apply to (CHOOSES), a text's start, a
+ * space, a character dropped here or a character of another kind. Each half drops what the other keeps: the last
+ * of CHOOSES counts a selector as a character it follows, so the first half is what drops a run of them after a
+ * letter, and the second what drops one at a text's start. Each look is one character wide, so a run costs a
+ * linear scan.
+ */
+const STRAY_SELECTOR = String.raw`(?:(?<=${SELECTOR})|(?!${CHOOSES}))${SELECTOR}`;
+
+/**
  * What a reply never quotes, decided 2026-12-30 (SMD-5257): characters a model reads and a person never sees, by
  * which text quoted in a reply could carry words the reviewer of it cannot read. The zero-width space, the word
  * joiner and U+FEFF; the private-use characters; Unicode's tag characters (U+E0000 to U+E007F), which spell ASCII
  * invisibly; and U+200C and U+200D anywhere but between two emoji or two letters of a script that uses them (JOINS),
  * so a family emoji, a Persian word and a Hindi one read as written, and a joiner inside or after a Latin word goes.
+ * And a variation selector that chooses nothing (STRAY_SELECTOR, SMD-5789), so a red heart, a rainbow flag and a
+ * Japanese name in its registered form read as written, and a message spelled in selectors shows none of them past
+ * the one a character may keep. The soft hyphen, U+034F and U+3164 stay: unlike a selector or a tag, each is one
+ * character, whose value spells nothing; dropping them would not make two names that look alike look any less so;
+ * and the last two are characters visibleIn counts, which the database's rule for a reviewer's name reads as a
+ * name, so what it counts is SMD-4809's to weigh.
  * Dropped, not shown escaped (the maintainer's call): a flag spelled with tag characters shows as the plain black
  * flag. Part of UNSHOWN, so every reader of that gets it. pass-key.ts's judgeKeyText does not read it: a judge key
  * shows these characters escaped, so that no key passes for another (SMD-3248's review pass 4).
  */
-const HIDDEN = new RegExp(String.raw`[\u200b\u2060\ufeff\p{Co}\u{e0000}-\u{e007f}]|${JOINER}(?!${JOINS})`, "gu");
+const HIDDEN = new RegExp(String.raw`[\u200b\u2060\ufeff\p{Co}\u{e0000}-\u{e007f}]|${JOINER}(?!${JOINS})|${STRAY_SELECTOR}`, "gu");
 
 /**
  * What a line of fenced text may not keep: the C0 and C1 controls but the tab
@@ -108,7 +143,9 @@ export function oneLine(text: string): string {
  * through render.ts's nameShown (review pass 7: this said the pass reads it here, and did not name the store).
  * oneLine drops and folds only characters this does not count, so a text shows
  * something exactly when its cleaned line does (held by a row over every code point of the Basic Multilingual
- * Plane, test-server [38]).
+ * Plane, test-server [38]), but for one kind: a variation selector that chooses nothing (SMD-5789), which this counts,
+ * as the database's rule for a reviewer's name reads U+E0100 as a name, and oneLine drops. So a name of such
+ * selectors alone is somebody's to the row and prints as nothing; what this counts is SMD-4809's to weigh.
  */
 export const visibleIn = (line: string): boolean => /[^\p{C}\p{Z}]/u.test(line);
 
