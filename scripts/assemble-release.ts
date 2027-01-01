@@ -24,7 +24,9 @@
  * change file or CHANGELOG.md that would not say
  * what the fragments do (SMD-5296) — is refused in the plan, before
  * --write touches a file, and --write itself refuses a working tree that is
- * not clean. An I/O failure during --write is not planned for: revert the
+ * not clean, an uncommitted fragment, or a repository with no main to read a
+ * merge of by (SMD-4644). The dry run names the fragments that share an
+ * arrival, whose order is by ticket. An I/O failure during --write is not planned for: revert the
  * working tree and run again.
  *
  *   bun scripts/assemble-release.ts              # DRY RUN: print the plan, touch nothing
@@ -497,17 +499,18 @@ function landedAt(name: string): Arrival | null {
  * — one made on this branch, so since it left main after the last release — with a parent past its first that main
  * holds. Every record main gained between the branch point and such a merge arrives at the merge, one committer time
  * for all, and landedAt's reading would number them by ticket, not in the order they merged to main. Main is the
- * project remote's main as last fetched (projectMain) and the local main, whichever git has: a merge of either is one.
- * Null when git has neither, or cannot say.
+ * project remote's main as last fetched (projectMain), and the local main only when git has no remote one: a local
+ * main that a pull merged the remote's into, or that holds the cut's branch, holds HEAD's own merges, and read as
+ * main it would hide them (SMD-4644's review). Null when git has neither, or cannot say.
  */
 function mainMergesOnLine(): string[] | null {
-  const mains = [projectMain(), hasCommit("refs/heads/main") ? "refs/heads/main" : null].filter((r): r is string => r !== null);
-  if (mains.length === 0) return null;
-  const held = (commit: string) => mains.some((ref) => {
-    try { git(["merge-base", "--is-ancestor", commit, ref]); return true; } catch { return false; } // exit 1: not an ancestor
-  });
+  const main = projectMain() ?? (hasCommit("refs/heads/main") ? "refs/heads/main" : null);
+  if (main === null) return null;
+  const held = (commit: string) => {
+    try { git(["merge-base", "--is-ancestor", commit, main]); return true; } catch { return false; } // exit 1: not an ancestor
+  };
   try {
-    const offMain = git(["rev-list", "--first-parent", "--merges", "HEAD", "--not", ...mains]).split("\n").filter(Boolean);
+    const offMain = git(["rev-list", "--first-parent", "--merges", "HEAD", "--not", main]).split("\n").filter(Boolean);
     return offMain.filter((merge) => git(["rev-list", "--parents", "-n", "1", merge]).split(" ").slice(2).some(held)); // the merge, its first parent, then the parents it merged in
   } catch {
     return null;
@@ -746,7 +749,6 @@ function hasCommit(ref: string) {
 
 /** What the plan says when git has no main to read a merge of it by (mainMergesOnLine, SMD-4644). */
 const MAIN_UNREAD = "git has no main here (neither the project remote's, as last fetched, nor a local one), so whether this branch merged main in is unread — fetch main";
-
 /**
  * The project's main as last fetched: the main of the remote whose URL is
  * REPO_URL, since `origin` may be another copy or upstream, whose main says

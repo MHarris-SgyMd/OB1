@@ -199,7 +199,9 @@ The PR lands the two. If `main` moves under an open cut, rebuild the cut on the
 new tip rather than merging, so `releases.json`'s server commit carries what
 shipped. The plan refuses a cut whose branch merged `main` in (SMD-4644): every
 record that merge brought arrives at it, at one time, and would be numbered by
-ticket. Records that share an arrival anyway, as two merges in one committer
+ticket. It reads `main` as the project remote's as last fetched (a local `main`
+only where there is none), and `--write` refuses a repository with no `main` to
+read. Records that share an arrival anyway, as two merges in one committer
 second do, the dry run names. The maintainer tags the merge commit
 `v<MAJOR.MINOR.PATCH>` and pushes the tag, and `.github/workflows/release.yml`
 publishes the images and the release from it (`scripts/release-artifacts.ts`).
