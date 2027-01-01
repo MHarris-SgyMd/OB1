@@ -16,10 +16,11 @@
 --      ids, keyed by id, holding:
 --      * acquisition: the one on the thought's newest audit event that
 --        declared one (188), with when it was declared and
---        text_changed_since, true when a later event changed the text (its
---        fingerprint, 003's idea of the same text: an edit of white space or
---        letter case alone is none), so the word may describe an earlier text
---        (2026-12-30); null
+--        text_changed_since, true when its text now differs from the text the
+--        declaration was made on (by fingerprint, 003's idea of the same
+--        text: an edit of white space or letter case alone is none, and a text
+--        put back as it was reads unchanged), so the word may describe an
+--        earlier text (2026-12-30); null
 --        where no event declared one;
 --      * upstreams: its open upstream entries and those closed unavailable,
 --        in the order written, marked (190's ob1_upstream_json), the first
@@ -116,29 +117,36 @@ $qc$;
 -- ---------------------------------------------------------------------------
 -- ob1:provenance-acquisition (WHAT 1, the maintainer, 2026-12-30) — the
 -- newest event of the thought's that declared an acquisition, by seq; a
--- redacted event (139's forget) left out. text_changed_since: an update event
--- after it whose diff names content (055's diff rule) at another fingerprint
--- (003's content_fingerprint_of, what update_thought calls the same text:
--- review pass 1, a whitespace-only edit read as a change). Only standing
--- thoughts: a deleted one's events outlive it (008), and a reader of its
--- support already sees it gone.
+-- redacted event (139's forget) left out. text_changed_since: the text the
+-- declaration was made on, which the first later update event naming content
+-- (055's diff rule) holds as its `before`, at another fingerprint than the
+-- text now (003's content_fingerprint_of, what update_thought calls the same
+-- text). Two fingerprints a thought, however many edits follow: an edit of
+-- white space or letter case alone still writes a content diff, and reading
+-- each one's texts cost seconds a read at 60 such edits a source (review pass
+-- 4). The text now is the row's, fingerprinted here, since a raw write moves
+-- the text and not the stored key. Only standing thoughts: a deleted one's
+-- events outlive it (008), and a reader of its support already sees it gone.
 CREATE OR REPLACE FUNCTION ob1_thought_acquisition(p_ids uuid[])
 RETURNS TABLE (thought_id uuid, acquisition text, declared_at timestamptz, text_changed_since boolean)
 LANGUAGE sql
 STABLE
 AS $$
   SELECT d.thought_id, d.acquisition, d.created_at,
-         EXISTS (SELECT 1 FROM thought_audit c
-                  WHERE c.thought_id = d.thought_id AND c.seq > d.seq
-                    AND c.action = 'update' AND c.diff ? 'content'
-                    AND content_fingerprint_of(c.diff->'content'->>'before') IS DISTINCT FROM content_fingerprint_of(c.diff->'content'->>'after'))
+         ch.text_then IS NOT NULL AND content_fingerprint_of(ch.text_then) IS DISTINCT FROM content_fingerprint_of(t.content)
     FROM (SELECT DISTINCT ON (a.thought_id) a.thought_id, a.acquisition, a.created_at, a.seq
             FROM thought_audit a
            WHERE a.thought_id = ANY (p_ids)
              AND a.acquisition IS NOT NULL
              AND a.redacted_at IS NULL
-             AND EXISTS (SELECT 1 FROM thoughts t WHERE t.id = a.thought_id)
            ORDER BY a.thought_id, a.seq DESC) d
+    JOIN thoughts t ON t.id = d.thought_id
+    LEFT JOIN LATERAL (SELECT c.diff->'content'->>'before' AS text_then
+                         FROM thought_audit c
+                        WHERE c.thought_id = d.thought_id AND c.seq > d.seq
+                          AND c.action = 'update' AND c.diff ? 'content'
+                        ORDER BY c.seq
+                        LIMIT 1) ch ON true
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -173,7 +181,7 @@ COMMENT ON INDEX thought_forgotten_source_hash_idx IS
   'The forget ledger by its source''s identity hash (139''s evidence->source->identity_sha256), so ob1_upstream_forgotten_ref, which db/backup.ts calls for every import entry it exports, probes it rather than scanning the ledger (SMD-3895 PR 3, review pass 1). Migration 191.';
 
 COMMENT ON FUNCTION ob1_thought_acquisition(uuid[]) IS
-  'Each standing thought''s acquisition among p_ids (SMD-3895 PR 3): the one on its newest audit event (by seq) that declared one, redacted events left out, with that event''s created_at (declared_at) and text_changed_since (an update event after it whose diff names content at another fingerprint, content_fingerprint_of''s, so an edit of white space or letter case alone is none: the word may describe an earlier text; the maintainer, 2026-12-30). No row for a thought that declared none or is not standing. SECURITY INVOKER: the caller reads thought_audit (the capture group''s grant); thought_provenance asks first. STABLE. Migration 191.';
+  'Each standing thought''s acquisition among p_ids (SMD-3895 PR 3): the one on its newest audit event (by seq) that declared one, redacted events left out, with that event''s created_at (declared_at) and text_changed_since (the text now at another fingerprint, content_fingerprint_of''s, than the text the declaration was made on, the first later content edit''s before: an edit of white space or letter case alone is none, and a text put back reads unchanged; the word may describe an earlier text; the maintainer, 2026-12-30). No row for a thought that declared none or is not standing. SECURITY INVOKER: the caller reads thought_audit (the capture group''s grant); thought_provenance asks first. STABLE. Migration 191.';
 
 COMMENT ON FUNCTION ob1_upstream_forgotten_ref(text) IS
   'Whether an import ref (<system>:<identity>, split at its first colon) names a source a forget recorded (139''s thought_forgotten.evidence->source: its system, and identity_sha256 the hash of the rest of the ref) that no thought_sources row holds again (SMD-3895 PR 3). db/backup.ts leaves such import entries out of its export (the maintainer, 2026-12-30; SMD-5766 removes them from the brain). False for NULL or a ref naming no forgotten source; an identity in other case is another. SECURITY INVOKER (the maintainer, 2026-12-31: as its owner, any role could test a guessed identity against the ledger): the caller reads thought_forgotten and thought_sources. STABLE. Migration 191.';
@@ -181,6 +189,11 @@ COMMENT ON FUNCTION ob1_upstream_forgotten_ref(text) IS
 -- ---------------------------------------------------------------------------
 -- thought_provenance — each thought's acquisition and upstream entries
 -- ---------------------------------------------------------------------------
+-- STABLE is load-bearing (review pass 4): a STABLE function's queries read the
+-- calling statement's snapshot, so this and the support_of or thought_impact
+-- it sits beside agree, and v_all and v_ids count one set of thoughts. VOLATILE
+-- would take a snapshot a query, and a write between them could make
+-- more_thoughts negative.
 CREATE OR REPLACE FUNCTION thought_provenance(p_ids uuid[])
 RETURNS jsonb
 LANGUAGE plpgsql

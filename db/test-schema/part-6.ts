@@ -8747,6 +8747,15 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     await q(`SELECT update_thought($1::uuid, p_metadata_patch => $2::jsonb)`, [a, J_({ topic: "[173]" })]);
     const ws = (await one<{ r: { same_text: boolean } }>(`SELECT update_thought($1::uuid, $2::text) AS r`, [a, "[173] a note copied from the report,   rewritten "])).r;
     const p3 = await prov([a]);
+    // Review pass 4: the text now against the text declared on. An edit and its undoing read unchanged; a raw write of
+    // the text, which moves no stored fingerprint, reads changed.
+    await q(`SELECT update_thought($1::uuid, $2::text)`, [a, "[173] an interim text, later undone"]);
+    const pMid = await prov([a]);
+    await q(`SELECT update_thought($1::uuid, $2::text)`, [a, "[173] a note copied from the report, rewritten"]);
+    const pBack = await prov([a]);
+    await q(`UPDATE thoughts SET content = '[173] a note copied from the report, rewritten by a raw write' WHERE id = $1::uuid`, [a]);
+    const pRaw = await prov([a]);
+    await q(`UPDATE thoughts SET content = '[173] a note copied from the report, rewritten' WHERE id = $1::uuid`, [a]);
     assert(p0.upstreams_read === true && p0.thoughts[a]?.acquisition?.word === "copied" && p0.thoughts[a].acquisition?.text_changed_since === false
         && p0.thoughts[b] !== undefined && p0.thoughts[b].acquisition === null && J_(p0.thoughts[b].upstreams) === "[]" && p0.thoughts[b].more_upstreams === 0
         && !(gone in p0.thoughts) && Object.keys(p0.thoughts).length === 2
@@ -8754,6 +8763,8 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
         && pOne.thoughts[a].acquisition?.word === "reported" && pOne.thoughts[a].acquisition?.text_changed_since === false
         && p2.thoughts[a].acquisition?.word === "observed" && p2.thoughts[a].acquisition?.text_changed_since === false
         && ws.same_text === true && p3.thoughts[a].acquisition?.word === "observed" && p3.thoughts[a].acquisition?.text_changed_since === false
+        && pMid.thoughts[a].acquisition?.text_changed_since === true && pBack.thoughts[a].acquisition?.text_changed_since === false
+        && pRaw.thoughts[a].acquisition?.text_changed_since === true
         && p0.acquisition_read === true,
       `a thought's acquisition is the newest declared, flagged once a later edit changes its text, neither a metadata edit nor a whitespace-only one (same_text) counting, a new declaration winning; none declared reads null; an id that is no thought, or a deleted one, has no key (${J_({ p0: p0.thoughts[a]?.acquisition, b: p0.thoughts[b], keys: Object.keys(p0.thoughts).length, p1: p1.thoughts[a].acquisition, p2: p2.thoughts[a].acquisition, ws: ws.same_text, p3: p3.thoughts[a].acquisition })})`);
 

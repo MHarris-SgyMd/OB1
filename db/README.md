@@ -2899,9 +2899,10 @@ Migration 191 is the derivation read (SMD-3895 PR 3): a summary's sources
 say how they were obtained, by being read, never copied into the summary.
 `thought_provenance(ids)` gives, for each standing thought among the ids, its
 acquisition — the one its newest audit event declared (188), when, and
-`text_changed_since`, true when a later event changed its text (at another
-fingerprint: an edit of white space or letter case alone is none), so the word
-may describe an earlier text — and its open upstream entries and those closed `unavailable`,
+`text_changed_since`, true when its text now differs, by fingerprint, from the
+text it was declared on (an edit of white space or letter case alone is none,
+and a text put back reads unchanged; two fingerprints a thought, however many
+edits follow), so the word may describe an earlier text — and its open upstream entries and those closed `unavailable`,
 marked, the first 20 and a count of the rest. A role that cannot read
 `thought_upstreams` (or `thought_sources` and `thought_forgotten`, which the
 marks read) gets no entries (`upstreams_read` false), and one that cannot read
