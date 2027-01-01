@@ -13446,6 +13446,34 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   reads(() => [["newer_supersedes_older"], "constructor", "toString", 7, null].every((v) => wholeLine(listed6(v)).includes("pending (a verdict this server does not know)") && verdictOf(listed6(v)) === null)
       && wholeLine(listed6("newer_supersedes_older")).includes("pending (the newer thought supersedes the older)") && verdictOf(listed6("newer_supersedes_older")) === "newer_supersedes_older",
     `a verdict's words and its value come from one picker: a list of a known word, a name every object has, a number and null are each no verdict in both, and a known one is itself in both (${wholeLine(listed6(["newer_supersedes_older"])).trim().slice(0, 90)})`);
+  // SMD-4826. A verdict is worded from one table, keyed by the store's list (proposal-verdict.ts's PROPOSAL_VERDICT_SAID): the
+  // parts' WHOLE line, the proposals' listing and db/consolidate.ts --list (consolidate-review.ts's verdictPhrase) say
+  // a verdict this server does not know in the same words. The listing and --list worded a verdict by an else-chain
+  // each, so any other word read there as "one is out of date, which not stated", the listing adding that an accept
+  // needs --direction. A known verdict is the table's words in each, the side in capitals in the listing and --list.
+  const { PROPOSAL_VERDICT_SAID, VERDICT_UNKNOWN_WORDS, renderSupersessionProposals } = await import("./render.ts");
+  const { verdictPhrase } = await import("../db/consolidate-review.ts");
+  const PSIDE = (id: string, content: string, at: string) => ({ id, content, created_at: at, edited: false });
+  const listingLine = (verdict: unknown) => renderSupersessionProposals({ ok: true, value: { status: "pending", cursor: null, remaining: 0, pastCursor: false, proposals: [{
+    id: W, status: "pending", verdict, confidence: 0.9, reason: null, similarity: 0.9, judgeKey: "consolidate:stub@p2", judgedAt: "2026-09-25T00:00:00.000Z",
+    reviewedAt: null, reviewNote: null, supersedingId: null, lineage: false, older: PSIDE(O, "the plan was A", "2026-09-20T00:00:00.000Z"), newer: PSIDE(N, "the plan is B", "2026-09-25T00:00:00.000Z") }] } } as never)
+    .content[0].text.split("\n").find((l) => l.startsWith("1. [confidence 0.90] ")) ?? "no line";
+  const UNKNOWN_VERDICTS: unknown[] = ["sideways", "constructor", "__proto__", ["conflict_undirected"], 7, null];
+  reads(() => VERDICT_UNKNOWN_WORDS === "a verdict this server does not know"
+      && UNKNOWN_VERDICTS.every((v) => listingLine(v) === `1. [confidence 0.90] ${VERDICT_UNKNOWN_WORDS}` && verdictPhrase(v) === VERDICT_UNKNOWN_WORDS
+        && wholeLine(listed6(v)).includes(`pending (${VERDICT_UNKNOWN_WORDS})`))
+      && !UNKNOWN_VERDICTS.some((v) => listingLine(v).includes("which not stated") || verdictPhrase(v).includes("which not stated")),
+    `a verdict this server does not know reads the same in the parts' line, the proposals' listing and --list, and none of them reads it as the conflict with no direction (${listingLine("sideways").slice(0, 80)}; ${verdictPhrase("sideways")})`);
+  const SAID_AS: Record<string, [lower: string, capitals: string, listing: string]> = {
+    newer_supersedes_older: ["the newer thought supersedes the older", "the NEWER thought supersedes the older", "the NEWER thought supersedes the older"],
+    older_supersedes_newer: ["the older thought supersedes the newer", "the OLDER thought supersedes the newer", "the OLDER thought supersedes the newer"],
+    conflict_undirected: ["one is out of date, which not stated", "one is out of date, which not stated", "one is out of date, which not stated — accepting needs --direction newer or older"],
+  };
+  reads(() => Object.keys(PROPOSAL_VERDICT_SAID).sort().join() === [...PROPOSAL_VERDICT_WORDS].sort().join() && Object.keys(SAID_AS).sort().join() === [...PROPOSAL_VERDICT_WORDS].sort().join()
+      && PROPOSAL_VERDICT_WORDS.every((v) => PROPOSAL_VERDICT_SAID[v].words === SAID_AS[v][0] && wholeLine(listed6(v)).includes(`pending (${SAID_AS[v][0]})`)
+        && verdictPhrase(v) === SAID_AS[v][1] && listingLine(v) === `1. [confidence 0.90] ${SAID_AS[v][2]}`)
+      && PROPOSAL_VERDICT_SAID.newer_supersedes_older.stands === "newer" && PROPOSAL_VERDICT_SAID.older_supersedes_newer.stands === "older" && PROPOSAL_VERDICT_SAID.conflict_undirected.stands === null,
+    `each of the store's three verdicts is the one table's words: in lower case on the parts' line, the side in capitals on --list and in the proposals' listing, which adds what an accept of the conflict needs (${PROPOSAL_VERDICT_WORDS.map((v) => verdictPhrase(v)).join("; ")})`);
   // Review pass 2. What WAITS means is said once a page that shows a waiting part, after what a part is, and each
   // part's block carries its short line alone; a page with no waiting part says nothing of it.
   const waiting = normalisePart(row({ newer_edited: true })), staleOne = normalisePart(row({ id: W, status: "stale" }));
@@ -15509,6 +15537,12 @@ console.log("\n[40c] The GUI's proposals page says a verdict and who decided as 
       && gui.VERDICT_UNKNOWN === "a verdict this page does not know" && NOT_WORDS.every((v) => gui.verdictSaid(v) === "a verdict this page does not know")
       && /verdict: verdictSaid\(p\.verdict\),/.test(load) && !/VERDICT\[/.test(load) && /import \{ decidedBy, verdictSaid \} from '\$lib\/parts';/.test(load),
     `a proposal's verdict is one of the three in the tool's words, and any other, constructor, __proto__ and a text the table lacks among them, is "a verdict this page does not know", the proposals page's load printing it so (${JSON.stringify(gui.verdictSaid("constructor"))})`);
+  // SMD-4826: the page's table is a copy of the server's one table of verdicts (proposal-verdict.ts's PROPOSAL_VERDICT_SAID, keyed
+  // by the store's list), which the GUI's image cannot import: the same verdicts, each in the same words.
+  const { PROPOSAL_VERDICT_SAID } = await import("./render.ts");
+  assert(Object.keys(gui.PART_VERDICT_WORDS).sort().join() === Object.keys(PROPOSAL_VERDICT_SAID).sort().join()
+      && Object.entries(PROPOSAL_VERDICT_SAID).every(([v, said]) => gui.PART_VERDICT_WORDS[v] === said.words && gui.verdictSaid(v) === said.words),
+    `the GUI's verdicts are the server's table's, each in its words (${Object.keys(gui.PART_VERDICT_WORDS).join(", ")})`);
   // Who decided, as the proposals page says it: a kind then, else now, only where it is one of the registry's words.
   const by = (r: Record<string, unknown> | null) => gui.decidedBy(r as never, "proposal");
   const R = { name: "op-key", agentRecorded: true, kind: "operator", kindNow: "operator" };
