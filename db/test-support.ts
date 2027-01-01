@@ -1249,6 +1249,8 @@ export function createAssert(): {
 
 /** A child process as a suite holds it: Bun.spawn's, or anything with a pid, a kill and an exit. */
 export type HeldChild = { readonly pid: number; kill(signal?: number | NodeJS.Signals): void; readonly exited: Promise<unknown> };
+/** A supervisor as a suite holds it: a stop that signals its children, and a promise that settles once they are gone. */
+export type HeldSupervisor = { stop(signal: "SIGTERM"): void; readonly done: Promise<unknown> };
 
 /**
  * What a suite starts that would outlive it, held until the suite ends (SMD-5490). A suite that ends early — a signal
@@ -1269,10 +1271,17 @@ export type HeldChild = { readonly pid: number; kill(signal?: number | NodeJS.Si
  */
 export function stopOnCut(cut: (why: string, code?: number) => never): {
   child: <T extends HeldChild>(proc: T) => T;
+  /**
+   * A supervisor run in the suite's own process that starts children of its own (coordinator.ts's coordinate()):
+   * held until its `done` settles, and at a cut sent its own `stop("SIGTERM")`, which signals each of its children
+   * before the suite leaves.
+   */
+  supervisor: <T extends HeldSupervisor>(sup: T) => T;
   dir: (path: string) => string;
   removeDir: (path: string) => void;
 } {
   const children = new Set<HeldChild>();
+  const supervisors = new Set<HeldSupervisor>();
   const dirs = new Set<string>();
   let ending = false;
   const end = (why: string, code: number): void => {
@@ -1280,6 +1289,12 @@ export function stopOnCut(cut: (why: string, code?: number) => never): {
     if (ending) return;
     ending = true;
     let stopped = 0;
+    for (const s of supervisors) {
+      try {
+        s.stop("SIGTERM");
+        stopped++;
+      } catch { /* stopped already */ }
+    }
     for (const c of children) {
       try {
         c.kill("SIGKILL");
@@ -1295,7 +1310,7 @@ export function stopOnCut(cut: (why: string, code?: number) => never): {
         console.error(`  could not remove ${d}: ${e instanceof Error ? e.message : "a thrown value"}`);
       }
     }
-    cut(`${why}; ${stopped} child process(es) it had started stopped, ${removed} directory(ies) it had made removed`, code);
+    cut(`${why}; ${stopped} child process(es) or supervisor(s) it had started stopped, ${removed} directory(ies) it had made removed`, code);
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => end(`the run was sent ${signal}`, 128 + (osConstants.signals[signal] ?? 0)));
@@ -1321,6 +1336,12 @@ export function stopOnCut(cut: (why: string, code?: number) => never): {
       const drop = () => void children.delete(proc);
       void proc.exited.then(drop, drop);
       return proc;
+    },
+    supervisor<T extends HeldSupervisor>(sup: T): T {
+      supervisors.add(sup);
+      const drop = () => void supervisors.delete(sup);
+      void sup.done.then(drop, drop);
+      return sup;
     },
     dir(path: string): string {
       dirs.add(path);
