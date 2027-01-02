@@ -215,6 +215,13 @@ if (!existsSync(composePath)) {
     ok(missing.length === 0, `every db/ module the passes and the servers import reaches the server image: .dockerignore lets it in and the Dockerfile copies it (missing: ${missing.join(", ") || "none"})`);
     ok(extra.length === 0 && copied.has("db/config.mjs"), `…and the image copies no db/ script the passes and the servers do not import (extra: ${extra.join(", ") || "none"})`);
     ok(!kept("db/test-coordinator.ts") && !kept("db/test-live.ts"), "…and the suites stay out of it (the guard's teeth: the rules do exclude)");
+    // deploy/ too (SMD-5504): the coordinator's dispatch lints and reads a plugin's workflow files by the workflow
+    // rules' own functions, so that module is in the graph, and the image copies it to where the import resolves.
+    const deployFiles = inputs.filter((f) => f.startsWith("deploy/"));
+    const lines = dockerfile.replace(/\\\n\s*/g, " ").split("\n");
+    const copiedTo = (f: string) => lines.some((l) => l.startsWith("COPY ") && l.split(/\s+/).slice(1, -1).includes(f) && l.split(/\s+/).at(-1) === `/app/${f.slice(0, f.lastIndexOf("/") + 1)}`);
+    const unshipped = deployFiles.filter((f) => !kept(f) || !copiedTo(f));
+    ok(deployFiles.includes("deploy/orchestration/workflow-rules.ts") && unshipped.length === 0, `every deploy/ module the coordinator and the servers import reaches the image, at its own path (${deployFiles.join(", ")}; missing: ${unshipped.join(", ") || "none"})`);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
