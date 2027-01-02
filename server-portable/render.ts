@@ -2986,9 +2986,10 @@ function captureRefusal(r: Refusal): string {
   switch (r.code) {
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     // Each malformed entry by its position (SMD-2470), as DERIVED_FROM_MISSING names a reader's: a session hook reading
-    // the words alone takes its positions from them (verdictOf's prose rule). The first's value quoted, as before.
+    // the words alone takes its positions from them (verdictOf's prose rule). The first's value quoted, as before. A
+    // refusal from a REST core before SMD-2470 carries none (the MCP server renders the core's copy): said as it was.
     case "REFUSED_DERIVED_FROM_SHAPE": {
-      const [first, ...rest] = r.positions.map((p) => `derived_from[${p}]`);
+      const [first, ...rest] = (r.positions ?? []).map((p) => `derived_from[${p}]`);
       const at = first === undefined ? "" : ` (${first})`;
       const others = rest.length ? `, nor what ${rest.length > 1 ? `${rest.slice(0, -1).join(", ")} and ${rest.at(-1)}` : rest[0]} hold${rest.length > 1 ? "" : "s"}` : "";
       return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}"${at}${others}.`;

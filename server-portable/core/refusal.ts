@@ -42,7 +42,7 @@ export type Refusal =
   | { code: "EMBEDDING_PROVIDER_ERROR"; retryable: boolean; reason: string; detail: string; status?: number; setting: "OB1_LLM_BASE_URL"; check: string[]; base?: string; provider?: string }
   // capture_thought's shapes, refused before any model call (032, SMD-2014).
   | { code: "REFUSED_SUPERSEDES_SHAPE"; retryable: false; value: string; orNull: boolean } // `supersedes` is not a thought id (update_thought's also takes null)
-  | { code: "REFUSED_DERIVED_FROM_SHAPE"; retryable: false; value: string; positions: number[] } // `derived_from` entries that are not thought ids: every one's index (SMD-2470), the first's value
+  | { code: "REFUSED_DERIVED_FROM_SHAPE"; retryable: false; value: string; positions?: number[] } // `derived_from` entries that are not thought ids: every one's index (SMD-2470), the first's value; no positions from a REST core before SMD-2470, whose refusal an MCP server beside it renders
   | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number; plugin?: string } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` too: `client_key`, a plugin's key, a bad `source`)
   // capture_thought's `client_key` (SMD-3314, migration 112).
   | { code: "REFUSED_CLIENT_KEY_SHAPE"; retryable: false; value: string } // not a UUID
@@ -323,8 +323,9 @@ const FACTS: Facts = {
   REFUSED_SUPERSEDES_SHAPE: none,
   // The malformed entries' indices, the ones the session hook drops (SMD-2470) — to every key, the capture-only key
   // included: a shape says nothing of whether a thought exists (SMD-1298), unlike DERIVED_FROM_MISSING's positions.
-  // The value itself is the caller's raw input, and stays in the text.
-  REFUSED_DERIVED_FROM_SHAPE: (r) => ({ positions: r.positions }),
+  // The value itself is the caller's raw input, and stays in the text. A refusal from a REST core before SMD-2470 has
+  // none, and says none, as that core did (review pass 1: read unguarded, it threw, and the refusal came out a fault).
+  REFUSED_DERIVED_FROM_SHAPE: (r) => (r.positions?.length ? { positions: r.positions } : {}),
   // Which rule, and the key, so a client reading values knows what to drop
   // (SMD-2617) — unless the key itself is malformed: a bad key is the
   // caller's raw input, and stays in the text.
