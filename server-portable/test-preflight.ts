@@ -34,6 +34,7 @@ import { applyMigrations, createAssert, dropSchema, trackSections, migrationFile
 import { POSTGREST_RETIRED } from "./store.ts";
 import { consolidateKey } from "./consolidate.ts";
 import { consolidatePassKey } from "./consolidate-decide.ts";
+import { extractionKey } from "./entities.ts";
 import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
 import { apply039, bytesText, memoryRows, memorySizing, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
@@ -7887,18 +7888,32 @@ else {
       assert(/✓\s+sleep\s+running a pass .*; a live write pauses its passes; a search does not; 1 thought\(s\) held back across its stops — 11111111-1111-4111-8111-111111111111, 7 of 24 window\(s\) kept over 3 stop\(s\), the last 2 with none gained$/.test(row(gaining.out, "sleep")),
         `a thought held back, two stops short of the three the scheduler joins past at, is named, and the row passes (${row(gaining.out, "sleep")})`);
       await sleeping({ total: 2, thoughts: [{ id: ID2, stops: 4, stalled: 3, kept: 0, windows: null }, { id: ID1, stops: 3, stalled: 0, kept: 7, windows: 24 }] });
-      const stalledOut = await run(LOG_ON);
+      // A lease still held comes back as the claim workers say (SMD-5782): the
+      // release_stale_leases tool under extraction's key, the pass this advice
+      // is about, include_live with the worker_id before the lease lapses, and
+      // the SQL call after them — the words spelled out here, not read from
+      // db/lease.ts, so a row that drops the tool fails. The metadata model is
+      // named, so the key does not follow a developer's environment.
+      const STALLED_ENV = { ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" };
+      const EXTRACT_KEY = extractionKey("stub-meta");
+      const stalledRelease = new RegExp(`\\(db/README\\.md, "Long thoughts resume"\\), a lease still held returning within its --ttl, and a dead holder's rows sooner: the release_stale_leases tool \\(work_type ${rx(EXTRACT_KEY)}\\) returns them now once their lease has lapsed, and \\(work_type ${rx(EXTRACT_KEY)}, include_live with the worker_id --status names\\) before then, which a live holder would read as a lost lease; with only a database connection, SELECT release_claims_for_worker\\(job, worker_id\\) returns them at once; then start it again: `);
+      const stalledOut = await run(STALLED_ENV);
       assert(/!\s+sleep\s+.*2 thought\(s\) held back across its stops — 22222222-2222-4222-8222-222222222222, no window kept over 4 stop\(s\), the last 3 with none gained; 11111111/.test(row(stalledOut.out, "sleep"))
-        && /→ 22222222-2222-4222-8222-222222222222: 3 or more long hard stops in a row have taken it with no window gained — a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\. Consolidation joins past it once extraction holds nothing else, a newer thought judged meanwhile missing its pair with it, and the first run between pauses long enough finishes it\. Sooner, finish it by hand: stop the scheduler, which returns its passes' leases .*stop coordinator.*deploy\/compose\.host-ports\.yaml publishes it — as \(cd db && bun extract-entities\.ts --url <the database's URL>\).*release_claims_for_worker\(job, worker_id\); then start it again: podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with sleep in deploy\/\.env's OB1_PASSES/.test(fix(stalledOut.out, "sleep")) && !/11111111/.test(fix(stalledOut.out, "sleep")),
-        `a stalled thought warns, naming it alone and what finishes it (${fix(stalledOut.out, "sleep")})`);
+        && /→ 22222222-2222-4222-8222-222222222222: 3 or more long hard stops in a row have taken it with no window gained — a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\. Consolidation joins past it once extraction holds nothing else, a newer thought judged meanwhile missing its pair with it, and the first run between pauses long enough finishes it\. Sooner, finish it by hand: stop the scheduler, which returns its passes' leases .*stop coordinator.*deploy\/compose\.host-ports\.yaml publishes it — as \(cd db && bun extract-entities\.ts --url <the database's URL>\).*release_claims_for_worker\(job, worker_id\) returns them at once; then start it again: podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with sleep in deploy\/\.env's OB1_PASSES/.test(fix(stalledOut.out, "sleep")) && !/11111111/.test(fix(stalledOut.out, "sleep"))
+        && stalledRelease.test(fix(stalledOut.out, "sleep")),
+        `a stalled thought warns, naming it alone and what finishes it, a lease still held by the release_stale_leases tool under ${EXTRACT_KEY}, include_live before it lapses, then the SQL call (${fix(stalledOut.out, "sleep")})`);
       // Every window kept, the stops past the last: the decider's call or the write (review pass 1).
       await sleeping({ total: 1, thoughts: [{ id: ID1, stops: 4, stalled: 3, kept: 24, windows: 24 }] });
-      assert(/→ 11111111-1111-4111-8111-111111111111: 3 or more long hard stops in a row have taken it with no window gained — its windows all kept, the stops landing past the last — in the decider's call or the write\. Consolidation joins past it once extraction holds nothing else/.test(fix((await run(LOG_ON)).out, "sleep")),
-        "a stalled thought whose windows are all kept is told apart: the stops land past its last window");
+      const keptFix = fix((await run(STALLED_ENV)).out, "sleep");
+      assert(/→ 11111111-1111-4111-8111-111111111111: 3 or more long hard stops in a row have taken it with no window gained — its windows all kept, the stops landing past the last — in the decider's call or the write\. Consolidation joins past it once extraction holds nothing else/.test(keptFix)
+          && stalledRelease.test(keptFix),
+        `a stalled thought whose windows are all kept is told apart: the stops land past its last window; its lease is released in the same words (${keptFix})`);
       // Two stalled, each with its own reason (review pass 2).
       await sleeping({ total: 2, thoughts: [{ id: ID1, stops: 4, stalled: 3, kept: 24, windows: 24 }, { id: ID2, stops: 4, stalled: 3, kept: 0, windows: null }] });
-      assert(/→ 2 thoughts: 3 or more long hard stops in a row have taken each with no window gained — 11111111-1111-4111-8111-111111111111, its windows all kept, the stops landing past the last — in the decider's call or the write; 22222222-2222-4222-8222-222222222222, a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\./.test(fix((await run(LOG_ON)).out, "sleep")),
-        "two stalled thoughts are each given their own reason");
+      const twoFix = fix((await run(STALLED_ENV)).out, "sleep");
+      assert(/→ 2 thoughts: 3 or more long hard stops in a row have taken each with no window gained — 11111111-1111-4111-8111-111111111111, its windows all kept, the stops landing past the last — in the decider's call or the write; 22222222-2222-4222-8222-222222222222, a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\./.test(twoFix)
+          && stalledRelease.test(twoFix),
+        `two stalled thoughts are each given their own reason, and their leases are released in the same words (${twoFix})`);
       // More held than named: the rest counted.
       await sleeping({ total: 5, thoughts: [{ id: ID1, stops: 3, stalled: 0, kept: 7, windows: 24 }] });
       assert(/held back across its stops — 11111111-1111-4111-8111-111111111111, 7 of 24 window\(s\) kept over 3 stop\(s\); and 4 more$/.test(row((await run(LOG_ON)).out, "sleep")), "more held than named: the rest are counted");
