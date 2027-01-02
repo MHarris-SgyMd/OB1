@@ -682,23 +682,27 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // too.) 023's call sets its own, locally, for its transaction.
   await sql.unsafe(`SET lock_timeout = '${LOCK_TIMEOUT_S}s'`);
   /**
-   * A read of the ledger before any of the run's transactions: a plain run's
-   * judgement of a schema with no ledger and of what is pending, and the read
-   * of the recorded rows. Behind a session holding ACCESS EXCLUSIVE on
-   * schema_migrations (an idle transaction that locked or altered it) it waits
-   * out the session's lock_timeout, and that is refused in words, exit 2,
-   * naming who holds the lock (lockTimeoutRefusal), not thrown out of run() as
-   * a stack trace (SMD-2886).
+   * A read of a ledger before any of the run's transactions: the core's — a
+   * plain run's judgement of a schema with no ledger and of what is pending,
+   * and the read of the recorded rows (readLedger) — and the plugins', which a
+   * plain run reads to judge whether its plugin phase will log in
+   * (pluginsNeedLogin), before the core's files. Behind a session holding
+   * ACCESS EXCLUSIVE on the table (an idle transaction that locked or altered
+   * it) it waits out the session's lock_timeout, and that is refused in
+   * words, exit 2, naming who holds the lock (lockTimeoutRefusal), not thrown
+   * out of run() as a stack trace (SMD-2886).
    */
-  const readLedger = async <T>(read: () => Promise<T>): Promise<T> => {
+  const readBefore = async <T>(relation: string, what: string, read: () => Promise<T>): Promise<T> => {
     try {
       return await read();
     } catch (caught) {
       if (!isLockTimeout(caught)) throw caught;
-      for (const line of await lockTimeoutRefusal(sql, "public.schema_migrations", "the migration ledger (public.schema_migrations)", caught)) err(line);
+      for (const line of await lockTimeoutRefusal(sql, relation, what, caught)) err(line);
       throw new Refused(2);
     }
   };
+  const readLedger = <T>(read: () => Promise<T>): Promise<T> =>
+    readBefore("public.schema_migrations", "the migration ledger (public.schema_migrations)", read);
   /**
    * A transaction under READ COMMITTED with the run's lock_timeout set inside it,
    * as its first statements. READ COMMITTED whatever the database's default:
@@ -760,7 +764,10 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // refused before anything runs, so a run never applies the core and stops
   // at the plugins. One with nothing of the plugins' to do asks neither (PR 3
   // review pass 2: it blocked a by-hand core-only run).
-  if (!dryRun && !reapply && plugins.some((p) => p.files.length > 0) && (await pluginsNeedLogin(sql, plugins))) {
+  // Its read of plugin_migrations comes before any transaction: a lock
+  // timeout there is refused as the core ledger's is (SMD-2886).
+  const needLogin = () => readBefore("public.plugin_migrations", "the plugins' ledger (public.plugin_migrations)", () => pluginsNeedLogin(sql, plugins));
+  if (!dryRun && !reapply && plugins.some((p) => p.files.length > 0) && (await needLogin())) {
     if (!opts.pluginPassword?.trim()) {
       err(`OB1_PLUGINS names a plugin with migrations, and OB1_PLUGIN_DB_PASSWORD is not set: each plugin's SQL runs on a login role of its own (ob1_plugins_<name>), which the migrator makes with a password derived from it. Set it in deploy/.env (openssl rand -hex 32) and run again.`);
       return 2;

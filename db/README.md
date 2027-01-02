@@ -215,7 +215,8 @@ configured as the brain is, or change the record on purpose with `reembed.ts
 own definition is the update). The checks read the catalog and `ob1_config`
 under a 10 s lock timeout of their own. A lock not granted to a read before
 any of the run's transactions — those checks' of `ob1_config`, or a read of
-the ledger, a plain run's included — is refused, exit 2, naming each session
+the ledger, a plain run's included, or a plain run's read of the plugins'
+ledger, `plugin_migrations`, before the core's files — is refused, exit 2, naming each session
 holding or waiting for an ACCESS EXCLUSIVE lock on the table (`pg_locks`,
 beside `pg_stat_activity`) and the `pg_terminate_backend` that ends it: end
 it, or let its transaction finish, and run again once the lock is released
