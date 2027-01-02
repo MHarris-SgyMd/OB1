@@ -104,4 +104,6 @@ if (configuredIn(env.COMPOSE_PROFILES)) {
 env.PORT ||= "8000";
 env.HOST ||= "0.0.0.0";
 
-await import("./build/index.js");
+// vite build's output, there only once the GUI is built. The cast keeps the typecheck, which runs before any build
+// (SMD-4837), from resolving the path: it neither needs the bundle nor reads it. Bun loads it as the text it is.
+await import("./build/index.js" as string);

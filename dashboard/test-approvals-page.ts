@@ -20,6 +20,9 @@
  * And the filter menus of the proposals, search, browse and settled parts pages (SMD-4612): each shows the choice the
  * address holds, after Back too.
  *
+ * And the pagers of browse, search and the change feed (SMD-4710): each page's own load writes the links the smoke
+ * follows under the GUI's base path, which the smoke takes off before it reads a link.
+ *
  *   bun test-approvals-page.ts
  */
 
@@ -28,12 +31,12 @@ import { join } from 'node:path';
 import { render } from 'svelte/server';
 import { approvalDone, approvalRefusal, approvalsInput, defaultReasons, readApprovals, shownText, TICKET_KEY } from './src/lib/approvals.ts';
 import { HIDDEN_TEXT } from '../scripts/agent-runner/select.ts';
-import { compileAsBuilt, core, said, unescaped } from './page-harness.ts';
+import { type Asked, compileAsBuilt, core, said, unescaped } from './page-harness.ts';
 
 const SESSION = 'session-one';
 const TAG = createHash('sha256').update(SESSION).digest('hex').slice(0, 16);
 const Page = (await import('./src/routes/approvals/+page.svelte')).default;
-type Served = { load: (event: never) => Promise<unknown>; actions: Record<'approve' | 'withdraw', (event: never) => Promise<unknown>> };
+type Served = { load: (event: never) => Promise<unknown>; actions: Record<string, (event: never) => Promise<unknown>> };
 let load: Served['load'] | null = null;
 let actions: Served['actions'] | null = null;
 let loadFailed = '';
@@ -449,7 +452,7 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 // as the core pages them: by a cursor that names the status and lineage it was made under, and refused under others.
 // Held here, beside the proposals page's flash, since a suite of its own would need a CI step of its own.
 {
-	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions: Record<'accept' | 'reject', (event: never) => Promise<unknown>> };
+	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions: Record<string, (event: never) => Promise<unknown>> };
 	const server = (await import('./src/routes/proposals/+page.server.ts')) as Route;
 	const Proposals = (await import('./src/routes/proposals/+page.svelte')).default;
 	const eventAt = (address: string, body?: FormData) => ({
@@ -701,6 +704,95 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 			read.push(`${address.replace('/dashboard', '')} → ${each.map(([name, , got]) => `${name}=${got}`).join(' ')}`);
 		}
 		assert(agree, `the ${w.route} page: a filter picked and applied, then Back, each address's page chooses in every menu what the address holds, one option each (${read.join('; ')})`);
+	}
+}
+
+// ── The pagers of browse, search and the change feed (SMD-4710) ──────────────────────────────────────────────────
+// The smoke reads a link by its test id with the GUI's base path taken off its front (smoke.ts's linkOf), and puts the
+// base back before it fetches. So it followed a pager's link whether the page wrote it under /dashboard or not: a load
+// that passed its bare path to its pager wrote `href="/thoughts?…"`, outside the GUI behind the proxy, and the smoke
+// passed. The settled parts page's load has a row of its own (test-parts-page.ts, "the page around the list"), and
+// the proposals page's walk above reads its links with the base kept. These are the other three lists': each page's
+// own load runs over page-harness.ts's core and its page is rendered by the GUI's own Svelte; each link the smoke
+// follows on it (and the change feed's way to the newest, which the same path makes) is read with the base kept and
+// held to its address written out whole. The maintainer's decision (2027-01-01): an offline row for each list's load,
+// not the smoke asking for the base. Held here, as the proposals page's pages are, since a suite of its own would
+// need a CI step of its own.
+{
+	type Loaded = { load: (event: never) => Promise<unknown> };
+	const eventAt = (address: string) => ({
+		url: new URL(`http://gui.test${address}`), params: {}, locals: { session: { id: SESSION }, sessionCookie: 'sid', breakglass: false },
+		request: new Request(`http://gui.test${address}`),
+		cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+	});
+	/** A link's address by its test id, read as the smoke reads one (`href` its first attribute), the base kept; null where there is none. */
+	const linkOf = (html: string, id: string) => { const m = new RegExp(`<a href="([^"]*)"[^>]*data-testid="${id}"`).exec(html); return m ? unescaped(m[1]) : null; };
+	/**
+	 * The page at `address`, its own load run with the core answering `answer`: each of `ids`' links as the page wrote
+	 * it. The page's route is the address's path under the base.
+	 */
+	const linksAt = async (address: string, answer: unknown, ids: string[]): Promise<{ links: Record<string, string | null>; threw: string }> => {
+		core.asked = [];
+		core.reply = null;
+		core.answer = answer;
+		const route = new URL(`http://gui.test${address}`).pathname.replace(/^\/dashboard\//, '');
+		try {
+			const { load } = (await import(`./src/routes/${route}/+page.server.ts`)) as Loaded;
+			const data = await load(eventAt(address) as never);
+			const Shown = (await import(`./src/routes/${route}/+page.svelte`)).default;
+			const html = render(Shown, { props: { data, form: null } as never }).body.replace(/<!--[\s\S]*?-->/g, '');
+			return { links: Object.fromEntries(ids.map((id) => [id, linkOf(html, id)])), threw: '' };
+		} catch (e) { return { links: {}, threw: (e as Error).message.split('\n')[0] }; }
+	};
+	const ID = '47100000-0000-4000-8000-000000000001';
+	const CHANGE = '47100000-0000-4000-8000-0000000000c1';
+	const thought = { id: ID, content: 'A thought the pager rows list.', metadata: { type: 'note', trust: 'agent' }, created_at: AT, supersededBy: null };
+	const LISTS: { name: string; address: string; answer: unknown; want: Record<string, string> }[] = [
+		{
+			// A third page of a filtered browse, a page of one: Next carries the core's cursor with this page's own pushed
+			// onto the trail, Previous the trail's last, First page and Clear filters none (the smoke's walk, its Previous
+			// and First page from the third page, and its Clear filters).
+			name: 'browse',
+			address: '/dashboard/thoughts?type=note&limit=1&after=pageTwo&back=pageOne',
+			answer: { thoughts: [thought], sort: 'newest', cursor: 'coreNext' },
+			want: {
+				next: '/dashboard/thoughts?type=note&limit=1&after=coreNext&back=pageOne.pageTwo',
+				previous: '/dashboard/thoughts?type=note&limit=1&after=pageOne',
+				first: '/dashboard/thoughts?type=note&limit=1',
+				clear: '/dashboard/thoughts?limit=1',
+			},
+		},
+		{
+			// A second page of a search by exact text, a match a page: Next and Previous by the offset (the smoke's Next
+			// and Previous).
+			name: 'search',
+			address: '/dashboard/search?q=e&mode=text&limit=1&offset=1',
+			answer: { query: 'e', offset: 1, total: 3, hits: [{ ...thought, occurrences: 1 }] },
+			want: {
+				next: '/dashboard/search?q=e&mode=text&limit=1&offset=2',
+				previous: '/dashboard/search?q=e&mode=text&limit=1',
+			},
+		},
+		{
+			// The change feed from a start, filtered, a change a page: Next carries the core's cursor as `after` beside the
+			// typed start (the smoke's walk by Next), and the newest changes keep the filters and the size.
+			name: 'the change feed',
+			address: '/dashboard/changes?since=2000-01-01&agent=k&action=delete&limit=1',
+			answer: {
+				changes: [{ id: CHANGE, createdAt: AT, action: 'delete', actorName: 'k', actorKind: 'agent', origin: null, thoughtId: ID, present: false, head: 'what it held', changed: [], metadataKeys: [], supersedesBefore: null, supersedesAfter: null, derivation: null }],
+				more: true, bounded: true, cursor: CHANGE,
+			},
+			want: {
+				next: `/dashboard/changes?since=2000-01-01&after=${CHANGE}&agent=k&action=delete&limit=1`,
+				newest: '/dashboard/changes?agent=k&action=delete&limit=1',
+			},
+		},
+	];
+	for (const l of LISTS) {
+		const { links, threw } = await linksAt(l.address, l.answer, Object.keys(l.want));
+		const off = Object.entries(l.want).filter(([id, want]) => links[id] !== want);
+		assert(!threw && off.length === 0,
+			`${l.name}: the page's own load writes its links under the GUI's base path, ${Object.keys(l.want).join(', ')}, each with the list's filters, size and place (${threw || (off.length ? off.map(([id]) => `${id} ${links[id] ?? 'none'}`).join('; ') : Object.values(links).join(' | '))})`);
 	}
 }
 

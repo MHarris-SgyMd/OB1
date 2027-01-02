@@ -24,6 +24,7 @@ import { partGroupOf, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE, PARTS_UNREAD_WHY, type PartOn } from "../parts-on.ts";
 import { otherThought, type RelatedThought } from "./relations.ts";
 import { faultCode, faultMessage } from "../sqlstate.ts";
+import { oneLine } from "../one-line.ts";
 
 /**
  * The thought that shows a part, as fetch gives it: a relation's other thought, always with its title. Its id,
@@ -61,13 +62,16 @@ const mark = (p: PartOn, superseded: Record<string, string>): SettledMark => ({
 /**
  * A part as fetch shows it: the mark, with the other thought's words and its title, its fields written out in
  * fetch's order. A read asked for the words that gave none is a failed read, said as one, and not a part whose
- * words are "" under a title of its date alone (review pass 2).
+ * words are "" under a title of its date alone (review pass 2). The statement and the words that show it through
+ * the replies' cleaner (oneLine), as the parts' listing quotes them, and the title through thoughtTitle's: fetch's
+ * value is its reply as JSON, and these were passed through as stored (SMD-5789). A page's mark is not: its MCP
+ * text quotes the statement through the same cleaner.
  */
 const whole = (p: PartOn, superseded: Record<string, string>): SettledShown => {
   if (p.shownBy === null || p.other.head === null) throw new Error("the read gave a part without the other thought's words, which it was asked for");
   const m = mark(p, superseded);
   return {
-    id: m.id, group: m.group, word: m.word, statement: m.statement, shownBy: p.shownBy, otherIs: m.otherIs,
+    id: m.id, group: m.group, word: m.word, statement: oneLine(m.statement), shownBy: oneLine(p.shownBy), otherIs: m.otherIs,
     by: otherThought(p.other, superseded[p.other.id], p.other.head),
     acceptedAt: m.acceptedAt, editedSince: m.editedSince, shownByInText: m.shownByInText,
   };
