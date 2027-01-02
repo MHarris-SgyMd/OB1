@@ -142,8 +142,10 @@ export function providerMends(result) {
  * `retryable` is the transient/final split (a kept payload vs a dead one);
  * `mend` names a pointer a retry should drop to mend the capture (derived,
  * supersedes, metadata, or since SMD-5645 PR 2 versions: derived_from_versions); `positions`
- * the derived_from indices to drop (absent for a key that may not know a source
- * exists — the existence-oracle rule); `on` marks a pointer the server could not
+ * the derived_from indices to drop, read alike for DERIVED_FROM_MISSING (absent
+ * for a key that may not know a source exists — the existence-oracle rule) and
+ * REFUSED_DERIVED_FROM_SHAPE (the malformed entries, to every key since SMD-2470;
+ * absent from a server before it, when the whole list goes); `on` marks a pointer the server could not
  * judge, which postPending counts. The hook keys on this, not on English.
  */
 export function verdictOf(result, text) {

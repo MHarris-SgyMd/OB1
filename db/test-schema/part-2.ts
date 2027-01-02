@@ -30,6 +30,7 @@ import {
   type Options as GraphOptions, type Runner,
 } from "../graph-centrality.ts";
 import { NUMERIC_NAME_RE } from "../../server-portable/entities.ts";
+import { BOARD_SYNC_SQL, type SqlTag } from "../../server-portable/brain-info.ts";
 import {
   ENTITY_VOCABULARY, entityTypeGate, IDENTIFIER_SHAPES, normalizeEntityName, TRIM_RE,
 } from "../../server-portable/entity-gate.ts";
@@ -56,7 +57,7 @@ const { q, one, src, refused, reapply, fpOf, functionsNamed, restoreShipped } = 
 // is migration 058's node_state now (SMD-2074), and the block asks it
 // directly beside the reports, on the same fixture; [54] holds its contract.
 
-console.log("\n[44] db/graph-centrality.ts: mentions, degree and support as defined; the resolution ladder; numeric names out of every count; edges on vs off is the drop-the-graph control (SMD-1938); a thought's lifecycle is a weight — the filter, the decay, and the unstamped passing every filter (SMD-1994); --startable weighs a thought with an open blocker 0, a settled blocker none (SMD-2061); --decay-blocked weighs it BLOCKED_WEIGHT and names its blockers (SMD-2181); a system that states no lifecycle gates nothing (SMD-2218); node_state (058) answers alike, asked directly (SMD-2074)");
+console.log("\n[44] db/graph-centrality.ts: mentions, degree and support as defined; the resolution ladder; numeric names out of every count; edges on vs off is the drop-the-graph control (SMD-1938); a thought's lifecycle is a weight — the filter, the decay, and the unstamped passing every filter (SMD-1994); --startable weighs a thought with an open blocker 0, a settled blocker none (SMD-2061); --decay-blocked weighs it BLOCKED_WEIGHT and names its blockers (SMD-2181); a system that states no lifecycle gates nothing (SMD-2218); node_state (058) answers alike, asked directly (SMD-2074); the coverage's last sync is brain_info's typed board-sync watermark (SMD-2654)");
 {
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`DELETE FROM ob1_config WHERE key = 'entity_extraction_key'`);
@@ -71,6 +72,12 @@ console.log("\n[44] db/graph-centrality.ts: mentions, degree and support as defi
   await db.exec(`DROP FUNCTION record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)`);
   const KEY = "extract:stub@p1";
   const run: Runner = async (text, params) => (await db.query<Record<string, unknown>>(text, params)).rows;
+  // brain_info's board-sync read, its own statement on this brain: it binds no value, so its one string is the text.
+  const boardSyncTag: SqlTag = async (strings, ...values) => {
+    if (values.length || strings.length !== 1) throw new Error("BOARD_SYNC_SQL bound a value: read it through a tag that binds");
+    return (await db.query<Record<string, unknown>>(strings[0])).rows;
+  };
+  const boardSyncRead = async () => ((await BOARD_SYNC_SQL(boardSyncTag))[0]?.w ?? null) as string | null;
   const thought = async (content: string) =>
     (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1, '{}'::jsonb) AS r`, [content])).rows[0].r.id;
   const record = (id: string, entities: unknown[], relations: unknown[] = []) =>
@@ -317,7 +324,12 @@ console.log("\n[44] db/graph-centrality.ts: mentions, degree and support as defi
       && text.includes("5 of 5 listed thoughts carry a lifecycle.") && text.includes("lifecycle all;") && !text.includes("holds no ticket status") && /status {7}thought/.test(text) && !text.includes("  weight  "),
     "the default report: the lifecycle line has the source, the freshness and the counts, says every thought weighs 1, the thought table has a status column and no weight column, and the old claim that the graph holds no status is gone");
   assert(lifecycleCaveat({ ...cov, with_lifecycle: 0, done: 0, unknown_status: 0, last_sync: null }, on).includes("none is stamped here: 0 of 7 thoughts carry a lifecycle"), "a brain board-sync has not reached says so instead of a freshness");
-  assert(lifecycleCaveat({ ...cov, last_sync: null }, on).includes("no linear_updated_at is stamped beside them: 5 of 7"), "…and statuses with their watermarks cleared say that, not nothing (second review pass)");
+  assert(lifecycleCaveat({ ...cov, last_sync: null }, on).includes("no usable linear_updated_at is stamped beside them: 5 of 7"), "…and statuses with their watermarks cleared, or none of them usable (SMD-2654), say that, not nothing (second review pass)");
+  // …and it is brain_info's board-sync watermark, read by brain_info's own
+  // statement, while every ticket row is the sync's own (SMD-2654).
+  const brainWatermark = await boardSyncRead();
+  assert(brainWatermark === LATEST && cov.last_sync === brainWatermark,
+    `coverage's last_sync and brain_info's board-sync watermark name one instant on a brain whose every watermark is the sync's own (${cov.last_sync}, ${brainWatermark})`);
 
   // --status open: t1 and t5 weigh 0, so the graph is the one t2, t3, t4, t6
   // and t8 build. Open Brain 3 mentions (t2–t4), degree 2 still (t2, t3 reach
@@ -404,6 +416,22 @@ console.log("\n[44] db/graph-centrality.ts: mentions, degree and support as defi
   const covH = await graphCoverage(run, on);
   assert(covH.thoughts === 11 && covH.with_lifecycle === 8 && covH.done === 5 && covH.last_sync === LATEST && (await graphCoverage(run, open)).weighed === 6,
     `the derived row and the superseded row take the head's lifecycle: 8 of 11 carry one, 5 settled (t1, t5, tSec, tPrev, tDone); the head is the un-superseded row though tPrev's watermark is newer; neither the derived row's own newer watermark nor the lifecycle-less tOrphan's newest is the freshness, the head's is; open weighs t2, t3, t4, t6, t8 and the orphan-ticket tOrphan (${covH.with_lifecycle}/${covH.done}/${covH.last_sync}/${(await graphCoverage(run, open)).weighed})`);
+  // The freshness is typed, by brain_info's rule (SMD-2654): a value planted on
+  // the head t1 that is no usable instant is passed over, not the max — a
+  // far-future one with an offset, a bare date — and two offsets order by the
+  // instant they name, not their characters. Each plant would win, or lose, a
+  // text max: 11:30+02:00 sorts after the others' 10:00Z yet is 09:30Z, and
+  // 08:30-02:00 sorts before them yet is 10:30Z. The head's own is put back.
+  const plantHead = async (at: string) => {
+    await db.query(`UPDATE thoughts SET metadata = metadata || $2::jsonb WHERE id = $1`, [t1, JSON.stringify({ linear_updated_at: at })]);
+    return (await graphCoverage(run, on)).last_sync;
+  };
+  const plants = ["9999-12-31T23:00:00-05:00", "2026-10-01", "2026-09-24T11:30:00+02:00", "2026-09-24T08:30:00-02:00"];
+  const planted: (string | null)[] = [];
+  for (const at of plants) planted.push(await plantHead(at));
+  const restored = await plantHead(LATEST);
+  assert(planted.join("|") === [SYNCED, SYNCED, SYNCED, "2026-09-24T10:30:00.000Z"].join("|") && restored === LATEST,
+    `last_sync passes over a far-future head and a bare date, and orders two offsets by instant, in UTC — the others' ${SYNCED} stands until a later instant beats it (${plants.map((p, i) => `${p} → ${planted[i]}`).join("; ")}; restored ${restored})`);
   const ttH = await topThoughts(run, wide);
   assert(ttH.find((t) => t.id === tSec)!.status === "Done" && ttH.find((t) => t.id === tSec)!.status_type === "completed" && ttH.find((t) => t.id === tPrev)!.status === "Done" && ttH.find((t) => t.id === tOrphan)!.status === null,
     "listed by default, the section row and the superseded row show the head's status, Done — not none and not the In Progress tPrev froze at — and the row derived from an unknown ticket shows none");

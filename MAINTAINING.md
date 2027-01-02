@@ -111,8 +111,10 @@ vendored code, says in one sentence which side of this line it falls on
 
 **The brain reports its version.** Migration 044 writes `schema_version` into
 `ob1_config`; `preflight` prints it beside the ledger's highest migration and
-warns, by name, when a brain is past its version's range or a server is older than
-the brain it serves. `db/version.mjs` is the one definition of the current version
+warns, by name, when a brain is past both its version's range and the server's
+own tree, or a server is older than the brain it serves; a brain past the range
+but within the server's tree, as every brain on main is between cuts, is ok, its
+unreleased tail named (SMD-2070). `db/version.mjs` is the one definition of the current version
 (`BRAIN_VERSION`), and `migrate.ts --dry-run` names the release each pending
 migration belongs to. 044 wrote `0.0.0+upstream.9543c29`, the pre-first-release
 baseline; each cut appends the migration that writes its version as the last file
@@ -150,7 +152,10 @@ release step assigns the numbers once, at assembly, writing each fragment as the
 edit to the index, which lists numbered changes alone, so adding a fragment
 never moves it — a cut does, or a numbered record's retitle (SMD-2084).
 Changes 1–103 keep their numbers — the code comments cite them — as FORK.md's
-table and the files they are.
+table and the files they are. This file and FORK.md hold no numbered heading
+(`### 1.`), a procedure's included: a numbered change is a file under
+`changes/`, and a procedure's steps are a plain numbered list (check 15,
+SMD-3795).
 
 `CHANGELOG.md` (root, **Keep a Changelog 1.1.0**) is the short page beside the
 record in `changes/`: `## [Unreleased]` first, one dated section per release with

@@ -15,7 +15,7 @@ import svelteConfig from './svelte.config.js';
 
 const LIB = join(import.meta.dir, 'src/lib');
 const CORE = 'gui-test:the-core';
-type Asked = { op: string; input: unknown };
+export type Asked = { op: string; input: unknown };
 /**
  * What the stand-ins answer. `reply`, where a row sets it, answers `readOrRefused` by what was asked (SMD-3303: a walk
  * of the proposals' pages, each by its cursor, or a refusal by its status and body); otherwise it answers `answer`.
