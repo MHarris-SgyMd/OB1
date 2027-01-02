@@ -201,7 +201,9 @@ export interface MigrateOptions {
  * 013 records, nor what --reapply compares with it. A database error outside
  * a migration's own transaction — the ledger's CREATE TABLE refused, say —
  * rejects, as the CLI's stack dump always showed; run()'s own connection is
- * closed first.
+ * closed first. A lock timeout on a read before the run's transactions (the
+ * ledger's, the re-run's checks') is not one of those: it is refused in words,
+ * naming who holds the lock, and returns 2 (SMD-2886).
  */
 export async function run(opts: MigrateOptions): Promise<number> {
   const { out, err } = opts.writer ?? consoleWriter;
@@ -226,6 +228,10 @@ export async function run(opts: MigrateOptions): Promise<number> {
   const lock = { held: false };
   try {
     return await migrateWith(sql, opts, out, err, lock);
+  } catch (caught) {
+    // A refusal already written where a read met it (SMD-2886).
+    if (caught instanceof Refused) return caught.code;
+    throw caught;
   } finally {
     // The run's lock goes with it, however it ends: a caller's own connection
     // lives on past the run (test-live's), and would hold it for the session.
@@ -233,6 +239,90 @@ export async function run(opts: MigrateOptions): Promise<number> {
     if (lock.held) await sql`SELECT pg_advisory_unlock(hashtext(${MIGRATE_LOCK}))`.catch(() => {});
     if (opts.sql == null) await sql.close().catch(() => {});
   }
+}
+
+/**
+ * A refusal written where it was met, inside a read nested in the run, and
+ * carried out to run(), which returns its code (SMD-2886).
+ */
+class Refused extends Error {
+  constructor(readonly code: number) {
+    super("refused");
+  }
+}
+
+/** A lock_timeout: 55P03 (lock_not_available), the SQLSTATE Bun gives as `errno`. */
+function isLockTimeout(caught: unknown): boolean {
+  return (caught as { errno?: unknown } | null)?.errno === "55P03";
+}
+
+/**
+ * Who a read of the relation $1 waits behind (SMD-2886): every other backend's
+ * ACCESS EXCLUSIVE lock on it, held or awaited, from pg_locks. A read's ACCESS
+ * SHARE conflicts with that mode alone, and queues behind an awaited one too,
+ * so an awaited one is named with the backends it waits on (pg_blocking_pids).
+ * Beside each, what pg_stat_activity shows of its session: a role without
+ * pg_read_all_stats sees another role's application name, not its state or its
+ * transaction's start. A prepared transaction holds its locks with no backend
+ * (pid NULL).
+ */
+const LOCK_HOLDERS_SQL = `
+  SELECT l.pid, l.granted, a.application_name AS app, a.state, a.xact_start,
+         CASE WHEN l.granted THEN NULL ELSE array_to_string(pg_blocking_pids(l.pid), ', ') END AS behind
+    FROM pg_locks l
+    LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+   WHERE l.locktype = 'relation' AND l.mode = 'AccessExclusiveLock'
+     AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+     AND l.relation = to_regclass($1)::oid
+     AND l.pid IS DISTINCT FROM pg_backend_pid()
+   ORDER BY l.granted DESC, l.pid`;
+
+/**
+ * The lines a lock timeout on a read of `relation` before any of the run's
+ * transactions is refused with (SMD-2886), as the re-run's own is worded: what
+ * was read, the statement's message, who the read waited behind
+ * (LOCK_HOLDERS_SQL), and the way on: end that session, or let its transaction
+ * finish, and run again once the lock is released. Read on the run's own
+ * connection, whose failed statement stood alone, so no transaction is left
+ * aborted; a read of the holders that fails says so, and the run is refused
+ * all the same. Before, the timeout reached the CLI as a stack trace.
+ */
+async function lockTimeoutRefusal(sql: SQL, relation: string, what: string, caught: unknown): Promise<string[]> {
+  const lines = [
+    `Refused: ${what} could not be read: ${(caught as Error).message}`,
+    `  A lock was not granted within the run's ${LOCK_TIMEOUT_S} s lock_timeout, on a read of ${relation} before any of the run's transactions:\n` +
+      "  the read waits behind a session holding, or waiting for, an ACCESS EXCLUSIVE lock on it —",
+  ];
+  let rows: { pid: number | null; granted: boolean; app: string | null; state: string | null; xact_start: Date | null; behind: string | null }[];
+  try {
+    rows = (await sql.unsafe(LOCK_HOLDERS_SQL, [relation])) as typeof rows;
+  } catch (e) {
+    lines.push(
+      `    which could not be read (${(e as Error).message}): pg_locks names it, beside pg_stat_activity, to a role that may read them.\n` +
+        "  End that session, or let its transaction finish, and run again once the lock is released. No migration ran."
+    );
+    return lines;
+  }
+  if (rows.length === 0) {
+    lines.push("    no session now: the lock was let go after the wait. Run again. No migration ran.");
+    return lines;
+  }
+  for (const r of rows) {
+    const seen = [
+      r.app ? `application ${r.app}` : null,
+      r.state,
+      r.xact_start ? `its transaction open since ${new Date(r.xact_start).toISOString()}` : null,
+    ].filter((x) => x);
+    const who = r.pid === null
+      ? "a prepared transaction (pg_prepared_xacts; COMMIT PREPARED or ROLLBACK PREPARED ends it)"
+      : `backend ${r.pid}${seen.length ? ` (${seen.join(", ")})` : ""}`;
+    lines.push(`    ${who} ${r.granted ? "holds it" : `waits for it${r.behind ? `, behind backend ${r.behind}` : ""}`}`);
+  }
+  const ends = rows.filter((r) => r.granted && r.pid !== null).map((r) => `SELECT pg_terminate_backend(${r.pid});`);
+  lines.push(
+    `  End that session, or let its transaction finish${ends.length ? ` (${ends.join(" ")} ends it now)` : ""}, and run again once the lock is released. No migration ran.`
+  );
+  return lines;
 }
 
 /**
@@ -592,6 +682,24 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // too.) 023's call sets its own, locally, for its transaction.
   await sql.unsafe(`SET lock_timeout = '${LOCK_TIMEOUT_S}s'`);
   /**
+   * A read of the ledger before any of the run's transactions: a plain run's
+   * judgement of a schema with no ledger and of what is pending, and the read
+   * of the recorded rows. Behind a session holding ACCESS EXCLUSIVE on
+   * schema_migrations (an idle transaction that locked or altered it) it waits
+   * out the session's lock_timeout, and that is refused in words, exit 2,
+   * naming who holds the lock (lockTimeoutRefusal), not thrown out of run() as
+   * a stack trace (SMD-2886).
+   */
+  const readLedger = async <T>(read: () => Promise<T>): Promise<T> => {
+    try {
+      return await read();
+    } catch (caught) {
+      if (!isLockTimeout(caught)) throw caught;
+      for (const line of await lockTimeoutRefusal(sql, "public.schema_migrations", "the migration ledger (public.schema_migrations)", caught)) err(line);
+      throw new Refused(2);
+    }
+  };
+  /**
    * A transaction under READ COMMITTED with the run's lock_timeout set inside it,
    * as its first statements. READ COMMITTED whatever the database's default:
    * the migrations are written for it — 068's seed reads the rows after
@@ -630,7 +738,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
       `SELECT ${PUBLIC_THOUGHTS_EXISTS} AS thoughts, to_regclass('public.schema_migrations') IS NOT NULL AS ledger`
     )) as { thoughts: boolean; ledger: boolean }[];
     const recorded = state.thoughts && state.ledger
-      ? Number(((await sql`SELECT count(*)::int AS c FROM public.schema_migrations WHERE substr(name, 1, 3) ~ '^[0-9]{3}$'`) as { c: number }[])[0].c)
+      ? Number(((await readLedger(() => sql`SELECT count(*)::int AS c FROM public.schema_migrations WHERE substr(name, 1, 3) ~ '^[0-9]{3}$'`)) as { c: number }[])[0].c)
       : 0;
     if (state.thoughts && recorded === 0) {
       err(
@@ -716,7 +824,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     const corePending = async (): Promise<boolean> => {
       if (reapply) return true;
       const [{ ledger }] = (await sql`SELECT to_regclass('public.schema_migrations') IS NOT NULL AS ledger`) as { ledger: boolean }[];
-      const recorded = new Set<string>(ledger ? ((await sql`SELECT name FROM public.schema_migrations`) as { name: string }[]).map((r) => r.name) : []);
+      const recorded = new Set<string>(ledger ? ((await readLedger(() => sql`SELECT name FROM public.schema_migrations`)) as { name: string }[]).map((r) => r.name) : []);
       return migrations.some((m) => !recorded.has(m.name));
     };
     if ((await corePending()) && !(await takeLock())) return 2;
@@ -741,8 +849,8 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   const applied = new Map<string, string>(
     ledgerInTransaction
       ? []
-      : (await sql`SELECT name, sha256 FROM schema_migrations`).map(
-          (r: { name: string; sha256: string }) => [r.name, r.sha256]
+      : ((await readLedger(() => sql`SELECT name, sha256 FROM schema_migrations`)) as { name: string; sha256: string }[]).map(
+          (r) => [r.name, r.sha256] as [string, string]
         )
   );
 
@@ -825,7 +933,8 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
    * that has not loaded pgvector — 014 loads it first, so this is reachable only
    * from a hand-run statement, but say what it means. 55P03 (lock_not_available)
    * is a lock_timeout — LOCK_TIMEOUT_S, the session's (023's call sets its own
-   * for its transaction). 40P01 (deadlock_detected) is the server choosing a victim
+   * for its transaction); one on a read before the run's transactions is
+   * lockTimeoutRefusal's, not this (SMD-2886). 40P01 (deadlock_detected) is the server choosing a victim
    * between two sessions taking the same tables in opposite orders — the
    * re-run's locks and a worker's start, which the banner says to stop first;
    * the victim may be the worker instead, and then this run goes on. What
@@ -857,9 +966,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
       lines.push(
         mode === "reapply"
           ? `  A lock was not granted within the run's ${LOCK_TIMEOUT_S} s lock_timeout: a session holds one on a table the re-run alters — the server, a worker, or an idle transaction. End it first.`
-          : mode === "checks"
-            ? `  A lock was not granted within the run's ${LOCK_TIMEOUT_S} s lock_timeout, on the checks' reads before it: a session holds an exclusive lock on ob1_config — an idle transaction that altered it. End it first.`
-            : `  A lock was not granted within the run's ${LOCK_TIMEOUT_S} s lock_timeout (023's call sets its own for its transaction): a session holds one on a table this migration alters — the server, a worker, or an idle transaction. End it first.`
+          : `  A lock was not granted within the run's ${LOCK_TIMEOUT_S} s lock_timeout (023's call sets its own for its transaction): a session holds one on a table this migration alters — the server, a worker, or an idle transaction. End it first.`
       );
     }
     if (hint) lines.push(`  ${hint}`);
@@ -1091,9 +1198,15 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
         record = Object.fromEntries(rows.map((r) => [r.key, r.value]));
       }
     } catch (caught) {
+      // Made to wait out the lock_timeout: refused as the ledger's read is,
+      // naming who holds ob1_config (SMD-2886).
+      if (isLockTimeout(caught)) {
+        for (const line of await lockTimeoutRefusal(sql, "ob1_config", "the re-run's checks (ob1_config)", caught)) err(line);
+        return 2;
+      }
       err(`  ✗  --reapply  could not be judged: ${(caught as Error).message}`);
       for (const line of explainFailure(caught, null, "checks")) err(line);
-      err("  The checks before the run read pg_attribute and ob1_config; this role could not, or was made to wait. Nothing was written.");
+      err("  The checks before the run read pg_attribute and ob1_config; this role could not. Nothing was written.");
       return 1;
     }
     const { has_config, width } = probe;
