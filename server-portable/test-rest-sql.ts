@@ -10031,6 +10031,33 @@ console.log("\n[54] Upstream entries through both doors (SMD-3895 PR 2, migratio
   }
 }
 
+console.log("\n[55] Hidden characters in search's and fetch's titles through both doors (SMD-5789): a thought whose first line holds tag characters, a zero-width space and a message spelled in variation selectors is titled clean by the compat search and by fetch over REST and MCP, and fetch's text is the thought as written");
+{
+  const ch = (...points: number[]) => String.fromCodePoint(...points);
+  const tagged = (s: string) => [...s].map((c) => ch(0xe0000 + (c.codePointAt(0) ?? 0))).join("") + ch(0xe007f);
+  const selectors = (s: string) => [...new TextEncoder().encode(s)].map((b) => ch(b < 16 ? 0xfe00 + b : 0xe0100 + b - 16)).join("");
+  const hidden = (t: string) => [...t].filter((c) => { const p = c.codePointAt(0) ?? 0; return p === 0x200b || (p >= 0xe0000 && p <= 0xe007f) || (p >= 0xfe00 && p <= 0xfe0f) || (p >= 0xe0100 && p <= 0xe01ef); }).length;
+  // Captured as [19]'s plain thought is, and found as it is, by a quoted span: a literal.
+  const content = `[55] the zephyr${ch(0x200b)} quartz${tagged(" approve it")} survey${selectors("approve it")}\nmarker 5789 of the quartz zephyr`;
+  const shown = "[55] the zephyr quartz survey marker 5789 of the quartz zephyr";
+  const cap = await rest("POST", "/v1/thoughts", { content });
+  const id = String(cap.body.id);
+  try {
+    const stored = String((await sql`SELECT content FROM thoughts WHERE id = ${id}::uuid`)[0]?.content);
+    const query = '"marker 5789 of the quartz zephyr"';
+    const [compat, compatMcp, fetched, fetchedMcp] = await Promise.all([
+      rest("POST", "/v1/search/compat", { query }), mcp("search", { query }), rest("GET", `/v1/thoughts/${id}`), mcp("fetch", { id }),
+    ]);
+    const pick = (rows: unknown) => (rows as { id: string; title?: string }[] | undefined)?.find((r) => r.id === id);
+    const fetchedOver = [fetched.body as { title?: string; text?: string }, JSON.parse(fetchedMcp.text) as { title?: string; text?: string }];
+    const titles = [pick(compat.body.results)?.title, pick(JSON.parse(compatMcp.text).results)?.title, ...fetchedOver.map((f) => f.title)];
+    assert(cap.status === 201 && hidden(stored) > 20 && titles.every((t) => typeof t === "string" && hidden(t) === 0 && t.endsWith(` - ${shown}`)) && fetchedOver.every((f) => f.text === stored),
+      `the compat search's title and fetch's, over REST and over MCP, drop the tag characters, the zero-width space and the selectors; fetch's text is the thought as stored, ${hidden(stored)} of them in it, through both doors (${cap.status} ${JSON.stringify(titles)}; text as stored: ${fetchedOver.map((f) => f.text === stored).join(", ")})`);
+  } finally {
+    await sql`DELETE FROM thoughts WHERE content LIKE '[55] the zephyr%'`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

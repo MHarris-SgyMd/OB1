@@ -1197,7 +1197,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
   const trades = { COMPOSE_PROFILES: "auth", OB1_PUBLIC_ORIGIN: "https://brain.example.test", OB1_AUTH_SECRET_MCP: "c0de".repeat(16) };
   /** The spans the collector has been sent for listen requests, by count. */
   const listenSpans = () => exported.flatMap((t) => (JSON.parse(t) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }).resourceSpans).flatMap((r) => r.scopeSpans).flatMap((x) => x.spans).filter((x) => /subscriptions\/listen/.test(x.name)).length;
-  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_LISTEN_OFF" && k !== "OB1_TEST_METRIC_FLOOR_MS" && k !== "OB1_TEST_GRANTS_UNANSWERED_S" && k !== "OB1_TEST_GRANTED_STREAMS" && !TRADING.includes(k))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
+  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_LISTEN_OFF" && k !== "OB1_TEST_LISTEN_CLOSE" && k !== "OB1_TEST_METRIC_FLOOR_MS" && k !== "OB1_TEST_GRANTS_UNANSWERED_S" && k !== "OB1_TEST_GRANTED_STREAMS" && !TRADING.includes(k))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
   /**
    * A holding entry's metrics every 250 ms, under the floor the preload lowers for the suite where a second is the
    * server's shortest (SMD-4715): a row that waits on an export waits a quarter of a second.
@@ -1215,9 +1215,12 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
    * under the suite's preload (test-listen-on.ts), which gives the streams' module one last line, a check of its
    * own reading of it, and changes no other line until a row names one of the suite's other words. `false` is the entry
    * made to hold no listen stream, by the preload's one word, as every entry was until SMD-4347's last pull request.
+   * `"close hangs"` and `"close throws"` are the entry as it ships under a preload of their own (test-listen-close.ts),
+   * its streams' close made to do that (SMD-4482).
    */
-  const start = async (holding: boolean | "as it ships", collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
-    const entry = Bun.spawn(holding === "as it ships" ? ["bun", "index.ts"] : ["bun", "--preload", "./test-listen-on.ts", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...(holding === false ? { OB1_TEST_LISTEN_OFF: "1" } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
+  const start = async (holding: boolean | "as it ships" | "close hangs" | "close throws", collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
+    const closing = holding === "close hangs" ? "hangs" : holding === "close throws" ? "throws" : undefined;
+    const entry = Bun.spawn(holding === "as it ships" ? ["bun", "index.ts"] : closing ? ["bun", "--preload", "./test-listen-close.ts", "index.ts"] : ["bun", "--preload", "./test-listen-on.ts", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...(holding === false ? { OB1_TEST_LISTEN_OFF: "1" } : {}), ...(closing ? { OB1_TEST_LISTEN_CLOSE: closing } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
     const { port, stdout } = await childPort(entry, 20_000);
     const errs = watchStream(entry.stderr);
     // Not warmed: no request is sent it, its health probe neither, so it has yet to learn its server (it does from its first request).
@@ -1458,6 +1461,35 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     assert(aloneEnds.length === 1 && Object.keys(aloneEnds[0]).join() === "ts,door,event,agent,end,held_ms" && aloneEnds[0].door === "mcp" && aloneEnds[0].agent === "laptop" && aloneEnds[0].end === "stop"
       && (aloneEnds[0].held_ms as number) >= 190 && (aloneEnds[0].held_ms as number) < 2_000 && endAt > aloneOut.findIndex((l) => /SIGTERM: no longer accepting/.test(l)) && endAt < aloneOut.findIndex((l) => /SIGTERM: stopped in/.test(l)),
       `…and one line for its end: \`listen_end\`, the stop's, with about the 200 ms it was held, between the stop's two lines; no outcome, no status (${JSON.stringify(aloneEnds)})`);
+
+    // A close that does not finish (SMD-4482): the entry as it ships, its streams' close made to hang or to throw by a
+    // preload of its own, two streams held, after a drain that finished and at a cut (a call that never ends, under the
+    // short grace's drain of half a second). No frame is written, and closing the connections gives back each stream's
+    // place: the stop counts what its close left open before it closes them, and says the two were dropped, not that
+    // they were closed and only their frames not seen to leave.
+    const unclosed: string[] = [];
+    for (const close of ["hangs", "throws"] as const) {
+      for (const cut of [false, true]) {
+        answer = (n) => (cut && n === "thoughtStats" ? new Promise(() => {}) : ok({}));
+        const closing = await start(`close ${close}`, null, true, shortGrace);
+        const opened = await Promise.all([0, 1].map(() => closing.send("subscriptions/listen", listenParams)));
+        const ends = opened.map((r) => toEnd(r));
+        const never = cut ? closing.send("tools/call", { name: "thought_stats", arguments: {} }).then((r) => r.text()).catch(() => "") : Promise.resolve("");
+        await Bun.sleep(200);
+        const closingStopped = await closing.stop();
+        await never;
+        const texts = await Promise.all(ends.map((x) => x.text));
+        const framed = texts.filter((t) => t.includes('"resultType":"complete"')).length;
+        const code = cut ? 1 : 0;
+        const last = closingStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ");
+        if (!(closing.up && opened.every((r) => r.status === 200) && closingStopped.code === code && framed === 0 && (!cut || /closed unfinished/.test(closingStopped.out))
+          && new RegExp(`SIGTERM: stopped in .*; 2 held streams not closed in time, dropped; exit ${code}`).test(closingStopped.out))) {
+          unclosed.push(`a close that ${close}, ${cut ? "cut" : "finished"}: up ${closing.up}, ${opened.map((r) => r.status).join()}; ${framed} of 2 frames read; exit ${closingStopped.code}; ${last}`);
+        }
+      }
+    }
+    answer = () => ok({});
+    assert(unclosed.length === 0, `a stop whose streams' close hangs or throws, after a drain that finished and at a cut: no frame read, and each of the four says its two streams were not closed in time, dropped (${unclosed.join(" || ") || "all four"})`);
 
     // A stream open and a call that ends inside the bound: the call is waited on and answered in full, and the stream closed after it.
     answer = (n) => (n === "thoughtStats" ? Bun.sleep(600).then(() => ok(counted)) : ok({}));

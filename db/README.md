@@ -8528,7 +8528,15 @@ provider answering clears it, and so does a period's end. A follower's own row
 the `workers` row and the follower's own pass row (`consolidate pass`,
 `re-embed pass`, `retag pass`) say it. A follower's start wait stays unsaid:
 its row does not exist until its
-first pass begins. Since SMD-4254 the sleep's row carries, beside
+first pass begins. Since SMD-5704 a row carries `answered`, by pass: the
+time that pass's provider last answered a probe and refused nothing — at
+a start whose first probe it answered, or as a wait ended on its answer.
+A follower's own row marks its own name as it is made, which is once its
+start's probe was answered. A wait a stop, a wake or a set-down ended
+marks nothing, and neither does an answer that refuses the request; an
+ended row keeps the mark. The coordinator's outage notice reads it, by
+whether it changed, to know a pass that waited is back
+(`db/outage-notice.ts`). Since SMD-4254 the sleep's row carries, beside
 `waitingMidPass` naming `reembed`, `reembedWait` while the scheduler leaves
 re-embed waiting on an outage that made a thought a suspect: `since`, the
 wait's start, on the database's clock as the row's other times are;
@@ -11059,7 +11067,8 @@ OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # [10h]; extractb ha
 bun test-cli.ts                             # every script's flags through cli.ts — no database
 bun test-connect.ts                         # every script's connection through connect.ts — no database
 bun test-coordinator.ts                     # the coordinator's passes, each one's settings and command line — no database; as root, its planted /proc check
-bun test-engines.ts                         # the engines (migrate.ts, extract-entities.ts, consolidate.ts, reembed.ts, sleep.ts, rebuild.ts) import with no side effect, refuse through run(), and the claim workers' loop and its reading of a failed call (claim-loop.ts's claimWorker and thoughtFault, SMD-4308) over stand-ins for the database and the engine — no database
+bun test-dispatch.ts                        # the coordinator's dispatch (SMD-5504): the request's shape, the declarations' and workflow files' read, and the listener against a stand-in n8n and REST core — no database
+bun test-engines.ts                         # the engines (migrate.ts, extract-entities.ts, consolidate.ts, reembed.ts, retag.ts, rebuild.ts, sleep.ts) import with no side effect, refuse through run(), and the claim workers' loop and its reading of a failed call (claim-loop.ts's claimWorker and thoughtFault, SMD-4308) over stand-ins for the database and the engine — no database
 bun test-worker-bootstrap.ts                # every claim worker's egress and identity bootstrap, and the outage rules and probe, through worker-bootstrap.ts — no database
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database
