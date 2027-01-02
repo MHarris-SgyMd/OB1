@@ -104,6 +104,8 @@ A manifest may declare a task: a workflow, its trigger (an interval, the brain's
 
 Core passes are not plugins. The coordinator runs them as `db/supervise.ts` runs them today, each a child process on Postgres. It holds the exclusion (`sleep` or the `workers` followers, never both) by construction rather than by refusal, and board-sync's interval becomes one of its triggers. SMD-3379's scheduler and its admit gate become the coordinator's background half, unchanged.
 
+A pass whose model server or decision tier does not answer waits for it and says so in its heartbeat row. The coordinator reads those rows every minute, and once a pass has waited `OB1_OUTAGE_NOTICE_MINUTES` (15) it opens an item in the brain to say so, and closes it once the pass is back, which the pass's row says: it marks when the pass's provider last answered a probe and refused nothing (`db/outage-notice.ts`, SMD-5704). It is the first item a process opens by itself: under the name `coordinator`, which the coordinator classifies nowhere, since a name's kind is the operator's to give.
+
 ## Every task, and where it goes
 
 | Task | Today | Under this record |

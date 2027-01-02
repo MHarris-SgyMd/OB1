@@ -289,6 +289,12 @@ export interface WorkerHeartbeat {
    */
   waitingMidPass?: SleepPass[];
   /**
+   * By pass, when that pass's provider last answered a probe and refused nothing: at a start, or as a wait ended
+   * (SMD-5704). The coordinator's outage notice reads it, by whether it changed, to know a pass that waited is
+   * back (db/outage-notice.ts); left off when not of the shape.
+   */
+  answered?: Partial<Record<SleepPass, string>>;
+  /**
    * The sleep scheduler's re-embed left waiting mid-pass on an outage that made a thought a suspect (SMD-4254): the
    * wait's start, the period's isolation before it, and the bound and cap past which it is set down. On a live sleep
    * row naming re-embed in `waitingMidPass` alone; absent otherwise, and when not of the shape.
@@ -1019,6 +1025,13 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       ? (mid as SleepPass[])
       : undefined;
     const refused = typeof v!.refused === "string" && (SLEEP_REFUSALS as readonly string[]).includes(v!.refused) ? (v!.refused as SleepRefusal) : undefined;
+    // When each pass's provider last answered a probe and refused nothing (SMD-5704): a pass by name, a time of the
+    // stamp's shape; anything else leaves the block off.
+    const ans = v!.answered as Record<string, unknown> | undefined;
+    const answered = ans !== null && typeof ans === "object" && !Array.isArray(ans) && Object.keys(ans).length > 0
+        && Object.entries(ans).every(([p, t]) => (SLEEP_PASSES as readonly string[]).includes(p) && typeof t === "string" && UTC_INSTANT.test(t))
+      ? (ans as Partial<Record<SleepPass, string>>)
+      : undefined;
     // Its model calls by pass (SMD-3379 PR 2b-2a), left off whole when any part is not of the shape.
     const models = parseModels(v!.models);
     // The supervisor's next try (SMD-3214), on an ended row alone and left off when not of the shape.
@@ -1074,6 +1087,7 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       ...(slept ? { slept } : {}),
       ...(waiting ? { waiting } : {}),
       ...(waitingMidPass ? { waitingMidPass } : {}),
+      ...(answered ? { answered } : {}),
       ...(reembedWait ? { reembedWait } : {}),
       ...(reembedBackoff ? { reembedBackoff } : {}),
       ...(refused ? { refused } : {}),
