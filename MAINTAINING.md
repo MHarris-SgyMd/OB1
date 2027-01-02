@@ -363,7 +363,8 @@ failed a timing row that then passed alone.
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
-bullets) — `scripts/commitlint.config.ts`, which shares its tag parser with
+bullets, which, where a bullet carries one, must end it and name one of the five
+mechanisms, SMD-2076) — `scripts/commitlint.config.ts`, which shares its tag parser with
 `scripts/mechanism-yield.ts` through `scripts/commit-grammar.ts`, so the check
 and the yield count cannot disagree. `workflow-lint` runs `actionlint` (pinned by
 checksum) with `shellcheck` over `brain-checks.yml`'s `run:` steps; the workflow
@@ -687,16 +688,22 @@ commit body ends with a tag the script reads:
 ```
 
 `<mechanism>` is one of five: `cold-read` (a reviewer reading the diff or the
-record), `run-it` (running the suite, bench or tool and reading what it did),
-`mutant` (a deliberate break the suite should have failed on), `walkthrough`
-(following the documented procedure as an operator or deployer), `automated` (a
-gate fired on its own — CI, a check, preflight, typecheck; name it in `held`).
-Confirmations of no defect and record fixes carry the tag too: the mix per
-mechanism is the point. `held` is optional and names the test section, check
-or migration that now enforces the finding. An untagged bullet is counted as
-`implicit`, and the script says how many there were; a bullet that contains
-"(caught" but does not end in a readable tag is warned on, not counted as
-untagged. Bullets that only report a green run are not findings.
+record), `run-it` (running the suite, bench or tool and reading what it did —
+a purpose-built harness driving the mechanism too: write `run-it`, not
+`probe`), `mutant` (a deliberate break the suite should have failed on),
+`walkthrough` (following the documented procedure as an operator or deployer),
+`automated` (a gate fired on its own — CI, a check, preflight, typecheck; name
+it in `held`). A tag names one. Confirmations of no defect and record fixes
+carry the tag too: the mix per mechanism is the point. `held` is optional and
+names the test section, check or migration that now enforces the finding. An
+untagged bullet is counted as `implicit`, and the script says how many there
+were; a bullet that contains "(caught" but does not end in a readable tag is
+warned on, not counted as untagged. Bullets that only report a green run are
+not findings. **The tag ends the bullet, and the lint holds it:** commitlint
+fails a review-pass commit whose tag has anything but a period after it, or
+names a mechanism outside the five (`caught-tag-last`, `caught-tag-known`,
+errors since SMD-2076), where before it landed on `main` as `unparsed` or
+`unknown:<name>`; a bullet with no tag at all is still a warning.
 
 **Re-measure when ten tickets carry tags**: `bun scripts/mechanism-yield.ts
 --since <first tagged commit>` — that commit and everything committed at or
