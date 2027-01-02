@@ -590,7 +590,8 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
             // a word of the other thought would fail here (the row read the absence of two names).
             && Object.keys(marked).sort().join() === "acceptedAt,by,editedSince,group,id,otherIs,shownByInText,statement,word" && Object.keys(marked.by).sort().join() === "created_at,id,supersededBy,trust"
             && own.content[0].text === m.text && same(own.structuredContent, m.sc)
-            && m.text.split("⚠ Settled in part: «first thought» is done or settled, shown by ").length === 2,
+            // SMD-4700: the statement after the line's last label.
+            && m.text.split("⚠ Settled in part: 1 is done or settled, shown by ").length === 2 && m.text.split("(its first 20 parts). The statement: «first thought»").length === 2,
           `${tool} on a page with that thought: REST's row gives the part with its statement and the thought that shows it by id, those fields and no other, so no word or title of it; the tool's reply is that page rendered, its one line and its value (${r.status}; ${JSON.stringify(marked)?.slice(0, 120)}; ${firstDiff((own.structuredContent ?? {}) as Record<string, unknown>, (m.sc ?? {}) as Record<string, unknown>)})`);
       }
     } catch (e) {
