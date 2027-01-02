@@ -26442,6 +26442,62 @@ console.log(said + " | env files " + process.env.OB1_ENV_FILES);
   })();
 }
 
+if (want("23h")) {
+  console.log("\n[23h] board-sync hands the egress gate a ticket row's stored metadata as it is when it is no JSON object (SMD-5763): under OB1_EGRESS_POLICY=allow with a deny term and the endpoint not declared local, a ticket and its dated section whose rows hold the metadata the sync wrote are edited with a vector and tags, as before; the same rows, their stored metadata then a JSON string, are edited with no vector and no model call, for the issue's text and for the section's, each edit's audit row recording the gate's rule unreadable-metadata");
+  // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
+  await (async () => {
+    const { store, calls, writer, sync } = syncHarness(16);
+    const holderOf = async (key: string) => (await sql`SELECT thought_id::text AS t FROM thought_sources WHERE system = 'linear' AND identity = ${key}`)[0]?.t as string | undefined;
+    /** A row's text, whether it holds a vector, its metadata's JSON type, and the gate's rules on its newest audit row that records them. */
+    const stateOf = async (id: string) => {
+      const [r] = (await sql`SELECT content, embedding IS NOT NULL AS vec, jsonb_typeof(metadata) AS shape FROM thoughts WHERE id = ${id}::uuid`) as { content: string; vec: boolean; shape: string | null }[];
+      const [e] = (await sql`SELECT actor_context->'egress' AS egress FROM thought_audit WHERE thought_id = ${id}::uuid AND actor_context ? 'egress' ORDER BY seq DESC LIMIT 1`) as { egress: { embeddings?: { rule?: string }; chat?: { rule?: string } } | null }[];
+      return { content: r?.content ?? "", vec: r?.vec === true, shape: r?.shape ?? null, rules: `${e?.egress?.embeddings?.rule ?? "none"}/${e?.egress?.chat?.rule ?? "none"}` };
+    };
+    /** The sync's outcome, or the first line of what it threw: a regression that throws fails its rows, not the section. */
+    const tried = async (issue: LinearIssue) => { try { return await sync(issue); } catch (e) { return (e as Error).message.split("\n")[0]; } };
+    const said = (s: Awaited<ReturnType<typeof tried>>) => (typeof s === "string" ? `threw: ${s}` : `${s.outcome}, noVector ${s.noVector}, ${JSON.stringify(s.derived)}`);
+    const ids: string[] = [];
+    const described = (body: string) => `## Problem\n\nThe plan.\n\n## Update 2026-09-19 (board audit)\n\n${body}`;
+    const issue: LinearIssue = { ...SAMPLE_ISSUE, identifier: "SMD-90070", title: "Unreadable metadata", description: described("Still open."), project: null, labels: { nodes: [] }, updatedAt: "2026-09-22T01:00:00.000Z" };
+    const partKey = linearAdapter.map(issue).derived![0].identity.key;
+    try {
+      // Captured under the harness's policy (off, the endpoints local): the ticket's row and its section's.
+      const s0 = await tried(issue);
+      const head = await holderOf("SMD-90070");
+      const part = await holderOf(partKey);
+      for (const id of [head, part]) if (id) ids.push(id);
+      assert(typeof s0 !== "string" && s0.outcome === "captured" && s0.derived?.captured === 1 && typeof head === "string" && typeof part === "string" && head !== part,
+        `the ticket and its dated section are captured on rows of their own (${said(s0)}; ${head} ${part})`);
+      if (typeof head !== "string" || typeof part !== "string") return;
+      // From here the endpoint is hosted, not declared local, the policy allow, and one deny term names a topic.
+      writer.cfg = resolveEmbedConfig({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "topic:health" });
+      // The usual metadata: both texts move, and both rows are embedded and tagged, as before.
+      const usual: LinearIssue = { ...issue, description: described("Now closed."), updatedAt: "2026-09-22T02:00:00.000Z" };
+      const s1 = await tried(usual);
+      const [h1, p1] = [await stateOf(head), await stateOf(part)];
+      assert(typeof s1 !== "string" && s1.outcome === "updated" && !s1.noVector && s1.derived?.updated === 1 && calls.join(",") === "embed,tags,embed,tags"
+          && h1.content === renderIssue(usual) && h1.vec && h1.rules === "no-deny-term/no-deny-term" && /Now closed/.test(p1.content) && p1.vec && p1.rules === "no-deny-term/no-deny-term",
+        `under allow with OB1_EGRESS_DENY=topic:health, the ticket and its section with the usual metadata are edited with a vector and tags, as before, the rule no-deny-term recorded on each (${said(s1)}; calls ${calls.join(",") || "none"}; ticket vec=${h1.vec} ${h1.rules}; section vec=${p1.vec} ${p1.rules})`);
+      // The stored metadata of both rows a JSON string, as a raw writer can leave it: a double-encoded object naming the denied topic.
+      await sql`UPDATE thoughts SET metadata = to_jsonb(${'{"topics":["health"]}'}::text) WHERE id IN (${head}::uuid, ${part}::uuid)`;
+      const planted = [(await stateOf(head)).shape, (await stateOf(part)).shape].join(",");
+      const unread: LinearIssue = { ...issue, description: described("Closed for good."), updatedAt: "2026-09-22T03:00:00.000Z" };
+      const s2 = await tried(unread);
+      const [h2, p2] = [await stateOf(head), await stateOf(part)];
+      assert(planted === "string,string" && typeof s2 !== "string" && s2.outcome === "updated" && s2.noVector && s2.derived?.updated === 1 && calls.length === 0,
+        `the same rows, their stored metadata a JSON string, are edited with no model call and the ticket's text stored without a vector (metadata ${planted}; ${said(s2)}; calls ${calls.join(",") || "none"})`);
+      assert(h2.content === renderIssue(unread) && !h2.vec && h2.rules === "unreadable-metadata/unreadable-metadata",
+        `…the issue's text: the row holds the new text with no vector, and the edit's audit row records unreadable-metadata for both calls (vec=${h2.vec}; ${h2.rules}; moved ${h2.content === renderIssue(unread)})`);
+      assert(/Closed for good/.test(p2.content) && !p2.vec && p2.rules === "unreadable-metadata/unreadable-metadata",
+        `…and the section's text: its row holds the new text with no vector, and the edit's audit row records unreadable-metadata for both calls (vec=${p2.vec}; ${p2.rules}; moved ${/Closed for good/.test(p2.content)})`);
+    } finally {
+      await store.close();
+      for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    }
+  })();
+}
+
 if (want("24")) {
   console.log("\n[24] resolve_agent under a held key row: a recently used key answers without waiting, a stale one waits, and a revocation or a delete that commits during the wait is what the lookup answers (migration 054, SMD-2090)");
   type R = { ok: boolean; error?: string; agent_id?: string; created?: boolean; rotated?: boolean };
