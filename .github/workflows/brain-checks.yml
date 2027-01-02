@@ -1627,8 +1627,8 @@ jobs:
 
       # SMD-3476: the coordinator's first form — what OB1_PASSES runs (sleep
       # over workers), each child's settings and command line, and
-      # compose.yaml's coordinator handed every setting a child owns. No
-      # database. Its planted /proc check runs as root in the full-stack job.
+      # compose.yaml's coordinator handed every setting a child owns.
+      # Its planted /proc check runs as root in the full-stack job.
       - name: Coordinator (no database)
         working-directory: db
         run: bun test-coordinator.ts && bun test-outage-notice.ts
@@ -1640,6 +1640,10 @@ jobs:
       - name: The coordinator's slot relay (no database)
         working-directory: db
         run: bun test-slot-relay.ts
+
+      - name: Dispatch suite
+        working-directory: db
+        run: bun test-dispatch.ts
 
       # SMD-4712: db/ci-parity.sh's lock, one per user, db/parity-lock.sh — one
       # run at a time, a waiter naming its holder, a holder killed with kill -9
@@ -2881,7 +2885,7 @@ jobs:
           # SMD-3476: the coordinator, a default service, publishes nothing,
           # keeps the key list the workers name themselves by and is handed
           # the worker key and every pass's settings (db/test-coordinator.ts
-          # holds which child gets which); takes no plugin knob — the plugin
+          # holds which child gets which); takes no plugin secret — the plugin
           # login role's password is the two servers' and the migrator's
           # (SMD-2310); runs the server image as root, with bun's auto-install
           # off, waiting on the REST core that builds it, and mounts the dump
@@ -2894,7 +2898,7 @@ jobs:
           # command takes no argument: OB1_PASSES says what it runs. The holds
           # themselves are run, by the steps above.
           docker compose -f compose.yaml config --format json \
-            | jq -e '([.services[].ports[]?] | length == 1) and (.services.coordinator | (has("ports") | not) and (has("profiles") | not) and .init == true and (.environment.MCP_ACCESS_KEYS | length > 0) and (.environment | has("OB1_PASSES") and has("OB1_WORKER_KEY") and has("LINEAR_API_KEY") and has("OB1_EXTRACT_FOLLOW") and has("OB1_CONSOLIDATE_WORKERS") and has("OB1_SLEEP_RESCAN") and has("OB1_SLEEP_DUMP_DIR")) and (.environment | has("OB1_PLUGINS") or has("OB1_PLUGIN_DB_PASSWORD") | not) and .environment.PORT == "" and ([.volumes[] | "\(.type) \(.source):\(.target)"] == ["volume sleep-dumps:/var/lib/ob1/sleep-dumps"]) and .user == "0:0" and .entrypoint == ["bun", "--no-install", "--no-env-file"] and .restart == "unless-stopped" and ((.extra_hosts // []) | any(test("^host\\.docker\\.internal[:=]host-gateway$"))) and .depends_on.migrate.condition == "service_completed_successfully" and .stop_grace_period == "2m0s" and ((.networks // {}) | keys) == ["data", "egress"] and .cap_drop == ["ALL"] and (.cap_add | sort) == ["CHOWN", "KILL", "SETGID", "SETUID"] and .security_opt == ["no-new-privileges:true"] and .command == ["db/coordinator.ts"] and .depends_on.api.condition == "service_started" and .healthcheck.test == ["CMD", "pgrep", "-f", "db/coordinator.ts"] and (.healthcheck.disable // false) == false)'
+            | jq -e '([.services[].ports[]?] | length == 1) and (.services.coordinator | (has("ports") | not) and (has("profiles") | not) and .init == true and (.environment.MCP_ACCESS_KEYS | length > 0) and (.environment | has("OB1_PASSES") and has("OB1_WORKER_KEY") and has("LINEAR_API_KEY") and has("OB1_EXTRACT_FOLLOW") and has("OB1_CONSOLIDATE_WORKERS") and has("OB1_SLEEP_RESCAN") and has("OB1_SLEEP_DUMP_DIR")) and (.environment | has("OB1_PLUGIN_DB_PASSWORD") | not) and .environment.PORT == "" and ([.volumes[] | "\(.type) \(.source):\(.target)"] == ["volume sleep-dumps:/var/lib/ob1/sleep-dumps"]) and .user == "0:0" and .entrypoint == ["bun", "--no-install", "--no-env-file"] and .restart == "unless-stopped" and ((.extra_hosts // []) | any(test("^host\\.docker\\.internal[:=]host-gateway$"))) and .depends_on.migrate.condition == "service_completed_successfully" and .stop_grace_period == "2m0s" and ((.networks // {}) | keys) == ["data", "egress"] and .cap_drop == ["ALL"] and (.cap_add | sort) == ["CHOWN", "KILL", "SETGID", "SETUID"] and .security_opt == ["no-new-privileges:true"] and .command == ["db/coordinator.ts"] and .depends_on.api.condition == "service_started" and .healthcheck.test == ["CMD", "pgrep", "-f", "db/coordinator.ts"] and (.healthcheck.disable // false) == false)'
           [ "$(docker compose -f compose.yaml config --services | sort | tr '\n' ' ')" = "api app coordinator forwarder mcp migrate postgres proxy " ]
           docker compose -f compose.yaml config --format json \
             | jq -e '.services.api as $api | $api.build.dockerfile == "server-portable/Dockerfile" and $api.pull_policy == "never" and all(.services.mcp, .services.app, .services.coordinator; .image == $api.image and (has("build") | not) and .pull_policy == "never") and (.services.proxy.depends_on | has("api"))'
