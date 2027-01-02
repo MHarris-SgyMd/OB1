@@ -1,6 +1,7 @@
 /**
- * round-check.ts — the offline self-check of SMD-5327's rework round machinery: a round's base (round.ts `mergeMain`),
- * the check that a merge commit is the runner's (`checkRunnerMerge`), and the published run's rounds as the rework
+ * round-check.ts — the offline self-check of SMD-5327's rework round machinery: a round's base (round.ts `mergeMain`,
+ * and SMD-5655's rule merge, `mergeMainByRule`, with the files it marks generated), the check that a merge commit is
+ * the runner's (`checkRunnerMerge`), and the published run's rounds as the rework
  * rule reads them (rework-reads.ts `publishedRun`). Every git case runs on a temporary bare repository, its commits made
  * by plumbing, with the runner's real git spawner (github.ts `realGitSpawn`). No key, no network. CI runs it
  * (`bun scripts/agent-runner/round-check.ts --self-check`).
@@ -8,11 +9,11 @@
  *   bun scripts/agent-runner/round-check.ts --self-check
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import commitlint from "../commitlint.config.ts";
-import { fixtureGit } from "./fixture-git.ts";
+import { fixtureGit, nestedTree, type TreeFile } from "./fixture-git.ts";
 import { botIdentity, realGitSpawn, type GitSpawn } from "./github.ts";
 import { gitEnv } from "./facts.ts";
 import { LOCAL_GIT, gitRunner } from "./live-run.ts";
@@ -21,7 +22,7 @@ import type { ReworkRound, RunRecord } from "./record.ts";
 import { publishedRun } from "./rework-reads.ts";
 import { reworkFirstReasons, type ReworkRules } from "./rework.ts";
 import type { HistoryEntry, Ticket } from "./select.ts";
-import { ROUND_GIT, checkRunnerMerge, mergeMain, mergeMessage, mergeTreeArgs, type Bot } from "./round.ts";
+import { GENERATED, ROUND_GIT, RULE_LIMITS, RULE_WORDS, checkRunnerMerge, mergeMain, mergeMainByRule, mergeMessage, mergeTreeArgs, ruleClause, type Bot } from "./round.ts";
 
 const BOT: Bot = botIdentity("ob1-agent-runner", "123456");
 const TICKET = "SMD-9";
@@ -286,6 +287,180 @@ export async function selfCheck(): Promise<number> {
       const asBase = await checkRunnerMerge(git, repo.bare, home, m, { head, main, bot: BOT, message });
       const baseAs7 = await checkRunnerMerge(git, repo.bare, home, made, { head, main, bot: BOT, message: at7 });
       ok(asBase.some((x) => x.includes("its message")) && baseAs7.some((x) => x.includes("its message")), "held to the base's words, step 7's merge is refused; and the base's merge held to step 7's");
+    });
+
+    // SMD-5655 PR 1: the rule's merge. Each scene is a repository of its own: a base, the PR's head over it (the bot's)
+    // and main over it, each file's text given whole, a nested path made by mktree, `null` a file main deletes.
+    const sceneOf = (baseFiles: Record<string, TreeFile>, headFiles: Record<string, TreeFile>, mainFiles: Record<string, TreeFile>) => {
+      const r = freshRepo();
+      const deep = (files: Record<string, TreeFile>): string => nestedTree(files, r.blob, (rows) => fx(r.bare, ["mktree"], { stdin: rows }).trim());
+      const b = r.commit(deep(baseFiles), [], "[core] the base (SMD-8)");
+      const h = r.commit(deep({ ...baseFiles, ...headFiles }), [b], "[core] the PR's work (SMD-9)", asBot);
+      const m = r.commit(deep({ ...baseFiles, ...mainFiles }), [b], "[core] main moved (SMD-8)");
+      return { ...r, deep, b, h, m };
+    };
+    /** `n` lines, `line i` but where `at` says another. */
+    const lines = (n: number, at: Record<number, string> = {}): string => Array.from({ length: n }, (_, i) => at[i] ?? `line ${i}`).join("\n") + "\n";
+    const byRule = (s: { bare: string; h: string; m: string }) => mergeMainByRule(git, s.bare, home, { head: s.h, main: s.m, bot: BOT, ticket: TICKET, round: 1 });
+    const treeOfCommit = (bare: string, c: string) => fx(bare, ["rev-parse", `${c}^{tree}`]).trim();
+    /** merge-tree of the two as the fixtures' git makes it, `-X side` where given: the tree, whatever it conflicts. */
+    const fixtureMerge = (bare: string, h: string, m: string, side?: "theirs" | "ours"): string => {
+      const r = Bun.spawnSync([GIT, "-C", bare, "merge-tree", "--write-tree", ...(side ? ["-X", side] : []), h, m], { env: { PATH: "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdout: "pipe" });
+      return r.stdout.toString().split("\n")[0]!.trim();
+    };
+    const PR2 = "the PR's line 2";
+    const PR20 = "the PR's line 20";
+    const MAIN20 = "main's line 20";
+    const MAIN28 = "main's line 28";
+    // The PR changes line 2 (clean) and line 20; main changes line 20 (the conflict) and line 28 (clean), and adds m.txt.
+    const inScope = () => sceneOf({ "f.txt": lines(30) }, { "f.txt": lines(30, { 2: PR2, 20: PR20 }) }, { "f.txt": lines(30, { 20: MAIN20, 28: MAIN28 }), "m.txt": "main's\n" });
+    const one = inScope();
+    let ruleMade = "";
+
+    await section("mergeMainByRule (SMD-5655): a conflict in scope makes the rule's merge, main winning each conflicted hunk", async () => {
+      const before = refs(one.bare);
+      const r = await byRule(one);
+      ok(r.kind === "rule" && JSON.stringify(r.paths) === JSON.stringify([{ path: "f.txt", hunks: 1, generated: false, lostBytes: Buffer.byteLength(`${PR20}\n`) }]), `the rule's merge is made, naming the one path, its one hunk and the PR's line lost (${JSON.stringify(r).slice(0, 300)})`);
+      if (r.kind !== "rule") return;
+      ruleMade = r.commit;
+      ok(fx(one.bare, ["cat-file", "blob", `${r.commit}:f.txt`]) === lines(30, { 2: PR2, 20: MAIN20, 28: MAIN28 }) && fx(one.bare, ["cat-file", "blob", `${r.commit}:m.txt`]) === "main's\n", "main's line wins the conflicted hunk, the PR's clean hunk (line 2) and main's (line 28, m.txt) are kept");
+      ok(treeOfCommit(one.bare, r.commit) === fixtureMerge(one.bare, one.h, one.m, "theirs") && fixtureMerge(one.bare, one.h, one.m, "theirs") !== fixtureMerge(one.bare, one.h, one.m, "ours"), "its tree is git merge-tree -X theirs's of the head then main, which isn't -X ours's");
+      const object = objectOf(one.bare, r.commit);
+      const header = object.slice(0, object.indexOf("\n\n")).split("\n");
+      const message = mergeMessage(one.h, one.m, TICKET, 1, "base", 1);
+      ok(header[1] === `parent ${one.h}` && header[2] === `parent ${one.m}` && header[3]?.startsWith(`author ${BOT.name} <${BOT.email}> `) && header.length === 5, "its parents are the head then main, the bot its author, nothing else in its header");
+      const opts = commitlint.parserPreset.parserOpts;
+      const typed = opts.headerPattern.exec(message.trimEnd());
+      ok(object.slice(object.indexOf("\n\n") + 2) === message && message === `[core] Merge main ${one.m.slice(0, 9)} into the PR's head ${one.h.slice(0, 9)} for rework round 1${ruleClause(1)} (${TICKET})\n` && message.includes(RULE_WORDS) && typed?.[1] === "core" && commitlint.plugins[0]!.rules["ticket-ref"]({ type: "core", header: message.trimEnd() })[0] === true, `its message names the rule and its one path, one line in commitlint's grammar (${JSON.stringify(message)})`);
+      ok(r.loss.length === 1 && r.loss[0]!.path === "f.txt" && r.loss[0]!.patch.startsWith("@@ -21 +21 @@") && r.loss[0]!.patch.endsWith(`-${MAIN20}\n+${PR20}\n`), `the loss is what the PR's side lost there: main's line out, the PR's back (${JSON.stringify(r.loss)})`);
+      ok((await checkRunnerMerge(git, one.bare, home, r.commit, { head: one.h, main: one.m, bot: BOT, message, rule: { paths: ["f.txt"] } })).length === 0, "held to the rule, checkRunnerMerge passes it");
+      ok(refs(one.bare) === before, "no ref moved");
+    });
+
+    await section("mergeMainByRule (SMD-5655): a clean merge is mergeMain's, main already in the head is the head", async () => {
+      const clean = sceneOf({ "f.txt": lines(30) }, { "f.txt": lines(30, { 2: PR2 }) }, { "f.txt": lines(30, { 28: MAIN28 }) });
+      const r = await byRule(clean);
+      const plain = await mergeMain(git, clean.bare, home, { head: clean.h, main: clean.m, bot: BOT, ticket: TICKET, round: 1 });
+      const kept = (o: string) => [...o.split("\n").slice(0, 3), o.slice(o.indexOf("\n\n"))].join("\n");
+      ok(r.kind === "clean" && "base" in plain && kept(objectOf(clean.bare, r.commit)) === kept(objectOf(clean.bare, plain.base)) && treeOfCommit(clean.bare, r.commit) === fixtureMerge(clean.bare, clean.h, clean.m) && !objectOf(clean.bare, r.commit).includes(RULE_WORDS), `a clean merge is mergeMain's: the same tree (merge-tree's), parents and message, naming no rule (${JSON.stringify(r)})`);
+      const current = await mergeMainByRule(git, clean.bare, home, { head: clean.h, main: clean.b, bot: BOT, ticket: TICKET, round: 1 });
+      ok(current.kind === "current" && current.base === clean.h, `main already in the head: the head is the base (${JSON.stringify(current)})`);
+      const wrong = await mergeMainByRule(git, clean.bare, home, { head: clean.h.slice(0, 12), main: clean.m, bot: BOT, ticket: TICKET, round: 1 });
+      ok(wrong.kind === "error" && wrong.error.includes("full commit id"), "an abbreviated head is an error");
+    });
+
+    await section("mergeMainByRule (SMD-5655): generated paths are marked, their loss neither listed nor bound", async () => {
+      // rest-client/openapi.json conflicts with more than 64 KiB of the PR's lines lost: it is regenerated, never restored.
+      const big = "x".repeat(RULE_LIMITS.lostBytes + 10);
+      const gen = sceneOf({ "f.txt": lines(30), "rest-client/openapi.json": lines(10) }, { "f.txt": lines(30, { 20: PR20 }), "rest-client/openapi.json": lines(10, { 5: big }) }, { "f.txt": lines(30, { 20: MAIN20 }), "rest-client/openapi.json": lines(10, { 5: "main's" }) });
+      const n = commits(gen.bare);
+      const r = await byRule(gen);
+      const paths = r.kind === "rule" ? r.paths : [];
+      ok(r.kind === "rule" && JSON.stringify(paths.map((p) => [p.path, p.generated])) === JSON.stringify([["f.txt", false], ["rest-client/openapi.json", true]]) && paths[1]!.lostBytes > RULE_LIMITS.lostBytes && commits(gen.bare) === n + 1, `rest-client/openapi.json is marked generated, its ${paths[1]?.lostBytes} bytes lost not held to the bound (${JSON.stringify(paths)})`);
+      ok(r.kind === "rule" && r.loss.map((l) => l.path).join() === "f.txt", "its loss isn't listed: the worker regenerates it");
+    });
+
+    await section("GENERATED (SMD-5655) is the files rest-client/generate.ts writes", async () => {
+      const root = join(import.meta.dir, "..", "..");
+      const gen = readFileSync(join(root, "rest-client", "generate.ts"), "utf8");
+      const body = /export async function renderAll\(\)[^{]*\{([\s\S]*?)\n\}/.exec(gen)?.[1] ?? "";
+      const written = [...(/return \{([^}]*)\}/.exec(body)?.[1] ?? "").matchAll(/"([^"]+)":/g)].map((x) => `rest-client/${x[1]}`).sort();
+      ok(written.length === 3 && JSON.stringify(written) === JSON.stringify(GENERATED.map((g) => g.path).sort()), `generate.ts's renderAll writes exactly the listed files (${JSON.stringify(written)})`);
+      ok(GENERATED.every((g) => existsSync(join(root, g.path)) && existsSync(join(root, g.source)) && g.regenerate.includes("generate.ts") && gen.includes(`from "../${g.source}"`)), "each is in the repository, made from the source it names, which generate.ts imports, by the command named");
+    });
+
+    await section("mergeMainByRule (SMD-5655): a conflict out of the rule's scope makes nothing", async () => {
+      /** That `s`'s merge is out of scope, naming `words`, and commits nothing. */
+      const outOf = async (what: string, s: ReturnType<typeof sceneOf>, words: string) => {
+        const n = commits(s.bare);
+        const r = await byRule(s);
+        ok(r.kind === "out-of-scope" && r.why.includes(words) && commits(s.bare) === n, `${what}: out of scope, nothing committed (${JSON.stringify(r).slice(0, 240)})`);
+        return r;
+      };
+      /** That `s`'s merge is the rule's. */
+      const inOf = async (what: string, s: ReturnType<typeof sceneOf>, check: (r: Extract<Awaited<ReturnType<typeof byRule>>, { kind: "rule" }>) => boolean) => {
+        const r = await byRule(s);
+        ok(r.kind === "rule" && check(r), `${what}: the rule's merge (${JSON.stringify(r).slice(0, 240)})`);
+      };
+      // Structural: main deletes a file the PR changed, which no side's hunks resolve.
+      const del = sceneOf({ "d.txt": lines(5), "f.txt": lines(5) }, { "d.txt": lines(5, { 2: "the PR's" }) }, { "d.txt": null, "m.txt": "m\n" });
+      const n = commits(del.bare);
+      const r = await byRule(del);
+      ok(r.kind === "structural" && r.paths.join() === "d.txt" && commits(del.bare) === n, `a modify/delete conflict is structural, naming its path, nothing committed (${JSON.stringify(r)})`);
+      // Paths: ten in scope, eleven out.
+      const many = (k: number) => {
+        const files = (who: string | null) => Object.fromEntries(Array.from({ length: k }, (_, i) => [`p${i}.txt`, lines(5, who === null ? {} : { 2: `${who}'s ${i}` })]));
+        return sceneOf(files(null), files("the PR"), files("main"));
+      };
+      await inOf(`${RULE_LIMITS.paths} conflicted paths`, many(RULE_LIMITS.paths), (x) => x.paths.length === RULE_LIMITS.paths);
+      await outOf(`${RULE_LIMITS.paths + 1} conflicted paths`, many(RULE_LIMITS.paths + 1), `${RULE_LIMITS.paths + 1} paths conflict`);
+      // Hunks: forty in one file, apart by five lines, in scope; forty-one out.
+      const hunky = (k: number) => {
+        const at = (who: string) => Object.fromEntries(Array.from({ length: k }, (_, i) => [i * 6, `${who}'s hunk ${i}`]));
+        return sceneOf({ "h.txt": lines(k * 6) }, { "h.txt": lines(k * 6, at("the PR")) }, { "h.txt": lines(k * 6, at("main")) });
+      };
+      await inOf(`${RULE_LIMITS.hunks} hunks`, hunky(RULE_LIMITS.hunks), (x) => x.paths[0]!.hunks === RULE_LIMITS.hunks);
+      await outOf(`${RULE_LIMITS.hunks + 1} hunks`, hunky(RULE_LIMITS.hunks + 1), `${RULE_LIMITS.hunks + 1} conflicted hunks`);
+      // Bytes lost: the PR's one line, with its line end, exactly the bound in scope, a byte more out.
+      const long = (bytes: number) => sceneOf({ "f.txt": lines(5) }, { "f.txt": lines(5, { 2: "y".repeat(bytes - 1) }) }, { "f.txt": lines(5, { 2: "main's" }) });
+      await inOf(`${RULE_LIMITS.lostBytes} bytes of the PR's lines lost`, long(RULE_LIMITS.lostBytes), (x) => x.paths[0]!.lostBytes === RULE_LIMITS.lostBytes);
+      await outOf(`${RULE_LIMITS.lostBytes + 1} bytes lost`, long(RULE_LIMITS.lostBytes + 1), `${RULE_LIMITS.lostBytes + 1} bytes of the PR's hand-written lines lost`);
+      // A binary: -X theirs would take main's whole file.
+      await outOf("a binary file", sceneOf({ "bin.dat": "a\u0000b\n" }, { "bin.dat": "a\u0000the PR's\n" }, { "bin.dat": "a\u0000main's\n" }), "binary");
+      // A symlink both sides retarget: -X theirs takes main's, but no line of it is the worker's to put back.
+      await outOf("a symlink", sceneOf({ l: { text: "target", mode: "120000" } }, { l: { text: "the PR's target", mode: "120000" } }, { l: { text: "main's target", mode: "120000" } }), "isn't a regular file on both sides");
+      // A path the worker may not write back, and one under .github/.
+      await outOf("a path guard.ts refuses", sceneOf({ "scripts/agent-runner/x.ts": lines(5) }, { "scripts/agent-runner/x.ts": lines(5, { 2: "the PR's" }) }, { "scripts/agent-runner/x.ts": lines(5, { 2: "main's" }) }), "never change (\"scripts/agent-runner/x.ts\")");
+      await outOf("a path under .github/", sceneOf({ ".github/workflows/ci.yml": lines(5) }, { ".github/workflows/ci.yml": lines(5, { 2: "the PR's" }) }, { ".github/workflows/ci.yml": lines(5, { 2: "main's" }) }), "under .github/");
+    });
+
+    await section("checkRunnerMerge under the rule (SMD-5655): the rule's merge passes; any other commit doesn't", async () => {
+      const message = mergeMessage(one.h, one.m, TICKET, 1, "base", 1);
+      const check = (c: string, more: Partial<{ message: string; rule: { paths: string[] } | undefined }> = {}) => checkRunnerMerge(git, one.bare, home, c, { head: one.h, main: one.m, bot: BOT, message, rule: { paths: ["f.txt"] }, ...more });
+      ok(ruleMade !== "" && (await check(ruleMade)).length === 0, "the rule's merge mergeMainByRule made passes");
+      const refused = async (what: string, c: string, words: string, more?: Parameters<typeof check>[1]) => {
+        const p = await check(c, more);
+        ok(p.length > 0 && p.some((x) => x.includes(words)), `${what} is refused (${JSON.stringify(p)})`);
+      };
+      const ruleTree = treeOfCommit(one.bare, ruleMade);
+      const withF = (text: string) => one.deep({ "f.txt": text, "m.txt": "main's\n" });
+      await refused("-X ours's tree, the PR winning", one.commit(fixtureMerge(one.bare, one.h, one.m, "ours"), [one.h, one.m], message.slice(0, -1), asBot), "is not the rule's merge");
+      await refused("a hand-resolved tree", one.commit(withF(lines(30, { 2: PR2, 20: "a hand's line 20", 28: MAIN28 })), [one.h, one.m], message.slice(0, -1), asBot), "is not the rule's merge");
+      await refused("main's whole file at the conflicted path, the PR's clean hunk lost", one.commit(withF(lines(30, { 20: MAIN20, 28: MAIN28 })), [one.h, one.m], message.slice(0, -1), asBot), "is not the rule's merge");
+      await refused("parents swapped", one.commit(ruleTree, [one.m, one.h], message.slice(0, -1), asBot), "its parents are not");
+      const two = mergeMessage(one.h, one.m, TICKET, 1, "base", 2);
+      await refused("a recorded path list naming a path that didn't conflict", one.commit(ruleTree, [one.h, one.m], two.slice(0, -1), asBot), "not the 2 recorded", { message: two, rule: { paths: ["f.txt", "m.txt"] } });
+      const none = mergeMessage(one.h, one.m, TICKET, 1, "base", 0);
+      await refused("a recorded path list naming none", one.commit(ruleTree, [one.h, one.m], none.slice(0, -1), asBot), "not the 0 recorded", { message: none, rule: { paths: [] } });
+      const plainMessage = mergeMessage(one.h, one.m, TICKET, 1);
+      await refused("the rule's merge with the plain message, held to it", one.commit(ruleTree, [one.h, one.m], plainMessage.slice(0, -1), asBot), "doesn't name the rule", { message: plainMessage });
+      await refused("the rule's merge held as a plain one", ruleMade, "names the rule, where no rule merge was told of", { rule: undefined });
+      // A rule merge where the plain merge is clean.
+      const clean = sceneOf({ "f.txt": lines(30) }, { "f.txt": lines(30, { 2: PR2 }) }, { "f.txt": lines(30, { 28: MAIN28 }) });
+      const cleanMessage = mergeMessage(clean.h, clean.m, TICKET, 1, "base", 1);
+      const cleanRule = clean.commit(fixtureMerge(clean.bare, clean.h, clean.m, "theirs"), [clean.h, clean.m], cleanMessage.slice(0, -1), asBot);
+      const p = await checkRunnerMerge(git, clean.bare, home, cleanRule, { head: clean.h, main: clean.m, bot: BOT, message: cleanMessage, rule: { paths: ["f.txt"] } });
+      ok(p.length > 0 && p.some((x) => x.includes("merge cleanly, so no rule merge was due")), `a rule merge where the plain merge is clean is refused (${JSON.stringify(p)})`);
+    });
+
+    await section("the merge's own git directory (SMD-5655): a bare repository's info/attributes steers no merge", async () => {
+      // merge=union in the bare repository's info/attributes turns the conflict clean, both sides' lines kept.
+      const tampered = inScope();
+      writeFileSync(join(tampered.bare, "info", "attributes"), "f.txt merge=union\n");
+      const union = fixtureMerge(tampered.bare, tampered.h, tampered.m);
+      const unionText = fx(tampered.bare, ["cat-file", "blob", `${union}:f.txt`]);
+      ok(unionText.includes(`${PR20}\n${MAIN20}\n`), "the control: merge-tree in the bare repository reads the attribute, and keeps both lines");
+      const plainMessage = mergeMessage(tampered.h, tampered.m, TICKET, 1);
+      const made = tampered.commit(union, [tampered.h, tampered.m], plainMessage.slice(0, -1), asBot);
+      // Today's remake (PR 2c-2's), run in the bare repository: fooled, it makes the union's tree.
+      const inRepo = await realGitSpawn([...ROUND_GIT, "-C", tampered.bare, ...mergeTreeArgs(tampered.h, tampered.m)], gitEnv(home));
+      ok(inRepo.code === 0 && inRepo.stdout.split("\0")[0] === union, `a remake in the bare repository, as before SMD-5655, is fooled: clean, the union's tree (exit ${inRepo.code})`);
+      const p = await checkRunnerMerge(git, tampered.bare, home, made, { head: tampered.h, main: tampered.m, bot: BOT, message: plainMessage });
+      ok(p.some((x) => x.includes("the head and main conflict (f.txt)")), `checkRunnerMerge, remaking under its own git directory, refuses the union's merge: the head and main conflict (${JSON.stringify(p)})`);
+      const r = await byRule(tampered);
+      ok(r.kind === "rule" && fx(tampered.bare, ["cat-file", "blob", `${r.commit}:f.txt`]) === lines(30, { 2: PR2, 20: MAIN20, 28: MAIN28 }), `mergeMainByRule ignores it: the rule's merge, main's line alone at line 20 (${JSON.stringify(r).slice(0, 160)})`);
+      const plain = await mergeMain(git, tampered.bare, home, { head: tampered.h, main: tampered.m, bot: BOT, ticket: TICKET, round: 1 });
+      ok("conflict" in plain && plain.conflict.join() === "f.txt", `and mergeMain conflicts, as with no attribute (${JSON.stringify(plain)})`);
     });
 
     await section("publishedRun: the rounds a published run's record keeps", () => {

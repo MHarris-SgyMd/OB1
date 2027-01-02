@@ -29,12 +29,12 @@
  * set from `main`'s tree, and that line, the change record and the refused paths (review pass 1 of SMD-5327 PR 2c-2)
  * on the branch's net change against `main`. Told of step 7's merge of a newer `main` (SMD-5327 PR 2c-2,
  * `GateInput.runnerMerge`), it checks that merge is the one run() made, its tree remade from its parents, and reads the
- * worker's commits beneath it as it reads any branch's, the merge's own changes being `main`'s.
+ * worker's commits beneath it as it reads any branch's, the merge's own changes being `main`'s. Told of the round's
+ * base merge (SMD-5655 PR 1, `GateInput.baseMerge`), it checks that merge is the rule's: the base itself, its parents,
+ * and its tree remade from them under the rule it names. Every remake runs under a git directory of the gate's own
+ * (round.ts `mergeGitDir`), so nothing of the bare repository's but its objects steers it.
  */
 
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
 // @ts-expect-error — secrets.mjs is plain JavaScript with no type declarations; the shape read of it is SecretAt's.
 import { scanForSecrets } from "../../recipes/session-capture-hook/lib/secrets.mjs";
 import { FRAGMENT } from "../changes-index.ts";
@@ -42,7 +42,7 @@ import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { GITHUB_MAIN_REF } from "./github.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
-import { mergedTreeOf, mergeTreeArgs } from "./round.ts";
+import { dropMergeGitDir, mergedTreeOf, mergeGitDir, mergeTreeArgs } from "./round.ts";
 import { COMMITS_CAP, LISTING_CAP, fileCapProblem, parseTree, type Tree } from "./size.ts";
 import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from "./text.ts";
 
@@ -52,8 +52,8 @@ import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from
  * and `overflow` says so: the answer held stops near that bound (size.ts, SMD-4635). `stdoutBytes` is how many bytes
  * git wrote to stdout, as read, before they were decoded; `boundBytes` is the bound the answer was read under, which a
  * bounded read checks is the one it asked for. `env` is added to git's environment for that call alone: the gate's
- * remake of step 7's merge's tree (`checkStep7Merge`) points git's object store and HOME at a directory of its own with
- * it, so the bare repository is never written.
+ * remake of a merge's tree (`checkStep7Merge`, `checkBaseMerge`) points git's attributes source and HOME at a git
+ * directory of its own with it, so the bare repository is never written and steers nothing.
  */
 export type GitRun = (args: string[], opts?: { maxBytes?: number; env?: Record<string, string> }) => { code: number; stdout: string; stderr: string; overflow?: boolean; stdoutBytes?: number; boundBytes?: number };
 /** commitlint on one message: whether it passed and the problems it named. The runner wires it to the install's commitlint with origin/main's config. */
@@ -128,8 +128,24 @@ export type GateInput = {
    * is as before, a first run's and a round with no merge at step 7 alike.
    */
   runnerMerge?: { commit: string; head: string; main: string };
+  /**
+   * The round's base merge (SMD-5655 PR 1; docs/agent-runner.md, "Decided by the maintainer, 2027-01-02 (SMD-5655)"):
+   * `commit`, the merge, which `base` must be; `head`, the PR's head, its first parent; `main`, the round's `main`, its
+   * second, which `ciBase` must be unless step 7 merged a newer one (`runnerMerge`); `rule`, how it was merged: `plain`
+   * (`git merge-tree`, no conflict, `paths` empty) or `main-wins` (the plain merge conflicting in exactly `paths`, the
+   * tree `merge-tree -X theirs` makes, `main`'s side in each conflicted hunk). run() holds the commit to round.ts
+   * `checkRunnerMerge` too (its message and identity); the gate checks its shape (BASE_MERGE_CHECK) and remakes its tree
+   * under the rule (BASE_MERGE_TREE_CHECK; `checkBaseMerge`). Nothing sets it yet: SMD-5655 PR 2 wires it. Absent, no
+   * read is made of the base, a first run's and a round's alike.
+   */
+  baseMerge?: BaseMerge;
   deps: GateDeps;
 };
+
+/** How the round's base merge was made (`GateInput.baseMerge`): merge-tree plain, or `main` winning each conflicted hunk. */
+export type BaseMergeRule = "plain" | "main-wins";
+/** The round's base merge as the gate is told of it (`GateInput.baseMerge`). */
+export type BaseMerge = { commit: string; head: string; main: string; rule: BaseMergeRule; paths: string[] };
 
 /** One check's verdict. */
 export type Check = { name: string; pass: boolean; detail: string };
@@ -429,38 +445,100 @@ export const RUNNER_MERGE_CHECK = "step 7's merge is the one run() made";
 /** The check that step 7's merge's tree is merge-tree's of its two parents (`checkStep7Merge`), by its name in the record. */
 export const RUNNER_MERGE_TREE_CHECK = "step 7's merge's tree is its parents' merge";
 
+/** The check that the round's base merge is the one run() made under the rule (`GateInput.baseMerge`), by its name in the record. */
+export const BASE_MERGE_CHECK = "the round's base merge is the rule's";
+/** The check that the round's base merge's tree is its parents' merge under its rule (`checkBaseMerge`), by its name in the record. */
+export const BASE_MERGE_TREE_CHECK = "the round's base merge's tree is its parents' merge under the rule";
+
 /**
- * Step 7's merge's tree made again, as run() made it (round.ts `mergeTreeArgs`, the args `mergeMain` and
- * `checkRunnerMerge` use, through the gate's own git, whose flags are the round's), from the gated head and `main`: the
- * tree, or why there is none (a conflict, or git failing). git writes the merge's objects into a directory made for
- * this read alone (GIT_OBJECT_DIRECTORY, its `objects`), reading the bare repository's as an alternate, so the bare
- * repository's object store is as it was; the directory is removed after. That directory, empty but for the objects, is
- * git's HOME for the read too, so no attributes file of the runner user's (`~/.config/git/attributes`) chooses a merge
- * driver run()'s merge, under an empty HOME, doesn't (SMD-5327 PR 2c-2 review pass 2; live-run.ts LOCAL_GIT and
- * round.ts ROUND_GIT turn that file off as well). A path git can't take as an alternate (a control character in it), or
- * no directory made, is a read that failed.
+ * A merge's tree made again, as run() made it (round.ts `mergeTreeArgs`, the args `mergeMain` and `checkRunnerMerge`
+ * use, through the gate's own git, whose flags are the round's), from `head` and `main`, plain or with `main` winning
+ * each conflicted hunk (`side` `theirs`): the tree, the conflicted paths, or why there is none (git failing). git runs
+ * under a git directory made for this read alone (round.ts `mergeGitDir`): an empty bare repository reading the bare
+ * repository's objects as an alternate, so the bare repository's object store is as it was, and neither its
+ * `info/attributes` nor its config nor a tree's `.gitattributes` (`attr.tree`, GIT_ATTR_SOURCE) picks a merge driver
+ * (SMD-5655 PR 1: a `merge=union` there turned a conflict clean). That directory is git's HOME for the read too, so no
+ * attributes file of the runner user's (`~/.config/git/attributes`) chooses one either (SMD-5327 PR 2c-2 review pass
+ * 2; live-run.ts LOCAL_GIT and round.ts ROUND_GIT turn that file off as well). The directory is removed after. A path
+ * git can't take as an alternate (a control character in it), or no directory made, is a read that failed.
  */
-function remadeTree(input: GateInput, head: string, main: string): { tree: string } | { problem: string } {
-  const objects = resolve(input.bareRepo, "objects");
-  if (/[\x00-\x1f]/.test(objects)) return { problem: "the bare repository's path holds a control character, which git can't take as an alternate" };
-  let own = "";
+function remadeTree(input: GateInput, head: string, main: string, side?: "theirs"): { tree: string } | { conflict: string[] } | { problem: string } {
+  const d = mergeGitDir(input.bareRepo, false, "obr-gate-merge-");
+  if ("problem" in d) return d;
   try {
-    own = mkdtempSync(join(tmpdir(), "obr-gate-merge-"));
-    mkdirSync(join(own, "objects"));
-  } catch (e) {
-    if (own !== "") rmSync(own, { recursive: true, force: true });
-    return { problem: `no directory could be made for its objects: ${shown(String((e as Error)?.message ?? e))}` };
-  }
-  try {
-    // Quoted, as git reads a quoted entry (C-style) whole: a path holding a colon would be split as a list otherwise.
-    const alternate = `"${objects.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-    const r = input.deps.git(["-C", input.bareRepo, ...mergeTreeArgs(head, main)], { env: { HOME: own, GIT_OBJECT_DIRECTORY: join(own, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate } });
+    const r = input.deps.git([...d.args, ...mergeTreeArgs(head, main, side)], { env: { ...d.env, HOME: d.dir } });
     const made = mergedTreeOf(r, head, main);
-    if ("tree" in made) return made;
-    return { problem: "conflict" in made ? `the gated head and main conflict (${made.conflict.slice(0, 5).map((p) => shown(p, 80)).join(", ")}), so no merge of them is run()'s` : made.error };
+    return "error" in made ? { problem: made.error } : made;
   } finally {
-    rmSync(own, { recursive: true, force: true });
+    dropMergeGitDir(d);
   }
+}
+
+/** A commit's parents as git lists them (`rev-list --parents`): the ids, or why they couldn't be read. */
+function parentsOf(input: GateInput, commit: string): { parents: string[] } | { problem: string } {
+  const r = input.deps.git(["-C", input.bareRepo, "rev-list", "--parents", "-n", "1", "--end-of-options", commit]);
+  if (r.code !== 0) return { problem: `the merge's parents couldn't be read: ${shown(r.stderr) || `exit ${r.code}`}` };
+  const listed = r.stdout.trim().split(" ");
+  return listed[0] === commit ? { parents: listed.slice(1) } : { problem: `the merge's parents were read for another commit (${shown(listed[0] ?? "", 12)})` };
+}
+
+/** A commit's tree, read by its id (`^{tree}`): the tree's id, or why it couldn't be read. */
+function treeOf(input: GateInput, commit: string): { tree: string } | { problem: string } {
+  const r = input.deps.git(["-C", input.bareRepo, "rev-parse", "--verify", "--end-of-options", `${commit}^{tree}`]);
+  const held = r.stdout.trim();
+  return r.code === 0 && OBJECT_ID.test(held) ? { tree: held } : { problem: `the merge's tree couldn't be read: ${shown(r.stderr) || `exit ${r.code}`}` };
+}
+
+/**
+ * The round's base merge as the gate is told of it (`GateInput.baseMerge`, SMD-5655 PR 1; the maintainer's call of
+ * 2027-01-02, "B: main wins, worker restores"): three full commit ids; the base the branch is gated over is the merge;
+ * `ciBase` is its `main`, unless step 7 merged a newer one; its parents, as git lists them, exactly the PR's head then
+ * that `main`; `main` not already in the head, so a merge was due; its rule `plain` or `main-wins`, `paths` empty for
+ * `plain` and, for `main-wins`, the conflicted paths, each once (BASE_MERGE_CHECK). Then its tree
+ * (BASE_MERGE_TREE_CHECK): made again from its two parents under a git directory of the gate's own (`remadeTree`), the
+ * plain merge must be clean and the merge's tree for `plain`; for `main-wins` it must conflict in exactly `paths` (no
+ * rule merge where none was due, and none hiding a path), and `merge-tree -X theirs` must make the merge's tree. With
+ * both, the merge brings in nothing but `main`, and the PR's head's side but in the conflicted hunks, where `main`'s
+ * wins. Empty when the gate is told of no base merge.
+ */
+export function checkBaseMerge(input: GateInput): Check[] {
+  const m = input.baseMerge;
+  if (m === undefined) return [];
+  const ids = ([["the merge", m.commit], ["the PR's head", m.head], ["its main", m.main]] as const).filter(([, id]) => !OBJECT_ID.test(id));
+  if (ids.length > 0) {
+    const why = ids.map(([what, id]) => `${what} ${JSON.stringify(shown(id, 80))} is no full commit id`).join("; ");
+    return [bad(BASE_MERGE_CHECK, why), bad(BASE_MERGE_TREE_CHECK, `not remade: ${why}`)];
+  }
+  const problems: string[] = [];
+  if (input.base !== m.commit) problems.push(`the base gated over, ${shown(input.base, 12)}, is not the merge ${m.commit.slice(0, 12)}`);
+  if (input.runnerMerge === undefined && input.ciBase !== m.main) problems.push(`main read against, ${input.ciBase === undefined ? "none" : shown(input.ciBase, 12)}, is not the merge's main ${m.main.slice(0, 12)}`);
+  const parents = parentsOf(input, m.commit);
+  if ("problem" in parents) problems.push(parents.problem);
+  else if (parents.parents.join(" ") !== [m.head, m.main].join(" ")) problems.push(`the merge's parents are not the PR's head ${m.head.slice(0, 12)} then main ${m.main.slice(0, 12)} (${shown(parents.parents.join(", "), 120) || "none"})`);
+  const anc = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", m.main, m.head]);
+  if (anc.code === 0) problems.push(`main ${m.main.slice(0, 12)} is already in the PR's head, so no merge was due`);
+  else if (anc.code !== 1) problems.push(`whether main is in the PR's head couldn't be read: ${shown(anc.stderr) || `exit ${anc.code}`}`);
+  const told = [...new Set(m.paths)].sort();
+  if (m.rule !== "plain" && m.rule !== "main-wins") problems.push(`its rule ${JSON.stringify(shown(String(m.rule), 40))} is neither plain nor main-wins`);
+  else if (told.length !== m.paths.length) problems.push("its conflicted paths name one path twice");
+  else if (m.rule === "plain" ? told.length > 0 : told.length === 0) problems.push(m.rule === "plain" ? `a plain merge names conflicted paths (${told.length})` : "a main-wins merge names no conflicted path");
+  const shape = problems.length === 0 ? ok(BASE_MERGE_CHECK, `${m.commit.slice(0, 12)} (${m.rule}${m.rule === "main-wins" ? `, ${told.length} path(s)` : ""})`) : bad(BASE_MERGE_CHECK, problems.join("; "));
+  const held = treeOf(input, m.commit);
+  if ("problem" in held) return [shape, bad(BASE_MERGE_TREE_CHECK, held.problem)];
+  const plain = remadeTree(input, m.head, m.main);
+  if ("problem" in plain) return [shape, bad(BASE_MERGE_TREE_CHECK, plain.problem)];
+  const list = (ps: string[]) => ps.slice(0, 5).map((p) => shown(p, 80)).join(", ") + (ps.length > 5 ? ", …" : "");
+  if (m.rule !== "main-wins") {
+    if ("conflict" in plain) return [shape, bad(BASE_MERGE_TREE_CHECK, `the PR's head and main conflict (${list(plain.conflict)}), so no plain merge of them is run()'s`)];
+    return [shape, plain.tree === held.tree ? ok(BASE_MERGE_TREE_CHECK, held.tree.slice(0, 12)) : bad(BASE_MERGE_TREE_CHECK, `its tree ${held.tree.slice(0, 12)} is not git merge-tree's of the PR's head ${m.head.slice(0, 12)} and main ${m.main.slice(0, 12)} (${plain.tree.slice(0, 12)}): it brings in more than main`)];
+  }
+  if ("tree" in plain) return [shape, bad(BASE_MERGE_TREE_CHECK, "the PR's head and main merge cleanly, so no main-wins merge was due")];
+  const found = [...new Set(plain.conflict)].sort();
+  if (found.join("\0") !== told.join("\0")) return [shape, bad(BASE_MERGE_TREE_CHECK, `the PR's head and main conflict in ${found.length} path(s) (${list(found)}), not the ${told.length} it names (${list(told)})`)];
+  const won = remadeTree(input, m.head, m.main, "theirs");
+  if ("problem" in won) return [shape, bad(BASE_MERGE_TREE_CHECK, won.problem)];
+  if ("conflict" in won) return [shape, bad(BASE_MERGE_TREE_CHECK, `the PR's head and main still conflict with main's side winning (${list(won.conflict)}), so no main-wins merge of them is run()'s`)];
+  return [shape, won.tree === held.tree ? ok(BASE_MERGE_TREE_CHECK, held.tree.slice(0, 12)) : bad(BASE_MERGE_TREE_CHECK, `its tree ${held.tree.slice(0, 12)} is not git merge-tree -X theirs's of the PR's head ${m.head.slice(0, 12)} and main ${m.main.slice(0, 12)} (${won.tree.slice(0, 12)}): it is not main's side in each conflicted hunk and the head's elsewhere`)];
 }
 
 /**
@@ -484,21 +562,20 @@ export function checkStep7Merge(input: GateInput): Check[] {
   const problems: string[] = [];
   if (input.branch !== m.commit) problems.push(`the branch gated, ${shown(input.branch, 12)}, is not the merge ${m.commit.slice(0, 12)}`);
   if (input.ciBase !== m.main) problems.push(`main read against, ${input.ciBase === undefined ? "none" : shown(input.ciBase, 12)}, is not the merge's main ${m.main.slice(0, 12)}`);
-  const parents = input.deps.git(["-C", input.bareRepo, "rev-list", "--parents", "-n", "1", "--end-of-options", m.commit]);
-  const listed = parents.stdout.trim().split(" ");
-  if (parents.code !== 0) problems.push(`the merge's parents couldn't be read: ${shown(parents.stderr) || `exit ${parents.code}`}`);
-  else if (listed.join(" ") !== [m.commit, m.head, m.main].join(" ")) problems.push(`the merge's parents are not the gated head ${m.head.slice(0, 12)} then main ${m.main.slice(0, 12)} (${shown(listed.slice(1).join(", "), 120) || "none"})`);
+  const parents = parentsOf(input, m.commit);
+  if ("problem" in parents) problems.push(parents.problem);
+  else if (parents.parents.join(" ") !== [m.head, m.main].join(" ")) problems.push(`the merge's parents are not the gated head ${m.head.slice(0, 12)} then main ${m.main.slice(0, 12)} (${shown(parents.parents.join(", "), 120) || "none"})`);
   const anc = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", input.base, m.head]);
   if (anc.code === 1) problems.push(`the gated head ${m.head.slice(0, 12)} doesn't descend from the base ${shown(input.base, 12)}`);
   else if (anc.code !== 0) problems.push(`whether the gated head descends from the base couldn't be read: ${shown(anc.stderr) || `exit ${anc.code}`}`);
   const shape = problems.length === 0 ? ok(RUNNER_MERGE_CHECK, m.commit.slice(0, 12)) : bad(RUNNER_MERGE_CHECK, problems.join("; "));
   // Its tree, read by the merge's id (`^{tree}`), against the one made again from the two it is told of.
-  const tree = input.deps.git(["-C", input.bareRepo, "rev-parse", "--verify", "--end-of-options", `${m.commit}^{tree}`]);
-  const held = tree.stdout.trim();
-  if (tree.code !== 0 || !OBJECT_ID.test(held)) return [shape, bad(RUNNER_MERGE_TREE_CHECK, `the merge's tree couldn't be read: ${shown(tree.stderr) || `exit ${tree.code}`}`)];
+  const held = treeOf(input, m.commit);
+  if ("problem" in held) return [shape, bad(RUNNER_MERGE_TREE_CHECK, held.problem)];
   const again = remadeTree(input, m.head, m.main);
   if ("problem" in again) return [shape, bad(RUNNER_MERGE_TREE_CHECK, again.problem)];
-  return [shape, again.tree === held ? ok(RUNNER_MERGE_TREE_CHECK, held.slice(0, 12)) : bad(RUNNER_MERGE_TREE_CHECK, `its tree ${held.slice(0, 12)} is not git merge-tree's of the gated head ${m.head.slice(0, 12)} and main ${m.main.slice(0, 12)} (${again.tree.slice(0, 12)}): it brings in more than main`)];
+  if ("conflict" in again) return [shape, bad(RUNNER_MERGE_TREE_CHECK, `the gated head and main conflict (${again.conflict.slice(0, 5).map((p) => shown(p, 80)).join(", ")}), so no merge of them is run()'s`)];
+  return [shape, again.tree === held.tree ? ok(RUNNER_MERGE_TREE_CHECK, held.tree.slice(0, 12)) : bad(RUNNER_MERGE_TREE_CHECK, `its tree ${held.tree.slice(0, 12)} is not git merge-tree's of the gated head ${m.head.slice(0, 12)} and main ${m.main.slice(0, 12)} (${again.tree.slice(0, 12)}): it brings in more than main`)];
 }
 
 /**
@@ -1138,6 +1215,7 @@ export function mentionsVerify(report: string, item: string): boolean {
 
 /** The whole gate: every check, pass only if all pass, and the CI-check files for the PR body. Told of step 7's merge, its own two checks come first (`checkStep7Merge`). */
 export function gate(input: GateInput): GateResult {
+  const baseMerge = checkBaseMerge(input);
   const step7 = checkStep7Merge(input);
   const branch = checkBranch(input);
   const diff = checkDiff(input, branch.commits);
@@ -1145,6 +1223,6 @@ export function gate(input: GateInput): GateResult {
   const secrets = checkSecrets(input, branch.commits, read);
   const hostPaths = checkHostPaths(input, branch.commits, read);
   const work = checkWork(input);
-  const checks = [...step7, ...branch.checks, ...diff.checks, secrets, hostPaths, ...work];
+  const checks = [...baseMerge, ...step7, ...branch.checks, ...diff.checks, secrets, hostPaths, ...work];
   return { pass: checks.every((c) => c.pass), checks, ciCheckFiles: diff.ciCheckFiles };
 }
