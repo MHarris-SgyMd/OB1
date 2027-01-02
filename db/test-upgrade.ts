@@ -677,15 +677,45 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
   await enqueue(KEY, [writtenSince]);
   await sql`UPDATE thought_work_claims SET status = 'succeeded', enqueued_at = now() - interval '2 hours', claimed_at = now() - interval '1 hour', finished_at = now(), last_error = ${ACCEPTED_CAVEAT_PREFIX + "refused"} WHERE work_type = ${KEY} AND thought_id = ${writtenSince}::uuid`;
   // A session holding ACCESS EXCLUSIVE on ob1_config: the checks before the
-  // run read it, and would wait for ever without a timeout of their own.
+  // run read it, and would wait for ever without a timeout of their own. The
+  // timeout is refused, exit 2, naming the session that holds the lock
+  // (SMD-2886).
+  /** A refusal of a read before the run's transactions, naming `pid` as the lock's holder, with no stack trace (SMD-2886). */
+  const refusedBehind = (out: string, what: RegExp, pid: number) =>
+    what.test(out) && LOCK_RE.test(out) &&
+    new RegExp(`\\n {4}backend ${pid} \\([^)\\n]*idle in transaction[^)\\n]*\\) holds it\\n`).test(out) &&
+    new RegExp(`\\(SELECT pg_terminate_backend\\(${pid}\\); ends it now\\), and run again once the lock is released\\. No migration ran\\.`).test(out) &&
+    !/PostgresError|ERR_POSTGRES|^\s+at /m.test(out) && !/re-applying every migration/.test(out);
   const excl = new SQL({ url: URL_, max: 1 });
   await excl.unsafe("BEGIN");
   await excl.unsafe("LOCK TABLE ob1_config IN ACCESS EXCLUSIVE MODE");
+  const exclPid = Number((await excl`SELECT pg_backend_pid() AS p`)[0].p);
   const blockedChecks = await migrate("--reapply");
   await excl.unsafe("ROLLBACK");
   await excl.close();
-  assert(blockedChecks.code === 1 && /--reapply\s+could not be judged: .*lock timeout/.test(blockedChecks.out) && LOCK_RE.test(blockedChecks.out) && /on the checks' reads before it/.test(blockedChecks.out) && !/re-applying every migration/.test(blockedChecks.out),
-         `an exclusive lock on ob1_config fails the checks before the run within their own timeout (exit ${blockedChecks.code})`);
+  assert(blockedChecks.code === 2 && refusedBehind(blockedChecks.out, /^Refused: the re-run's checks \(ob1_config\) could not be read: .*lock timeout$/m, exclPid) &&
+           /on a read of ob1_config before any of the run's transactions/.test(blockedChecks.out),
+         `an exclusive lock on ob1_config refuses the checks before the run within their own timeout, naming the session that holds it (exit ${blockedChecks.code})`);
+  assert((await column()) === 0 && (await ledger()) === ledgerBefore, "…and nothing was written");
+  // A session holding ACCESS EXCLUSIVE on the ledger itself: the re-run's read
+  // of the recorded rows, and a plain run's of what is recorded, come before
+  // any transaction; each waits out the 10 s lock_timeout and is refused in
+  // words, exit 2, naming that session. Until SMD-2886 the timeout left
+  // run() uncaught, and the CLI printed a PostgresError and its stack.
+  const ledgerHeld = new SQL({ url: URL_, max: 1 });
+  await ledgerHeld.unsafe("BEGIN");
+  await ledgerHeld.unsafe("LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE");
+  const ledgerHolder = Number((await ledgerHeld`SELECT pg_backend_pid() AS p`)[0].p);
+  const blockedLedger = await migrate("--reapply");
+  const blockedLedgerPlain = await migrate();
+  await ledgerHeld.unsafe("ROLLBACK");
+  await ledgerHeld.close();
+  const LEDGER_REFUSED = /^Refused: the migration ledger \(public\.schema_migrations\) could not be read: .*lock timeout$/m;
+  assert(blockedLedger.code === 2 && refusedBehind(blockedLedger.out, LEDGER_REFUSED, ledgerHolder) &&
+           /on a read of public\.schema_migrations before any of the run's transactions/.test(blockedLedger.out),
+         `a session holding the ledger locked refuses --reapply within the lock timeout, in words naming that session, with no stack trace (exit ${blockedLedger.code})`);
+  assert(blockedLedgerPlain.code === 2 && refusedBehind(blockedLedgerPlain.out, LEDGER_REFUSED, ledgerHolder),
+         `…and a plain run, refused alike at its read of what is recorded (exit ${blockedLedgerPlain.code})`);
   assert((await column()) === 0 && (await ledger()) === ledgerBefore, "…and nothing was written");
   // A session holding a lock on thoughts — an idle transaction, a server left
   // running: 001's DROP TRIGGER wants ACCESS EXCLUSIVE, the 10 s lock_timeout
