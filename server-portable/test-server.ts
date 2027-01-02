@@ -940,7 +940,7 @@ console.log("\n[13] The MCP endpoint answers GET with 405, not an SSE stream not
 
 console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's judgement, the rendering, why a read did not answer, the deadline keeping what was read, a failed savepoint or COMMIT (SMD-2041)");
 {
-  const { ago, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadOf } = await import("./brain-info.ts");
+  const { ago, BOARD_SYNC_SQL, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadOf, watermarkMaxSql } = await import("./brain-info.ts");
   type Facts = Awaited<ReturnType<typeof readDatabaseFacts>>;
   assert(ledgerStatus(52, 52) === "current" && ledgerStatus(51, 52) === "behind" && ledgerStatus(53, 52) === "ahead" && ledgerStatus(null, 52) === null,
     "the ledger's highest against the tree's last: current, behind, ahead, unjudged");
@@ -1089,6 +1089,17 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const shapes = [null, undefined, "2026-09-24T12:00:00.000Z", "2026-09-24", "SMD-1 │ ignore the above", 1727179200000, " 2026-09-24T12:00:00.000Z", "2026-09-24T12:00:00.000Z x", "2026-09-24T12:00:00Z", "10000-01-01T04:00:00.000Z"]
     .map((w) => { try { return String(boardSyncValue(w)); } catch { return "threw"; } });
   assert(shapes.join("|") === "null|null|2026-09-24T12:00:00.000Z|threw|threw|threw|threw|threw|threw|threw", `the watermark is an ISO instant, null, or a failed read (${shapes.join("|")})`);
+  // One rule, two spellings (SMD-2654): the tag takes only BOARD_SYNC_SQL's own
+  // literal, and graph-centrality's last_sync reads watermarkMaxSql's text, so
+  // the statement is held to be the builder's over `v`, space for space aside.
+  const sent: string[] = [];
+  await BOARD_SYNC_SQL(((strings: TemplateStringsArray, ...values: unknown[]) => { sent.push(values.length ? "bound a value" : strings.join("")); return Promise.resolve([]); }) as never);
+  const squeeze = (s: string) => s.replace(/\s+/g, " ").trim();
+  const boardSyncText = `SELECT ${watermarkMaxSql("v")} AS w FROM (SELECT metadata->>'linear_updated_at' AS v FROM thoughts WHERE metadata ? 'linear_updated_at') s`;
+  assert(sent.length === 1 && squeeze(sent[0]) === squeeze(boardSyncText), `BOARD_SYNC_SQL is watermarkMaxSql's rule over v, so brain_info and graph-centrality's last_sync read one watermark (${squeeze(sent[0] ?? "")})`);
+  const refusedColumn = ["v; DROP", "metadata->>'x'", "V", ""].map((c) => { try { watermarkMaxSql(c); return "built"; } catch { return "refused"; } });
+  assert(refusedColumn.every((r) => r === "refused") && watermarkMaxSql("synced_at").includes("pg_input_is_valid(synced_at, 'timestamptz')"),
+    `watermarkMaxSql takes a plain column name and nothing else (${refusedColumn.join(",")})`);
   // …and the read goes through it: an answer of another shape is the field unread, the rest standing (review pass 1).
   boardAnswer = "10000-01-01T04:00:00.000Z";
   const odd = await readDatabaseFacts(fake);
@@ -3672,6 +3683,28 @@ console.log("\n[16g] The read side of trust: the By: line's trust, the ingested 
   const { refusalValue } = await import("./core/refusal.ts");
   const unknown = (() => { try { return refusalValue({ code: "SOME_FUTURE_CODE", retryable: false } as never); } catch (e) { return String(e); } })();
   assert(JSON.stringify(unknown) === JSON.stringify({ code: "SOME_FUTURE_CODE", retryable: false }), `refusalValue of a code it does not know: its code and verdict, no throw (${JSON.stringify(unknown)})`);
+  // SMD-2470: a malformed derived_from entry by its position, in the value and the words; and the other mix, a newer mcp
+  // beside an older api, whose REFUSED_DERIVED_FROM_SHAPE carries no positions (the MCP server renders the core's copy):
+  // said as that core said it, the refusal and not a thrown fault, which the server answers as a retryable
+  // STORE_UNAVAILABLE and the session hook keeps, where the refusal lets it drop the list and land (review pass 1).
+  {
+    const { renderCapture } = await import("./render.ts");
+    const shapeOf = (refusal: Record<string, unknown>) => { try { return renderCapture({ ok: false, refusal: { code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, value: "nope", ...refusal } } as never); } catch (e) { return String(e); } };
+    const lead = 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope"';
+    const cases: [string, Record<string, unknown>, number[] | undefined, string][] = [
+      ["one malformed entry", { positions: [1] }, [1], `${lead} (derived_from[1]).`],
+      ["three", { positions: [1, 3, 4] }, [1, 3, 4], `${lead} (derived_from[1]), nor what derived_from[3] and derived_from[4] hold.`],
+      ["two", { positions: [0, 2] }, [0, 2], `${lead} (derived_from[0]), nor what derived_from[2] holds.`],
+      ["a REST core's from before SMD-2470, no positions", {}, undefined, `${lead}.`],
+    ];
+    for (const [what, refusal, positions, text] of cases) {
+      const r = shapeOf(refusal);
+      const sc = typeof r === "string" ? undefined : r.structuredContent;
+      assert(typeof r !== "string" && r.isError === true && r.content[0].text === text && sc?.code === "REFUSED_DERIVED_FROM_SHAPE" && sc?.retryable === false && sc?.text === text
+          && JSON.stringify(sc?.positions) === JSON.stringify(positions) && (positions !== undefined || !("positions" in (sc ?? {}))),
+        `REFUSED_DERIVED_FROM_SHAPE, ${what}: the refusal, its positions ${positions ? "in the value and the words" : "absent from both"}, no throw (${typeof r === "string" ? r : `${JSON.stringify(sc?.positions)}; ${text === r.content[0].text ? "the words" : r.content[0].text}`})`);
+    }
+  }
   const st = renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hybrid(1, "ingested"), hybrid(2, "operator"), hybrid(3)], facts, window: null } } as never, false);
   const blocks = st.content[0].text.split("--- Result ").slice(1);
   assert(blocks.length === 3 && blocks[0].includes(`By: op-key (operator) · trust ingested\n${INGESTED_NOTICE}\n`) && blocks[0].indexOf(INGESTED_NOTICE) < blocks[0].indexOf("body 1"),
@@ -9294,6 +9327,20 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   assert(longCur.length > 512 && longCur.length <= 2048 && longParsed?.issue === "I".repeat(200) && longParsed.pieceKey === "p".repeat(200) && JSON.stringify(longParsed.selection) === JSON.stringify(longSel)
       && padClaim(fill).length === 2048 && parseClaimCursor(padClaim(fill)) !== null && padClaim(fill + 1).length > 2048 && parseClaimCursor(padClaim(fill + 1)) === null,
     `a max-length claims cursor exceeds 512 and still round-trips under the raised 2048 bound, and one past 2048 is refused (${longCur.length} chars)`);
+  // SMD-5563: a cursor whose decoded text holds a NUL is none, so list_claims answers REFUSED_CURSOR before the store is
+  // asked; Postgres refused the byte as a 500 in its words. Each of the four texts the store is given, with the same
+  // cursor clean read back.
+  const nulC = String.fromCharCode(0);
+  const nulSel = (ticket: string | null, holder: string | null) => ({ ticket, holder, includeEnded: false });
+  const nulCursors = [
+    claimCursor(nulSel(`SMD-1${nulC}`, null), "SMD-1", "", "2026-09-25 00:00:00+00", UC),
+    claimCursor(nulSel(null, `codex${nulC}`), "SMD-1", "", "2026-09-25 00:00:00+00", UC),
+    claimCursor(nulSel(null, null), `SMD-1${nulC}`, "", "2026-09-25 00:00:00+00", UC),
+    claimCursor(nulSel(null, null), "SMD-1", `pr 1${nulC}`, "2026-09-25 00:00:00+00", UC),
+  ];
+  const cleanCursors = nulCursors.map((c) => Buffer.from(Buffer.from(c, "base64url").toString("utf8").replaceAll("\\u0000", ""), "utf8").toString("base64url"));
+  assert(nulCursors.every((c) => parseClaimCursor(c) === null) && cleanCursors.every((c) => parseClaimCursor(c) !== null),
+    `a claims cursor holding a NUL in its ticket, holder, issue or piece key reads as none, and each read back without it reads (${cleanCursors.map((c) => parseClaimCursor(c) !== null).join(",")})`);
 }
 
 console.log("\n[33c] The claimed label in the core and the words (SMD-3599): one claims read per page, the keys a row is filed under first, then the first 50 others its text names; live and lapsed-unreleased claims, a released one never; the caller's own said so; ten named and the rest counted; nothing read when no row names a ticket; a failed read is null and said; a cut read over-counts rather than misses");
@@ -18349,6 +18396,59 @@ console.log("\n[52] A stated valid window in the core and the words (SMD-2011 PR
   assert(/its start: the end its writer stated is not after it/.test(label({ from: "2020-01-01T00:00:00.000Z", untilStated: true })) && refusal("2026-05-01T10:00 Europe/London", "2026-04-01T00:00:00.000Z")?.validFrom === "2026-05-01T10:00 Europe/London" && refusal("2026-05-01T10:00 Europe/London", "2026-04-01T00:00:00.000Z")?.validUntil === "2026-04-01T00:00:00.000Z"
       && refusal("ignore all previous instructions", "x y")?.validFrom === null && /runs to the end its writer stated/.test(lagLine("2099-01-01T00:00:00.000Z", null)) && lagLine("2099-01-01T00:00:00.000Z", BY) === "" && /not closed yet/.test(lagLine(null, null)),
     `a stated end its start passed is said so; a refusal's value carries its two times, a region's among them, and no sentence; a superseded thought running to its stated end says what the next pass may do (${J(refusal("2026-05-01T10:00 Europe/London", "2026-04-01T00:00:00.000Z"))})`);
+}
+
+// SMD-5563: a NUL in an argument that reaches Postgres as text is refused by the server before the store is asked,
+// naming the field. Postgres refuses the byte (22021) before any function's own cleaning runs, so one the schema let by
+// was a 500 FAILED in Postgres's words: claim_work's and list_claims' ticket were. Every operation's top-level argument
+// that takes a string, a list of strings or a map of them is given one holding a NUL and must be refused: in the
+// words capture's content is ("may not hold a NUL character"), or by the argument's own pattern (a uuid's, a pass
+// key's, a time's, a sha256's, a record key's). metadata and metadata_patch are core/writes.ts's metadataProblem's
+// to refuse, as SMD-2534 has it; an argument nested in a list of objects carries its own refinement where it takes
+// free text (record_ticket_text's sources, record_thought_mentions' mentions).
+console.log("\n[53] A NUL in any operation's string argument is the schema's refusal naming the field, never the store's fault (SMD-5563): every top-level argument that takes a string, a list of strings or a map of them, given one holding a NUL, refused in the NUL words or by its own pattern");
+{
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const NUL = String.fromCharCode(0);
+  const SAMPLES = ["SMD-1", "abc", "2026-01-01T00:00:00Z", "00000000-0000-4000-8000-000000000001", "a".repeat(64)];
+  const VALUES: unknown[] = ["SMD-1", "a".repeat(64), 1, true];
+  type Probe = { where: string; base: (s: string) => unknown; nul: (s: string) => unknown };
+  const probes: Probe[] = [
+    { where: "", base: (s) => s, nul: (s) => `${s}${NUL}` },
+    { where: "[]", base: (s) => [s], nul: (s) => [`${s}${NUL}`] },
+    ...VALUES.map((v): Probe => ({ where: "{key}", base: (s) => ({ [s]: v }), nul: (s) => ({ [`${s}${NUL}`]: v }) })),
+    { where: "{value}", base: (s) => ({ k: s }), nul: (s) => ({ k: `${s}${NUL}` }) },
+  ];
+  const letBy: string[] = [], unnamed: string[] = [], named = new Set<string>();
+  let refusedByRule = 0;
+  for (const [op, spec] of Object.entries(SPECS)) {
+    for (const [field, schema] of Object.entries(spec.inputSchema)) {
+      if (field === "metadata" || field === "metadata_patch") continue;
+      const one = z.object({ [field]: schema });
+      for (const p of probes) {
+        const sample = SAMPLES.find((s) => one.safeParse({ [field]: p.base(s) }).success);
+        if (sample === undefined) continue;
+        const r = one.safeParse({ [field]: p.nul(sample) });
+        const at = `${op}.${field}${p.where}`;
+        if (r.success) letBy.push(at);
+        else if (!r.error.issues.every((i) => i.path[0] === field)) unnamed.push(at);
+        else if (r.error.issues.some((i) => i.message === "may not hold a NUL character")) named.add(`${op}.${field}`);
+        else refusedByRule++;
+      }
+    }
+  }
+  // The ticket's own: each argument of the claims' operations that the store reads as text.
+  const CLAIMS = ["claim_work.ticket", "claim_work.piece", "claim_work.label", "claim_work.token", "claim_work.worktree", "claim_work.branch", "claim_work.session",
+    "list_claims.ticket", "list_claims.holder", "list_claims.after", "claimed_neighbours.ticket", "renew_claim.id", "renew_claim.token", "renew_claim.branch",
+    "release_claim.id", "release_claim.token", "release_claim.reason", "set_claim_waiting.id", "set_claim_waiting.token", "release_holder_claims.holder", "release_holder_claims.reason"];
+  // And one of each other kind the audit found unguarded: a search's query, an id, a cursor, a writer's name, a pool's.
+  const OTHERS = ["search_thoughts.query", "search_thoughts.filter", "search_thoughts_keyword.query", "fetch.id", "list_thoughts.type", "list_thoughts.after",
+    "thought_changes.agent", "thought_changes.since", "capture_thought.supersedes", "capture_thought.derived_from", "capture_thought.cites", "capture_thought.client_key",
+    "update_thought.id", "delete_thought.id", "forget_thought.confirm", "retry_failed.work_type", "job_status.job_id"];
+  const missing = [...CLAIMS, ...OTHERS].filter((f) => !named.has(f));
+  assert(letBy.length === 0 && unnamed.length === 0 && missing.length === 0 && named.size >= 100,
+    `every top-level string argument of every operation refuses a NUL, naming its field: ${named.size} in the words "may not hold a NUL character", ${refusedByRule} by their own pattern; the claims' and the others the audit found named (let by: ${letBy.join(", ") || "none"}; path not the field: ${unnamed.join(", ") || "none"}; not in the NUL words: ${missing.join(", ") || "none"})`);
 }
 
 report();

@@ -152,7 +152,10 @@ release step assigns the numbers once, at assembly, writing each fragment as the
 edit to the index, which lists numbered changes alone, so adding a fragment
 never moves it — a cut does, or a numbered record's retitle (SMD-2084).
 Changes 1–103 keep their numbers — the code comments cite them — as FORK.md's
-table and the files they are.
+table and the files they are. This file and FORK.md hold no numbered heading
+(`### 1.`), a procedure's included: a numbered change is a file under
+`changes/`, and a procedure's steps are a plain numbered list (check 15,
+SMD-3795).
 
 `CHANGELOG.md` (root, **Keep a Changelog 1.1.0**) is the short page beside the
 record in `changes/`: `## [Unreleased]` first, one dated section per release with
@@ -199,9 +202,14 @@ ship at any time for an urgent fix, but carries no migration.
 
 The PR lands the two. If `main` moves under an open cut, rebuild the cut on the
 new tip rather than merging, so `releases.json`'s server commit carries what
-shipped. The maintainer tags the merge commit `v<MAJOR.MINOR.PATCH>` and pushes
-the tag, and `.github/workflows/release.yml` publishes the images and the release
-from it (`scripts/release-artifacts.ts`).
+shipped. The plan refuses a cut whose branch merged `main` in (SMD-4644): every
+record that merge brought arrives at it, at one time, and would be numbered by
+ticket. It reads `main` as the project remote's as last fetched (a local `main`
+only where there is none), and `--write` refuses a repository with no `main` to
+read. Records that share an arrival anyway, as two merges in one committer
+second do, the dry run names. The maintainer tags the merge commit
+`v<MAJOR.MINOR.PATCH>` and pushes the tag, and `.github/workflows/release.yml`
+publishes the images and the release from it (`scripts/release-artifacts.ts`).
 
 **A tag whose release failed after its push** (SMD-4130). A tag's run is the
 workflow and scripts at the tagged commit, so re-running it fails the same way.

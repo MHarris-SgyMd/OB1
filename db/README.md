@@ -84,8 +84,17 @@ waits for nothing else to stop. Before it, two runs at once raced on the
 ledger's rows and the catalog's, and one failed at once on a duplicate key.
 What a run reads to decide on a write before it holds the lock, it reads again
 once it takes it, as another run may have made that write and let the lock go
-meanwhile. A `--dry-run` on an empty database still makes the empty ledger
-table, as it always has, and takes no lock: it applies nothing. Where 096 cannot
+meanwhile. A `--dry-run` takes no lock and writes nothing, the ledger
+included (SMD-2291): where there is no `schema_migrations` it takes every
+migration as pending and makes none, so a dry run against a database you are
+only inspecting leaves it as it was. It needs no `CREATE`. It needs `USAGE` on
+`public` and `SELECT` on the ledger where there is one, and a role without
+either is refused by name; `TEMP` on the database where 021 is pending (an
+empty database included), reported as the run's own refusal with its `GRANT`;
+and, for a plugin `OB1_PLUGINS` names, `SELECT` on `plugin_migrations` where
+there is one, which is not checked first, so a role without it fails on the
+read. What else it runs is the session's own — `SET lock_timeout`
+and its `search_path` — and goes with the connection. Where 096 cannot
 take PUBLIC's grant on `pg_stat_statements` back (this role does not own the
 views), each run tries again, and so takes the lock, warning or noting each time
 until the owner applies the file.
@@ -213,7 +222,14 @@ from what `ob1_config` records (006 would re-record it — run from a shell
 configured as the brain is, or change the record on purpose with `reembed.ts
 --switch-model`; `chunk_context` is re-recorded from the shell, which by 013's
 own definition is the update). The checks read the catalog and `ob1_config`
-under a 10 s lock timeout of their own. A plain run on a brain whose ledger
+under a 10 s lock timeout of their own. A lock not granted to a read before
+any of the run's transactions — those checks' of `ob1_config`, or a read of
+the ledger, a plain run's included, or a plain run's read of the plugins'
+ledger, `plugin_migrations`, before the core's files — is refused, exit 2, naming each session
+holding or waiting for an ACCESS EXCLUSIVE lock on the table (`pg_locks`,
+beside `pg_stat_activity`) and the `pg_terminate_backend` that ends it: end
+it, or let its transaction finish, and run again once the lock is released
+(SMD-2886). A plain run on a brain whose ledger
 is ahead of its schema, where 030 is pending, fails at 030 with what is missing and this command,
 rather than a bare "does not exist"; preflight's `edit signature`, `delete
 signature`, `vector models` and `atomic capture` remedies name it where the

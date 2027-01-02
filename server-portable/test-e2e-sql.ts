@@ -3725,6 +3725,25 @@ console.log("\n[16] Every write tool answers its typed result beside the text, a
     assert(r.isError && r.text.startsWith(lead) && r.sc?.code === code && r.sc?.retryable === false, `capture_thought refuses a bad shape as ${code}, final, in the words it always had (${r.text.slice(0, 60)})`);
     holds(`capture_thought's ${code}`, r);
   }
+  // A malformed derived_from entry among valid ones is named by its position (SMD-2470), to a write key and a capture
+  // key alike — a shape says nothing of whether a thought exists — so the session hook drops it alone and keeps the
+  // valid sources, where a refusal naming no position cost it the whole list.
+  {
+    const other = (await result("capture_thought", { content: `${marker}: a second source for SMD-2470` })).sc?.id as string;
+    const mixed = { content: `${marker} smd2470 a malformed source among valid ones`, derived_from: [capId, "nope", other] };
+    const byWriter = await result("capture_thought", mixed);
+    const byCapture = replyOf(await client.rpc("tools/call", { name: "capture_thought", arguments: mixed }, { key: CAPTURE_KEY }));
+    for (const [who, r] of [["a write key", byWriter], ["a capture key", byCapture]] as const) {
+      assert(r.isError && r.sc?.code === "REFUSED_DERIVED_FROM_SHAPE" && r.sc?.retryable === false && JSON.stringify(r.sc?.positions) === "[1]"
+          && r.text.includes('not "nope" (derived_from[1]).') && !/derived_from\[[02]\]/.test(r.text),
+        `${who}'s derived_from [valid, "nope", valid] is refused REFUSED_DERIVED_FROM_SHAPE with positions [1], the text naming derived_from[1] alone (${JSON.stringify(r.sc?.positions)}; ${r.text.slice(0, 160)})`);
+      holds(`capture_thought's REFUSED_DERIVED_FROM_SHAPE by position, to ${who}`, r);
+    }
+    // Every malformed entry, not the first alone: the hook drops them all in one retry.
+    const two = await result("capture_thought", { ...mixed, derived_from: [capId, "nope", other, "nah", "nor-this"] });
+    assert(two.isError && JSON.stringify(two.sc?.positions) === "[1,3,4]" && two.text.endsWith('not "nope" (derived_from[1]), nor what derived_from[3] and derived_from[4] hold.'),
+      `every malformed entry's position is named, in the value and the text (${JSON.stringify(two.sc?.positions)}; ${two.text.slice(-100)})`);
+  }
 
   // A fault in capture: the store does not answer as itself (here a function
   // the write needs is gone). The verdict is STORE_UNAVAILABLE, retryable —
@@ -3927,16 +3946,18 @@ console.log("\n[18] The serving entry wires the durable job store when it first 
       if (!answered) await Bun.sleep(100);
     }
     assert(answered, "the entry answers a keyless /health, which builds no store");
-    while (status === "running" && Date.now() < deadline) {
-      status = (await sql`SELECT status FROM jobs WHERE id = ${jobId}::uuid`)[0]?.status;
-      if (status === "running") await Bun.sleep(100);
-    }
+    // A job's status until it leaves `running` or the deadline passes, read at least once: a start that never answered
+    // spends the whole deadline, and a row must not say `running` of a job it never read (SMD-3301).
+    const settled = async (id: string): Promise<string> => {
+      for (;;) {
+        const s = String((await sql`SELECT status FROM jobs WHERE id = ${id}::uuid`)[0]?.status);
+        if (s !== "running" || Date.now() >= deadline) return s;
+        await Bun.sleep(100);
+      }
+    };
+    status = await settled(jobId);
     assert(status === "lost", `the retired MCP server's job (door open-brain) is reconciled to lost at start-up, before any keyed request (${status})`);
-    let own = "running";
-    while (own === "running" && Date.now() < deadline) {
-      own = (await sql`SELECT status FROM jobs WHERE id = ${apiJob}::uuid`)[0]?.status;
-      if (own === "running") await Bun.sleep(100);
-    }
+    const own = await settled(apiJob);
     const [{ status: other }] = await sql`SELECT status FROM jobs WHERE id = ${otherJob}::uuid`;
     assert(own === "lost" && other === "running", `…and the REST core's own prior one, while a door it does not name is left alone (${own}, ${other})`);
   } finally {
