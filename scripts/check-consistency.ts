@@ -4783,7 +4783,7 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
   for (const [where, text] of [[FRONT_DOOR, frontText], [FORK_RECORD, forkText]] as const) {
     // Every numbered heading, a procedure's step too (decided 2027-01-01, SMD-3795): the one rule needs no guess at
     // whether a heading's words look like a change's record.
-    for (const h of numberedHeadings(text)) at(`${where}:${h.line}`, "section-in-fork", `carries the numbered heading \`${h.heading}\` — a numbered change is a file under ${CHANGES_DIR}/ (${CHANGES_DIR}/${h.n.padStart(3, "0")}-<slug>.md, which ${INDEX_FILE} lists), not a section here, and a procedure's steps are a plain numbered list (\`${h.n}. ${h.words || "<step>"}\`), not headings`);
+    for (const h of numberedHeadings(text)) at(`${where}:${h.line}`, "section-in-fork", `carries the numbered heading \`${h.heading}\` — a numbered change is a file under ${CHANGES_DIR}/, which ${INDEX_FILE} lists, not a section here, and a procedure's steps are a plain numbered list (\`${h.n}. ${h.words || "<step>"}\`), not headings`);
     // A second index here would go stale unseen, its links relative to changes/ (a merge
     // of a branch whose changes-index.ts still wrote FORK.md could keep one).
     if (text.includes(INDEX_START) || text.includes(INDEX_END)) at(where, "index-elsewhere", `carries the changes index's markers — the index is ${INDEX_FILE}'s alone; delete the block here`);
@@ -4879,6 +4879,9 @@ const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   ["a numbered heading with a tab after its #s in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "###\t19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
   ["a numbered heading with spaces after its #s and a tab after its dot in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "##   19.\tLeft behind\n", ceilings: {} }; }, ["section-in-fork"]],
   ["a procedure's numbered heading in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "## Restoring\n\n### 1. Stop the stack\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading that ends at its dot in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "### 19.\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading after a fence whose closer is set in three spaces, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "```sh\n# 1. fetch\n   ```\n\n### 19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading in a fence, after a line of its backticks with a word after them, which closes none, in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "```\n# 1. fetch\n```sh\n### 19. Quoted\n```\n", ceilings: {} }; }, []],
   ["a leading zero in the heading", () => { const en = LAYOUT_ENTRIES(["018-a-thing.md", "# 018. A thing\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["heading"]],
   ["a stray file of another extension", () => { const en = LAYOUT_ENTRIES(CH(18), ["notes.txt", "x"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
   ["a directory (or symlink, or pipe) under changes/", () => { const en = LAYOUT_ENTRIES(CH(18), ["drafts", null]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
@@ -4991,11 +4994,12 @@ function checkForkLayout() {
   ];
   if (JSON.stringify([...said].sort()) !== JSON.stringify([...mustSay].sort())) fail(SELF, `check 15's refusals of four faulty fragments are ${JSON.stringify(said)}, expected ${JSON.stringify(mustSay)} (its own probe)`);
   // What the refusal of a numbered heading says, whole: a procedure's step is refused as a change's record is, and
-  // each is told where it belongs (decided 2027-01-01, SMD-3795).
-  const headingSaid = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18)), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "# MAINTAINING.md\n\n### 1. Stop the stack\n", forkText: "# FORK.md\n\n## 19. A thing — a consequence (SMD-1) ##\n", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
+  // each is told where it belongs (decided 2027-01-01, SMD-3795). No file is named by the number: 1–17 can have none.
+  const headingSaid = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18)), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "# MAINTAINING.md\n\n### 1. Stop the stack\n\n### 2.\n", forkText: "# FORK.md\n\n## 19. A thing — a consequence (SMD-1) ##\n", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
   const headingMustSay = [
-    "MAINTAINING.md:3 carries the numbered heading `### 1. Stop the stack` — a numbered change is a file under changes/ (changes/001-<slug>.md, which changes/README.md lists), not a section here, and a procedure's steps are a plain numbered list (`1. Stop the stack`), not headings",
-    "FORK.md:3 carries the numbered heading `## 19. A thing — a consequence (SMD-1) ##` — a numbered change is a file under changes/ (changes/019-<slug>.md, which changes/README.md lists), not a section here, and a procedure's steps are a plain numbered list (`19. A thing — a consequence (SMD-1)`), not headings",
+    "MAINTAINING.md:3 carries the numbered heading `### 1. Stop the stack` — a numbered change is a file under changes/, which changes/README.md lists, not a section here, and a procedure's steps are a plain numbered list (`1. Stop the stack`), not headings",
+    "MAINTAINING.md:5 carries the numbered heading `### 2.` — a numbered change is a file under changes/, which changes/README.md lists, not a section here, and a procedure's steps are a plain numbered list (`2. <step>`), not headings",
+    "FORK.md:3 carries the numbered heading `## 19. A thing — a consequence (SMD-1) ##` — a numbered change is a file under changes/, which changes/README.md lists, not a section here, and a procedure's steps are a plain numbered list (`19. A thing — a consequence (SMD-1)`), not headings",
   ];
   if (JSON.stringify(headingSaid) !== JSON.stringify(headingMustSay)) fail(SELF, `check 15's refusals of a procedure's numbered heading and a change's are ${JSON.stringify(headingSaid)}, expected ${JSON.stringify(headingMustSay)} (its own probe, SMD-3795)`);
   const ruleInWords = "smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes, a letter first, as pr-3c-2; no number with a leading zero";
@@ -13946,7 +13950,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
-  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 60 }, name: { why: KEPT.SELF, lines: 2 } }],
+  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 62 }, name: { why: KEPT.SELF, lines: 2 } }],
   ["scripts/ci-step-times.ts", { fork: { why: KEPT.SENSE, lines: 2 } }],
   ["scripts/fragments.ts", { fork: [{ why: KEPT.HISTORY, lines: 8 }, { why: KEPT.IDENT, lines: 5 }] }],
   ["scripts/mechanism-yield.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
