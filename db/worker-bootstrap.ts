@@ -19,7 +19,7 @@
  * caller's writer, and run the statements the caller hands them.
  */
 
-import { describeEgress, refusesEverything, type EgressPolicy, type EgressUnit } from "../server-portable/egress.ts";
+import { describeEgress, hostOf, refusesEverything, type EgressPolicy, type EgressUnit } from "../server-portable/egress.ts";
 import { isRedirect, ProviderError, providerDown, refuseRedirect, refusesLength, type ProviderEndpoint } from "../server-portable/embed.ts";
 import { DecisionRefused, jevInfo, type JevConfig } from "../server-portable/jev.ts";
 import { modelCall } from "../server-portable/model-call.ts";
@@ -291,6 +291,59 @@ export function classifyError(e: unknown, opts: { maxTokensFatal?: boolean } = {
   if (status !== undefined && status >= 400 && status < 500) return "fatal";
   if (/ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENOTFOUND|fetch failed|Unable to connect|socket/i.test(msg)) return "transient";
   return "thought";
+}
+
+/** The host a provider's base URL names, its query and fragment cut first (a query may hold a key). */
+export function providerHost(base: string): string {
+  return hostOf(base.replace(/[?#].*$/, ""));
+}
+
+/**
+ * A provider's failure in words this code owns (SMD-5544): the host `base` names, and the status it answered or the
+ * runtime's code. Never the provider's own words (an error body may echo the prompt, a thought, or the Authorization
+ * header) nor the URL (a base's query may hold a key, and Telegram's path holds its bot token): an allowlist, not a
+ * mask. The one allowlist: withProviderRetry's lines say it, and lint-sweep.ts's providerReason adds its hints to it.
+ */
+export function providerFailure(e: unknown, base: string): string {
+  const host = providerHost(base);
+  if (e instanceof ProviderError) {
+    if (e.kind === "http") return `${host} answered ${e.status ?? "with an error"}`;
+    if (e.kind === "timeout") return `${host} did not answer in time`;
+    if (e.kind === "body") return `${host}'s answer could not be read`;
+    return `the egress gate refused the call to ${host}`;
+  }
+  // A caller's own error for a status (weekly-digest's Telegram call throws one, its message holding the body).
+  const status = (e as { status?: unknown })?.status;
+  if (typeof status === "number") return `${host} answered ${status}`;
+  const code = (e as { code?: unknown })?.code;
+  return typeof code === "string" && /^[A-Za-z_]{2,40}$/.test(code) ? `${host}: ${code}` : `${host}: the request failed`;
+}
+
+/**
+ * Retry a provider call while its failure is transient (classifyError: a 429, a 5xx, a connection's), after each of
+ * `pauses`, then throw the last failure as it came; any other failure is thrown at once. bio-profile.ts's,
+ * metadata-norm.ts's and weekly-digest.ts's one retry, each a copy of it before SMD-5544. Each retry says a line through
+ * `say` (stderr by default) in providerFailure's words for `base`, the endpoint `fn` calls. `pauses` defaults to
+ * TRANSIENT_PAUSES_MS itself and is read as the retry runs, not copied when this module loads, so a suite that splices
+ * that array in place cuts the pauses short (test-live.ts does).
+ */
+export async function withProviderRetry<T>(
+  label: string,
+  base: string,
+  fn: () => Promise<T>,
+  pauses: readonly number[] = TRANSIENT_PAUSES_MS,
+  say: (line: string) => void = (line) => console.error(line),
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (classifyError(e) !== "transient" || attempt >= pauses.length) throw e;
+      const pause = pauses[attempt];
+      say(`  ${label}: transient failure (${providerFailure(e, base)}); retrying in ${pause / 1000}s`);
+      await Bun.sleep(pause);
+    }
+  }
 }
 
 // ── Outages (SMD-2599) ───────────────────────────────────────────────────────
