@@ -439,9 +439,6 @@ jobs:
       # gate on a real bare repo and branch (a clean branch, and each kind of bad
       # branch, diff, secret and work), with stubbed commitlint and secret
       # scanners. The run orchestration that makes a real branch is cut 2b-2.
-      # SMD-5655 PR 1: a round's base merge, the gate told of it, remade under
-      # its rule in a git directory of the gate's own, which a bare
-      # repository's info/attributes can't steer.
       - name: The agent runner's record and gate
         run: bun scripts/agent-runner/gate-check.ts --self-check
       # SMD-4087 cut 2b-2a: the brief and the per-run clone on fixtures — the
@@ -596,10 +593,7 @@ jobs:
       # runner's, refusing swapped or extra parents, another tree, author or
       # committer, a signature or other extra header, and another message;
       # and the rounds a published run's record keeps, as the rework rule
-      # reads them. SMD-5655 PR 1: the rule's merge of a conflict (main's side
-      # winning each conflicted hunk), its bounds, its loss and the generated
-      # files, held to the repository's rest-client/generate.ts. No key, no
-      # network.
+      # reads them. No key, no network.
       - name: The agent runner's rework round base
         run: bun scripts/agent-runner/round-check.ts --self-check
       # SMD-5327 PR 2b-2: the model's text of review feedback, built from
