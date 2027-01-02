@@ -371,6 +371,41 @@ console.log("\n[7] initialize");
   assert(bothTokens.status === 200 && (await mcpBody(bothTokens))?.result != null, `Accept: both tokens → 200 with a result (${bothTokens.status})`);
 }
 
+/**
+ * The entry's word and bounds for listen streams (mcp-server/listen-streams.ts, which the entry's createListenStreams()
+ * reads), loaded by a path read at run time, as test-support.ts loads the stack, so this file's typecheck does not
+ * reach mcp-server. [7a] and [11b] hold the server under test to them (SMD-5491).
+ */
+const listenWords = async () => {
+  const at = "../mcp-server/listen-streams.ts";
+  return (await import(at)) as { HOLD_LISTEN_STREAMS: boolean; LISTEN_STREAMS_MAX: number; LISTEN_STREAMS_PER_CALLER: number };
+};
+
+console.log("\n[7a] The server under test holds listen streams as the entry does: server/discover says tools.listChanged as the entry's word does (SMD-5491; keyed /health's view of them is [11b]'s)");
+{
+  // test-mcp.ts holds the word true and the shipped entry saying it; this holds the server every suite here drives
+  // saying the same, which it did not from SMD-4347's PR 2b-2 until SMD-5491. A keyed /health here would ask the
+  // authorization server's probe, which [11b] holds no request before it asks: its row on the streams is there.
+  const { HOLD_LISTEN_STREAMS } = await listenWords();
+  // server/discover, as a 2026-07-28 client sends it (the envelope in params._meta, the revision and the method as headers).
+  const MODERN = "2026-07-28";
+  const envelope = { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientInfo": { name: "portable-test", version: "0.0.1" }, "io.modelcontextprotocol/clientCapabilities": {} };
+  const discover = await fetch(BASE, {
+    method: "POST",
+    headers: { ...AUTH, "mcp-protocol-version": MODERN, "mcp-method": "server/discover" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: { _meta: envelope } }),
+  });
+  const found = (await mcpBody(discover))?.result as { supportedVersions?: unknown; capabilities?: { tools?: { listChanged?: unknown } } } | undefined;
+  const listChanged = found?.capabilities?.tools?.listChanged;
+  const notHeld = unheld({
+    "a 200 at 2026-07-28": discover.status === 200 && JSON.stringify(found?.supportedVersions) === JSON.stringify([MODERN]),
+    "the entry's word (HOLD_LISTEN_STREAMS)": typeof listChanged === "boolean" && listChanged === HOLD_LISTEN_STREAMS,
+    "true, as the entry ships": listChanged === true,
+  });
+  assert(notHeld.length === 0,
+    `server/discover: the server under test (mcp-server/stack.ts) says tools.listChanged true, as the entry's word says, so a client opens a listen stream here as it does at the entry (${notHeld.join(", ") || "all held"}: ${discover.status}; listChanged ${JSON.stringify(listChanged)}, the entry's word ${HOLD_LISTEN_STREAMS})`);
+}
+
 console.log("\n[8] Per-request isolation — a fresh McpServer each time");
 {
   for (const n of [1, 2]) {
@@ -760,6 +795,14 @@ console.log("\n[11b] At the public origin, configured (SMD-2382): the document a
   const viewOf = async () => ((await (await fetch(`${BASE}/health`, { headers: { "x-brain-key": KEY } })).json()) as View).oauth;
   const upView = await viewOf();
   assert(upView?.configured === true && upView?.origin === PUBLIC_ORIGIN && upView?.advertised === true, `the keyed /health names the edge: configured, its origin, advertised (${JSON.stringify(upView)})`);
+  // …and, beside it, the listen streams' view, as the entry's keyed /health gives it (SMD-5491): none open, under the
+  // entry's bounds, no caller, and its pass's view (nothing answered yet, no request unanswered), which the pass the
+  // stack makes as the entry does gives. Here and not in [7a]: a keyed /health asks the probe, as this section counts.
+  const { LISTEN_STREAMS_MAX, LISTEN_STREAMS_PER_CALLER } = await listenWords();
+  const listenView = ((await (await fetch(`${BASE}/health`, { headers: { "x-brain-key": KEY } })).json()) as { listen?: unknown }).listen;
+  const listenWant = { open: 0, max: LISTEN_STREAMS_MAX, perCaller: LISTEN_STREAMS_PER_CALLER, callers: [], pass: { answered: null, unanswered_since: null } };
+  assert(JSON.stringify(listenView) === JSON.stringify(listenWant),
+    `…and its listen streams as the entry's keyed /health shows them: none open, the bounds ${LISTEN_STREAMS_MAX} and ${LISTEN_STREAMS_PER_CALLER}, and its pass's view (${JSON.stringify(listenView)})`);
   authUp = false;
   const downView = await viewOf();
   assert(downView?.configured === true && downView?.origin === PUBLIC_ORIGIN && downView?.advertised === false, `…and not advertised while the authorization server is down (${JSON.stringify(downView)})`);
