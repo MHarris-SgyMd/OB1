@@ -6918,8 +6918,9 @@ where `status` names it with what is failing now.
   time. The backup is failing while its last failure (a failed step, or a run
   stopped on something unforeseen) is no older than the last backup taken (a
   dump and its copy, or a copy owed uploaded); the restore test, where one is
-  set up, while its last result is a failure. A test stopped by a signal or
-  killed is no failure. So a run at login that skips the dump (`--if-due`),
+  set up, while its last failure is no older than its last pass. A test
+  stopped by a signal or killed changes neither, so a failure before it
+  stands. So a run at login that skips the dump (`--if-due`),
   or a `restore-test` by hand, closes no item while the backup's failure
   stands, and nothing closes one while a test's failure stands, until a test
   passes. Every run that exits 0 asks again, so a close the brain didn't take

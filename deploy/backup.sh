@@ -18,7 +18,8 @@
 #   --backups DIR       the backups directory (default $XDG_DATA_HOME/open-brain/backups, or under ~/.local/share).
 #                       This job's files are DIR/nightly/<project>-nightly-<UTC time>.dump, DIR/nightly/<project>.status
 #                       and its own dot-files there; nothing else in DIR/nightly or DIR is read, renamed or removed
-#   --config PATH       the settings: the off-machine copy's, the restore test's and the brain's item's (default $XDG_CONFIG_HOME/open-brain/backup.conf, or under
+#   --config PATH       the settings: the off-machine copy's, the restore test's and the brain's item's (default
+#                       $XDG_CONFIG_HOME/open-brain/backup.conf, or under
 #                       ~/.config). Read line by line as KEY=value, never run. See "The settings file" below
 #   --local-only        keep the dump on this machine alone, and don't count a missing off-machine copy as stale.
 #                       For a brain whose operator copies the directory off the machine some other way
@@ -70,7 +71,8 @@
 #      uploaded late, carries none.
 #   7. Where the settings name the age private key (AGE_IDENTITY_KEYCHAIN or AGE_IDENTITY_FILE) and no restore test has
 #      passed in 30 days, or the last test failed, runs the restore test (below). A test that failed is tried again a
-#      day later, whatever the last pass's age, not at every login. Its failure warns and exits 1; the backup itself is recorded as good first.
+#      day later, whatever the last pass's age, not at every login (one stopped by a signal, or killed, is no failure).
+#      Its failure warns and exits 1; the backup itself is recorded as good first.
 #   8. Checks staleness: where the newest good dump, or (unless --local-only) the newest off-machine copy, is older
 #      than --stale-hours, or none was ever made, it raises the warning and exits 1. So it does where the restore test
 #      is set up and none has passed in 35 days. A time in the status file that is no plain number, or is in the
@@ -141,7 +143,8 @@
 # is failing or stale, by the status file, whatever the brain heard: the backup fails while its last failure (a
 # failed step, or a run stopped unforeseen: backup_failed_at) is no older than the last backup taken (a dump and its
 # copy, the copy not counted under --local-only, or an owed copy uploaded: backup_ok_at); the restore test, where one
-# is set up, while its last record is a failure (a test stopped by a signal, or killed, is none). Every such run asks
+# is set up, while its last failure (test_failed_at) is no older than its last pass (a test stopped by a signal, or
+# killed, records neither, so a failure before it stands). Every such run asks
 # again, so a close the brain didn't take is taken by the next. The brain down, a refused key or an answer it can't
 # read is said in the log and changes nothing else: the notification is the warning, and the next run tries again. A
 # run stopped by a signal, one that can't take the lock, and one whose own directory can't be made or written (a full
@@ -308,7 +311,9 @@ STATUS_TMP=""
 
 # The status file: KEY=value lines, read with sed and never run. Only this job writes it, whole, in one write to a
 # file of its own renamed into place, holding the project's lock. A write that fails leaves the file as it was.
-status_get() { [ -f "$STATUS" ] || return 0; sed -n "s/^$1=//p" "$STATUS" | tail -n 1; }
+# Read under the C locale: a tool's error text recorded there can hold bytes that are no UTF-8, which a UTF-8 sed
+# refuses.
+status_get() { [ -f "$STATUS" ] || return 0; LC_ALL=C sed -n "s/^$1=//p" "$STATUS" | tail -n 1; }
 status_put() {  # status_put KEY=value… : the file with those keys replaced; 1 where it could not be written
   local k line keep out=""
   # A file there that can't be read is left as it is: rewritten from nothing it would lose the last good dump.
@@ -349,7 +354,7 @@ ago() {  # ago EPOCH: "N hours old", or that no age can be read
 # that is not there or can't be read.
 confv() {
   [ -n "$CONFIG" ] && [ -f "$CONFIG" ] && [ -r "$CONFIG" ] || return 0
-  sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//'
+  LC_ALL=C sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//'
 }
 # Whether the settings name the age private key, so the restore test is set up: read as the test reads them. Never
 # under --local-only.
@@ -357,22 +362,41 @@ identity_set() {
   [ "$LOCAL_ONLY" = 0 ] || return 1
   [ -n "$(confv AGE_IDENTITY_KEYCHAIN)" ] || [ -n "$(confv AGE_IDENTITY_FILE)" ]
 }
-# brain_set: whether the settings name a brain at all (any of its three settings); brain_whole: a URL and a key. Here,
-# before `status`, which asks them.
+# brain_set: whether the settings name a brain at all (any of its three settings). Here, before `status`, which asks it
+# and the rest below.
 brain_set() { [ -n "$(confv BRAIN_URL)$(confv BRAIN_KEY_KEYCHAIN)$(confv BRAIN_KEY_FILE)" ]; }
-brain_whole() { [ -n "$(confv BRAIN_URL)" ] && [ -n "$(confv BRAIN_KEY_KEYCHAIN)$(confv BRAIN_KEY_FILE)" ]; }
+# brain_settings_why: what is wrong with the brain's settings, or nothing: everything brain_ready checks short of
+# reading the key.
+brain_settings_why() {
+  local url svc file
+  url="$(confv BRAIN_URL)"; svc="$(confv BRAIN_KEY_KEYCHAIN)"; file="$(confv BRAIN_KEY_FILE)"
+  if [ -z "$url" ]; then printf "the settings name a brain's key but no BRAIN_URL"
+  elif [[ ! "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?$ ]] && [[ ! "$url" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?$ ]]; then
+    printf "the settings' BRAIN_URL must be an https:// URL (or http:// on 127.0.0.1 or localhost)"
+  elif [ -n "$svc" ] && [ -n "$file" ]; then printf 'the settings name both BRAIN_KEY_KEYCHAIN and BRAIN_KEY_FILE: keep one'
+  elif [ -z "$svc$file" ]; then printf 'the settings name BRAIN_URL but neither BRAIN_KEY_KEYCHAIN nor BRAIN_KEY_FILE'
+  elif [ -n "$svc" ] && [[ ! "$svc" =~ ^[A-Za-z0-9._-]+$ ]]; then printf "the settings' BRAIN_KEY_KEYCHAIN is no service name"
+  elif ! command -v curl >/dev/null 2>&1; then printf 'curl is not on PATH'
+  elif ! perl -MJSON::PP -MEncode -e 1 >/dev/null 2>&1; then printf "perl's JSON::PP is not installed (perl-JSON-PP on Fedora)"
+  fi
+}
 # brain_failing: what is failing now, by the status file, in words; nothing when nothing is. The backup, while its last
 # failure (backup_failed_at: a failed step, or a run stopped unforeseen) is no older than the last backup taken
-# (backup_ok_at: a dump and its copy, or an owed copy uploaded); the restore test, where one is set up, while its last
-# record is a failure. A test stopped by a signal, or killed, is no failure: it was the operator's or the machine's.
+# (backup_ok_at: a dump and its copy, or an owed copy uploaded); the restore test, where one is set up, while
+# test_failing.
 brain_failing() {
   local f="" bad ok
   bad="$(tval backup_failed_at)"; ok="$(tval backup_ok_at)"
   if [ -n "$bad" ] && { [ -z "$ok" ] || [ "$bad" -ge "$ok" ]; }; then f="the backup"; fi
-  if identity_set; then
-    case "$(status_get restore_test)" in "failed: stopped by a signal"*) ;; failed*) f="${f:+$f and }the restore test" ;; esac
-  fi
+  if identity_set && test_failing; then f="${f:+$f and }the restore test"; fi
   printf '%s' "$f"
+}
+# test_failing: the restore test's last failure (test_failed_at: a failed test, or one stopped unforeseen) is no older
+# than its last pass. A test stopped by a signal, or killed, records neither, so a failure before it stands.
+test_failing() {
+  local bad ok
+  bad="$(tval test_failed_at)"; ok="$(tval restore_test_ok_at)"
+  [ -n "$bad" ] && { [ -z "$ok" ] || [ "$bad" -ge "$ok" ]; }
 }
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
@@ -427,10 +451,10 @@ if [ "$CMD" = status ]; then
     elif [ -n "$r" ] && ! identity_set; then echo "  the restore test is no longer set up${CONFIG:+ in $CONFIG}: no monthly test runs"
     fi
     i="$(status_get item)"
-    if [ -n "$i" ] && brain_whole; then
+    if [ -n "$i" ] && brain_set && [ -z "$(brain_settings_why)" ]; then
       f="$(brain_failing)"
       echo "the brain's item: $i, opened by a run that warned; failing now: ${f:-nothing}. A run that exits 0 with nothing failing or stale closes it"
-    elif [ -n "$i" ] && brain_set; then echo "the brain's item: $i, opened by a run that warned; the settings name the brain only in part (a URL and a key), so no run closes it until they are whole"
+    elif [ -n "$i" ] && brain_set; then echo "the brain's item: $i, opened by a run that warned; $(brain_settings_why), so no run closes it until the settings are put right"
     elif [ -n "$i" ]; then echo "the brain's item: $i, opened by a run that warned; the settings no longer name the brain, so no run closes it: close it there by hand"
     fi
   fi
@@ -594,7 +618,7 @@ cleanup() {
   # A test that stopped on a signal or anything unforeseen, still recorded as started, is recorded as failed.
   if [ "$RT" = 1 ] && [ "$LOCKED" = 1 ] && [ "$RT_STARTED" = 1 ] && [ "$(status_get restore_test 2>/dev/null)" = started ]; then
     if [ -n "$SIGNALLED" ]; then status_put "restore_test=failed: stopped by a signal (exit $rc)" 2>/dev/null
-    else status_put "restore_test=failed: stopped unexpectedly (exit $rc): the log says where" 2>/dev/null
+    else status_put "restore_test=failed: stopped unexpectedly (exit $rc): the log says where" "test_failed_at=$(date -u +%s)" 2>/dev/null
     fi
   fi
   # A backup's run stopped unforeseen is recorded as failed, as a failed step is.
@@ -607,6 +631,9 @@ cleanup() {
     STEP_TIMEOUT=20
     { run_bg "$RUNTIME" rm -f -v "$RT_CONTAINER" >/dev/null || say "the scratch postgres $RT_CONTAINER was not removed ($(why)): the next run removes it"; } 2>/dev/null
   fi
+  [ -z "$TMP_DUMP" ] || rm -f "$TMP_DUMP"
+  [ -z "$TMP_ENC" ] || rm -f "$TMP_ENC"
+  [ -z "$STATUS_TMP" ] || rm -f "$STATUS_TMP"
   # The brain's item, last of what waits: a run that warned holding the lock opens one, a run that exits 0 with nothing
   # failing or stale closes it. curl stops itself at 20 s; security, under this trap's ignored TERM, is killed at 40. A run
   # stopped by a signal neither warned nor exits 0, so it changes nothing. WORK is made only once the lock is held.
@@ -617,9 +644,6 @@ cleanup() {
     fi
     rm -f "$WORK/brain.curl" "$WORK/brainkey"
   fi
-  [ -z "$TMP_DUMP" ] || rm -f "$TMP_DUMP"
-  [ -z "$TMP_ENC" ] || rm -f "$TMP_ENC"
-  [ -z "$STATUS_TMP" ] || rm -f "$STATUS_TMP"
   [ -z "$WORK" ] || rm -rf "$WORK"
   # A command that ignores TERM is killed a second on.
   if [ -n "$child" ] && kill -0 "$child" 2>/dev/null; then sleep 1 9>&-; kill -KILL "$child" 2>/dev/null; fi
@@ -636,9 +660,9 @@ fail() {
   # The status file is written only under the lock. A restore test's failure is the test's: the backup's own record
   # stands.
   if [ "$LOCKED" = 1 ]; then
-    if [ "$RT" = 1 ] && [ "$RT_STARTED" = 1 ]; then status_put "restore_test=failed: $1" "restore_test_at=$(date -u +%s)" 2>/dev/null || true
+    if [ "$RT" = 1 ] && [ "$RT_STARTED" = 1 ]; then status_put "restore_test=failed: $1" "restore_test_at=$(date -u +%s)" "test_failed_at=$(date -u +%s)" 2>/dev/null || true
     # A failure before this test recorded its start names no copy: the last test's is not this one's.
-    elif [ "$RT" = 1 ]; then status_put "restore_test=failed: $1" "restore_test_at=$(date -u +%s)" "restore_test_copy=" "restore_test_counts=" "restore_test_searches=" 2>/dev/null || true
+    elif [ "$RT" = 1 ]; then status_put "restore_test=failed: $1" "restore_test_at=$(date -u +%s)" "test_failed_at=$(date -u +%s)" "restore_test_copy=" "restore_test_counts=" "restore_test_searches=" 2>/dev/null || true
     else status_put "last_run=failed: $1" "last_run_at=$(date -u +%s)" "backup_failed_at=$(date -u +%s)" 2>/dev/null || true
     fi
   fi
@@ -683,7 +707,7 @@ run_bg() {
 why() {
   local l=""
   if [ "$TIMED" = 1 ]; then printf 'it ran past --step-timeout, %s s, and was stopped' "$STEP_TIMEOUT"; return 0; fi
-  [ ! -s "$WORK/err" ] || l="$(tail -c 4096 "$WORK/err" | tr -d '\r' | sed -e '/^[[:space:]]*$/d' -e '/^age: report unexpected or unhelpful errors/d' | tail -n 1 | cut -c 1-300)"
+  [ ! -s "$WORK/err" ] || l="$(tail -c 4096 "$WORK/err" | LC_ALL=C tr -d '\r' | LC_ALL=C sed -e '/^[[:space:]]*$/d' -e '/^age: report unexpected or unhelpful errors/d' | tail -n 1 | LC_ALL=C cut -c 1-300)"
   printf '%s' "${l:-it said nothing}"
 }
 
@@ -694,18 +718,11 @@ why() {
 brain_ready() {
   local url svc file key="" w=""
   url="$(confv BRAIN_URL)"; svc="$(confv BRAIN_KEY_KEYCHAIN)"; file="$(confv BRAIN_KEY_FILE)"
-  if [ -z "$url" ]; then w="the settings name a brain's key but no BRAIN_URL"
-  elif [[ ! "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?$ ]] && [[ ! "$url" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?$ ]]; then
-    w="the settings' BRAIN_URL must be an https:// URL (or http:// on 127.0.0.1 or localhost)"
-  elif [ -n "$svc" ] && [ -n "$file" ]; then w="the settings name both BRAIN_KEY_KEYCHAIN and BRAIN_KEY_FILE: keep one"
-  elif [ -z "$svc$file" ]; then w="the settings name BRAIN_URL but neither BRAIN_KEY_KEYCHAIN nor BRAIN_KEY_FILE"
-  elif ! command -v curl >/dev/null 2>&1; then w="curl is not on PATH"
-  elif ! perl -MJSON::PP -e 1 >/dev/null 2>&1; then w="perl's JSON::PP is not installed (perl-JSON-PP on Fedora)"
+  w="$(brain_settings_why)"
+  if [ -n "$w" ]; then :
   elif [ -n "$svc" ]; then
-    if [[ ! "$svc" =~ ^[A-Za-z0-9._-]+$ ]]; then w="the settings' BRAIN_KEY_KEYCHAIN is no service name"
-    elif ! run_bg security find-generic-password -s "$svc" -a brain -w > "$WORK/brainkey"; then
-      w="the Keychain holds no item with service $svc and account brain, or would not hand it over ($(why))"
-    else IFS= read -r key < "$WORK/brainkey" || true
+    if run_bg security find-generic-password -s "$svc" -a brain -w > "$WORK/brainkey"; then IFS= read -r key < "$WORK/brainkey" || true
+    else w="the Keychain holds no item with service $svc and account brain, or would not hand it over ($(why))"
     fi
     rm -f "$WORK/brainkey"
   else
@@ -756,8 +773,9 @@ brain_why() {
 }
 # brain_cmd: the status command as this job runs it, each path absolute and quoted under the C locale (so a character
 # the brain's text cleaning would change is written as an escape), so it can be pasted.
-# A subshell that sets LC_ALL: bash 3.2's printf keeps the shell's own locale under a one-command LC_ALL=C.
-brain_q() ( LC_ALL=C; printf '%q' "$1" )
+# Quoted as $'…' with every byte but letters, digits and / . _ - written \xHH, so the brain's text cleaning (which folds
+# runs of white space and changes a no-break space) leaves it as it was; plain where nothing needs it.
+brain_q() { perl -e 'my $s = shift; if ($s =~ m{\A[A-Za-z0-9/._-]+\z}) { print $s } else { $s =~ s{([^A-Za-z0-9/._-])}{sprintf("\\x%02x", ord $1)}ge; print "\$\x27$s\x27" }' "$1"; }
 brain_abs() { case "$1" in /*) brain_q "$1" ;; *) brain_q "$PWD/$1" ;; esac; }
 brain_cmd() {
   local c
@@ -1034,17 +1052,14 @@ find_pg() {
   [[ "$DB" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "$PROJECT's postgres names no usable database (POSTGRES_DB)"
 }
 
-# A restore test is due: it is set up, none has passed in 30 days, and none was tried in the last 20 hours (a test that
-# failed is tried again a day later, not at every login).
+# A restore test is due: it is set up, none has passed in 30 days or the last one failed (test_failing), and none was
+# tried in the last 20 hours (a test that failed is tried again a day later, not at every login).
 test_due() {
   local now ok_at at
   identity_set || return 1
   now="$(date -u +%s)"; ok_at="$(tval restore_test_ok_at)"; at="$(tval restore_test_at)"
   # Due a month after the last pass, or, after a failure, a day later (below) whatever the last pass's age.
-  case "$(status_get restore_test)" in
-    failed*) ;;
-    *) [ -z "$ok_at" ] || [ $((now - ok_at)) -ge $((30 * 86400)) ] || return 1 ;;
-  esac
+  test_failing || [ -z "$ok_at" ] || [ $((now - ok_at)) -ge $((30 * 86400)) ] || return 1
   [ -z "$at" ] || [ $((now - at)) -ge $((20 * 3600)) ] || return 1
   return 0
 }
