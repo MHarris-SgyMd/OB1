@@ -12,9 +12,9 @@
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
-  AGAINST_MAIN, CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, RUNNER_MERGE_CHECK, RUNNER_MERGE_TREE_CHECK, checkDiff, checkFragment, checkWork, fragmentFor, gate, isFragmentOf, newerMainIn,
+  AGAINST_MAIN, BASE_MERGE_CHECK, BASE_MERGE_TREE_CHECK, type BaseMerge, CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, RUNNER_MERGE_CHECK, RUNNER_MERGE_TREE_CHECK, checkDiff, checkFragment, checkWork, fragmentFor, gate, isFragmentOf, newerMainIn,
   SCAN_WHERE, ciCheckSet, heldByBase, hostNamesToFind, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage, quotedIn, secretsNew,
 } from "./gate.ts";
 // @ts-expect-error — secrets.mjs is plain JavaScript with no type declarations; its shape is asserted where it is read.
@@ -22,9 +22,9 @@ import { scanForSecrets } from "../../recipes/session-capture-hook/lib/secrets.m
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
 } from "./record.ts";
-import { fixtureGit } from "./fixture-git.ts";
-import { GITHUB_MAIN_REF } from "./github.ts";
-import { mergeTreeArgs } from "./round.ts";
+import { fixtureGit, nestedTree, type TreeFile } from "./fixture-git.ts";
+import { GITHUB_MAIN_REF, realGitSpawn } from "./github.ts";
+import { EMPTY_TREE, mergeMain, mergeMainByRule, mergeTreeArgs } from "./round.ts";
 import { COMMITS_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
 import { hostNameSpellings, type HostPath } from "./text.ts";
 
@@ -710,11 +710,18 @@ export async function selfCheck(): Promise<number> {
       let mergeReads = 0;
       const secondUnread = failing128((args) => args.includes("cat-file") && args.includes("commit") && args.at(-1) === M && ++mergeReads === 2);
       await ok(() => mergeReads >= 2 && !secondUnread.pass && check(secondUnread, "no secret in the commits, messages or report")?.pass === false && check(secondUnread, "no secret in the commits, messages or report")?.detail.includes("couldn't be read") === true, `the merge's object unread at the secret scan alone fails the scan as a failed read (${mergeReads} read(s); ${check(secondUnread, "no secret in the commits, messages or report")?.detail.slice(0, 80)})`);
-      // The remake runs as run()'s merge does (round.ts mergeTreeArgs), its objects in a directory of the gate's own.
-      const asked: { args: string[]; env?: Record<string, string> }[] = [];
-      step7({ deps: deps({ git: (args, opts) => { asked.push({ args, env: opts?.env }); return git(args, fixture, opts); } }) });
+      // The remake runs as run()'s merge does (round.ts mergeTreeArgs), under a git directory of the gate's own (SMD-5655
+      // PR 1): an empty bare repository reading the bare repository's objects as an alternate, its objects its own.
+      const asked: { args: string[]; env?: Record<string, string>; alternates: string; config: string }[] = [];
+      step7({ deps: deps({ git: (args, opts) => {
+        const dir = args.includes("--git-dir") ? args[args.indexOf("--git-dir") + 1]! : "";
+        const read = (p: string) => (dir !== "" && existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : "");
+        asked.push({ args, env: opts?.env, alternates: read("objects/info/alternates"), config: read("config") });
+        return git(args, fixture, opts);
+      } }) });
       const remake = asked.find((x) => x.args.includes("merge-tree"));
-      await ok(() => remake !== undefined && JSON.stringify(remake.args) === JSON.stringify(["-C", bare, ...mergeTreeArgs(H, N)]) && remake.env?.GIT_ALTERNATE_OBJECT_DIRECTORIES === `"${resolve(bare, "objects")}"` && typeof remake.env.GIT_OBJECT_DIRECTORY === "string" && !remake.env.GIT_OBJECT_DIRECTORY.startsWith(bare) && remake.env.HOME === dirname(remake.env.GIT_OBJECT_DIRECTORY), `the remake is round.ts mergeTreeArgs of the gated head then main, its objects written apart, the bare repository's read as an alternate, its HOME the directory holding them (${JSON.stringify(remake?.args.slice(2))})`);
+      const ownDir = remake?.args[remake.args.indexOf("--git-dir") + 1] ?? "";
+      await ok(() => remake !== undefined && JSON.stringify(remake.args) === JSON.stringify(["-c", `attr.tree=${EMPTY_TREE}`, "--git-dir", ownDir, ...mergeTreeArgs(H, N)]) && !ownDir.startsWith(bare) && remake.alternates === `"${resolve(bare, "objects")}"\n` && remake.config.includes("bare = true") && remake.env?.GIT_ATTR_SOURCE === EMPTY_TREE && remake.env.GIT_OBJECT_DIRECTORY === undefined && remake.env.HOME === ownDir && !existsSync(ownDir), `the remake is round.ts mergeTreeArgs of the gated head then main, under a bare git directory of its own reading the bare repository's objects as an alternate, attributes from the empty tree, its HOME that directory, removed after (${JSON.stringify(remake?.args.slice(4))})`);
 
       // A round's net change against main is read for refused paths, dependency files and the files GitHub renders
       // (review pass 1): main renames a file the worker edited into one, and the worker's edit lands there through the
@@ -738,6 +745,105 @@ export async function selfCheck(): Promise<number> {
       const logged = (over: Partial<GateInput>) => { calls.length = 0; const r = gate(input({ deps: deps({ git: (args) => { calls.push(args); return git(args, fixture); } }), ...over })); return JSON.stringify([r, calls]); };
       await ok(() => logged({}) === logged({ runnerMerge: undefined }) && logged({ base: R, branch: H, ciBase: roundMain }) === logged({ base: R, branch: H, ciBase: roundMain, runnerMerge: undefined }), "with no merge told of, the checks and every git call are the same whether the field is absent or undefined, a first run's and a round's");
       git(["-C", bare, "update-ref", "-d", GITHUB_MAIN_REF], fixture);
+    });
+
+    await section("the round's base merge, the gate told of it (SMD-5655 PR 1)", async () => {
+      // Plumbing in the bare repository, the fixture's identity the bot's (its gitconfig): the PR's head over the base
+      // changes f.txt's line 2 (clean) and 20; main changes line 20 (the conflict) and 28, and adds m.txt.
+      const plumb = (args: string[], stdin?: string): string => {
+        const r = Bun.spawnSync([GIT, "-C", bare, ...args], { cwd: fixture, env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), stdout: "pipe", stderr: "pipe" });
+        if (r.exitCode !== 0 && !(args[0] === "merge-tree" && r.exitCode === 1)) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString()}`);
+        return r.stdout.toString().trim();
+      };
+      const treeOf = (files: Record<string, TreeFile>) => nestedTree(files, (text) => plumb(["hash-object", "-w", "--stdin"], text), (rows) => plumb(["mktree"], rows));
+      const commit = (tree: string, parents: string[], msg: string) => plumb(["commit-tree", tree, ...parents.flatMap((x) => ["-p", x]), "-m", msg]);
+      const lines = (n: number, at: Record<number, string> = {}) => Array.from({ length: n }, (_, i) => at[i] ?? `line ${i}`).join("\n") + "\n";
+      const record = "---\ntype: fixed\nbump: patch\ntickets: [SMD-9]\nmigrations: []\n---\n\n## Changelog\n\nThe feature (SMD-9).\n\n## Record\n\nThe feature (SMD-9)\n";
+      const first = { "README.md": "base\n", "feature.txt": "the change\n", "changes/smd-9.md": record };
+      const mainFiles = { "README.md": "base\n", "f.txt": lines(30, { 20: "main's line 20", 28: "main's line 28" }), "m.txt": "main's\n" };
+      const baseF = commit(treeOf({ "README.md": "base\n", "f.txt": lines(30) }), [base], "[core] f.txt (SMD-8)");
+      const head = commit(treeOf({ ...first, "f.txt": lines(30, { 2: "the PR's line 2", 20: "the PR's line 20" }) }), [baseF], "[core] the first run (SMD-9)");
+      const main = commit(treeOf(mainFiles), [baseF], "main moves");
+      const home = mkdtempSync(join(fixture, "rulehome-"));
+      const made = await mergeMainByRule(realGitSpawn, bare, home, { head, main, bot: BOT, ticket: "SMD-9", round: 1 });
+      const RM = made.kind === "rule" ? made.commit : "";
+      /** The worker's commit over `over`: line 20 put back as the PR had it. */
+      const workOver = (over: string) => commit(treeOf({ ...first, "f.txt": lines(30, { 2: "the PR's line 2", 20: "the PR's line 20", 28: "main's line 28" }), "m.txt": "main's\n" }), [over], "[core] rework round 1, line 20 put back (SMD-9)");
+      const W = workOver(RM);
+      git(["-C", bare, "update-ref", GITHUB_MAIN_REF, main], fixture);
+      const told: BaseMerge = { commit: RM, head, main, rule: "main-wins", paths: ["f.txt"] };
+      const atBase = (over: Partial<GateInput> = {}, merge: Partial<BaseMerge> = {}) => gate(input({ base: RM, branch: W, ciBase: main, baseMerge: { ...told, ...merge }, ...over }));
+      const check = (r: GateResult, name: string) => r.checks.find((c) => c.name === name);
+      const failed = (r: GateResult) => r.checks.filter((c) => !c.pass).map((c) => `${c.name} — ${c.detail}`).join("; ");
+      try {
+        const passes = atBase();
+        await ok(() => made.kind === "rule" && passes.pass && passes.checks[0]?.name === BASE_MERGE_CHECK && passes.checks[1]?.name === BASE_MERGE_TREE_CHECK && passes.checks[0].pass && passes.checks[1].pass && passes.checks[0].detail.includes("main-wins, 1 path(s)"), `the rule's merge (round.ts mergeMainByRule) as the round's base, the worker's commit over it putting line 20 back, passes: its two checks first (${failed(passes) || passes.checks[0]?.detail})`);
+        await ok(() => check(gate(input()), BASE_MERGE_CHECK) === undefined && check(gate(input({ baseMerge: undefined })), BASE_MERGE_TREE_CHECK) === undefined, "told of no base merge, the gate reads none");
+        // A plain merge as the base: main changing only line 28.
+        const cleanHead = commit(treeOf({ ...first, "f.txt": lines(30, { 2: "the PR's line 2" }) }), [baseF], "[core] the first run, clean (SMD-9)");
+        const cleanMain = commit(treeOf({ ...mainFiles, "f.txt": lines(30, { 28: "main's line 28" }) }), [baseF], "main moves, clean");
+        const plainMade = await mergeMain(realGitSpawn, bare, home, { head: cleanHead, main: cleanMain, bot: BOT, ticket: "SMD-9", round: 1 });
+        const PM = "base" in plainMade ? plainMade.base : "";
+        git(["-C", bare, "update-ref", GITHUB_MAIN_REF, cleanMain], fixture);
+        const PW = commit(treeOf({ ...first, "f.txt": lines(30, { 2: "the PR's line 2", 28: "main's line 28" }), "m.txt": "main's\n", "more.txt": "more\n" }), [PM], "[core] rework round 1, clean (SMD-9)");
+        const plainGate = gate(input({ base: PM, branch: PW, ciBase: cleanMain, baseMerge: { commit: PM, head: cleanHead, main: cleanMain, rule: "plain", paths: [] } }));
+        // A main-wins merge where the plain merge is clean: -X theirs's tree is the plain one there.
+        const cleanRule = commit(plumb(["rev-parse", `${PM}^{tree}`]), [cleanHead, cleanMain], "[core] a rule merge (SMD-9)");
+        const ruleOnClean = gate(input({ base: cleanRule, branch: commit(plumb(["rev-parse", `${PW}^{tree}`]), [cleanRule], "[core] rework (SMD-9)"), ciBase: cleanMain, baseMerge: { commit: cleanRule, head: cleanHead, main: cleanMain, rule: "main-wins", paths: ["f.txt"] } }));
+        git(["-C", bare, "update-ref", GITHUB_MAIN_REF, main], fixture);
+        await ok(() => plainGate.pass && check(plainGate, BASE_MERGE_TREE_CHECK)?.pass === true, `a plain merge told of as plain passes (${failed(plainGate) || "passed"})`);
+        await ok(() => !ruleOnClean.pass && check(ruleOnClean, BASE_MERGE_TREE_CHECK)?.detail.includes("merge cleanly, so no main-wins merge was due") === true, `a main-wins merge where the plain merge is clean fails (${check(ruleOnClean, BASE_MERGE_TREE_CHECK)?.detail})`);
+        /** A merge of the head and main (or `parents`) with `files` as its tree, the worker's commit over it, gated as the base. */
+        const otherBase = (files: Record<string, TreeFile> | string, parents = [head, main], merge: Partial<BaseMerge> = {}) => {
+          const m = commit(typeof files === "string" ? files : treeOf(files), parents, "[core] Merge main (SMD-9)");
+          return gate(input({ base: m, branch: workOver(m), ciBase: main, baseMerge: { ...told, commit: m, ...merge } }));
+        };
+        const treeFails = (r: GateResult, words: string) => !r.pass && check(r, BASE_MERGE_TREE_CHECK)?.pass === false && check(r, BASE_MERGE_TREE_CHECK)!.detail.includes(words);
+        const ours = otherBase(plumb(["merge-tree", "--write-tree", "-X", "ours", head, main]).split("\n")[0]!);
+        await ok(() => treeFails(ours, "is not git merge-tree -X theirs's") && check(ours, BASE_MERGE_CHECK)?.pass === true, `-X ours's tree, the PR winning, fails the tree check alone (${check(ours, BASE_MERGE_TREE_CHECK)?.detail})`);
+        const hand = otherBase({ ...first, "f.txt": lines(30, { 2: "the PR's line 2", 20: "a hand's line 20", 28: "main's line 28" }), "m.txt": "main's\n" });
+        await ok(() => treeFails(hand, "is not git merge-tree -X theirs's"), "a hand-resolved tree fails the tree check");
+        const whole = otherBase({ ...first, "f.txt": mainFiles["f.txt"], "m.txt": "main's\n" });
+        await ok(() => treeFails(whole, "is not git merge-tree -X theirs's"), "main's whole file at the conflicted path, the PR's clean hunk lost, fails the tree check");
+        const swapped = otherBase(plumb(["rev-parse", `${RM}^{tree}`]), [main, head]);
+        await ok(() => !swapped.pass && check(swapped, BASE_MERGE_CHECK)?.detail.includes("parents are not the PR's head") === true, `parents swapped fail its check (${check(swapped, BASE_MERGE_CHECK)?.detail})`);
+        const more = atBase({}, { paths: ["f.txt", "m.txt"] });
+        const fewer = atBase({}, { paths: [] });
+        const twice = atBase({}, { paths: ["f.txt", "f.txt"] });
+        await ok(() => treeFails(more, "not the 2 it names") && check(more, BASE_MERGE_CHECK)?.pass === true, `a path list naming a path that didn't conflict fails the tree check (${check(more, BASE_MERGE_TREE_CHECK)?.detail})`);
+        await ok(() => !fewer.pass && check(fewer, BASE_MERGE_CHECK)?.detail.includes("names no conflicted path") === true && !twice.pass && check(twice, BASE_MERGE_CHECK)?.detail.includes("one path twice") === true, "a main-wins merge naming no path, or one path twice, fails its check");
+        const asPlain = atBase({}, { rule: "plain", paths: [] });
+        await ok(() => treeFails(asPlain, "conflict (f.txt), so no plain merge"), `the rule's merge told of as plain fails the tree check: they conflict (${check(asPlain, BASE_MERGE_TREE_CHECK)?.detail})`);
+        const notBase = atBase({ base: head });
+        const otherMain = atBase({ ciBase: baseF });
+        await ok(() => !notBase.pass && check(notBase, BASE_MERGE_CHECK)?.detail.includes("is not the merge") === true && !otherMain.pass && check(otherMain, BASE_MERGE_CHECK)?.detail.includes("is not the merge's main") === true, "a base other than the merge, or main read against another, fails its check");
+        const due = atBase({}, { main: baseF });
+        const short = atBase({}, { commit: RM.slice(0, 12) });
+        await ok(() => !due.pass && check(due, BASE_MERGE_CHECK)?.detail.includes("already in the PR's head") === true && !short.pass && check(short, BASE_MERGE_TREE_CHECK)?.detail.includes("not remade") === true, "a main already in the head, or a merge named by no full id, fails");
+        // The bare repository's info/attributes with merge=union: the conflict merges clean there, both lines kept.
+        const attributes = join(bare, "info", "attributes");
+        mkdirSync(join(bare, "info"), { recursive: true });
+        writeFileSync(attributes, "f.txt merge=union\n");
+        try {
+          const unionTree = plumb(["merge-tree", "--write-tree", head, main]).split("\n")[0]!;
+          const U = commit(unionTree, [head, main], "[core] Merge main (SMD-9)");
+          // The remake as it was before SMD-5655 (PR 2c-2's): git run in the bare repository, its objects written apart.
+          const own = mkdtempSync(join(fixture, "oldremake-"));
+          mkdirSync(join(own, "objects"));
+          const before = git(["-C", bare, ...mergeTreeArgs(head, main)], fixture, { env: { HOME: own, GIT_OBJECT_DIRECTORY: join(own, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: `"${resolve(bare, "objects")}"` } });
+          const unionGate = gate(input({ base: U, branch: workOver(U), ciBase: main, baseMerge: { commit: U, head, main, rule: "plain", paths: [] } }));
+          const step7Union = gate(input({ base: baseF, branch: U, ciBase: main, runnerMerge: { commit: U, head, main } }));
+          const unionText = plumb(["cat-file", "blob", `${U}:f.txt`]);
+          await ok(() => unionText.includes("the PR's line 20\nmain's line 20\n") && before.code === 0 && before.stdout.split("\0")[0] === unionTree, `the control: merge=union in the bare repository's info/attributes merges clean, both lines kept, and the remake before SMD-5655 makes that tree too, so it would pass (exit ${before.code})`);
+          await ok(() => treeFails(unionGate, "conflict (f.txt), so no plain merge") && check(step7Union, RUNNER_MERGE_TREE_CHECK)?.pass === false && check(step7Union, RUNNER_MERGE_TREE_CHECK)!.detail.includes("conflict (f.txt)"), `the gate's remakes, under a git directory of their own, ignore it: the union's merge fails as the base's merge and as step 7's (${check(unionGate, BASE_MERGE_TREE_CHECK)?.detail} | ${check(step7Union, RUNNER_MERGE_TREE_CHECK)?.detail})`);
+          const stillPasses = atBase();
+          await ok(() => stillPasses.pass, `and the rule's merge made without it still passes (${failed(stillPasses) || "passed"})`);
+        } finally {
+          rmSync(attributes, { force: true });
+        }
+      } finally {
+        git(["-C", bare, "update-ref", "-d", GITHUB_MAIN_REF], fixture);
+      }
     });
 
     await section("the gate fails each bad branch or diff", async () => {

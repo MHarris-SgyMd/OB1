@@ -17,3 +17,26 @@ export function fixtureGit(): string {
     return "git";
   }
 }
+
+/** A file of a fixture's tree: its text (a regular file), its text and mode, or `null` for no file there. */
+export type TreeFile = string | { text: string; mode: string } | null;
+
+/**
+ * A nested tree of `files`, by path, made by `mktree` (SMD-5655): each directory a tree of its own, a `null` file left
+ * out. `blob` writes a text and answers its id; `mktree` makes a tree of `mktree`'s input lines and answers its id.
+ */
+export function nestedTree(files: Record<string, TreeFile>, blob: (text: string) => string, mktree: (lines: string) => string): string {
+  type Entry = [string, { text: string; mode: string }];
+  const build = (entries: Entry[]): string => {
+    const dirs = new Map<string, Entry[]>();
+    const rows: string[] = [];
+    for (const [p, f] of entries) {
+      const at = p.indexOf("/");
+      if (at === -1) rows.push(`${f.mode} blob ${blob(f.text)}\t${p}\n`);
+      else dirs.set(p.slice(0, at), [...(dirs.get(p.slice(0, at)) ?? []), [p.slice(at + 1), f]]);
+    }
+    for (const [d, sub] of dirs) rows.push(`040000 tree ${build(sub)}\t${d}\n`);
+    return mktree(rows.join(""));
+  };
+  return build(Object.entries(files).flatMap(([p, f]): Entry[] => (f === null ? [] : [[p, typeof f === "string" ? { text: f, mode: "100644" } : f]])));
+}
