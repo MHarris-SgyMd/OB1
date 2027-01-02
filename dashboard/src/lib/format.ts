@@ -4,7 +4,7 @@
 // one-line.ts, which imports nothing, so the image's dashboard-build stage
 // copies that file alone; SMD-4614).
 
-import { cleanForDisplay, LINE_BREAK, oneLine as listingLine, UNSHOWN } from '../../../server-portable/one-line.ts';
+import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine as listingLine, UNSHOWN } from '../../../server-portable/one-line.ts';
 
 import type { ThoughtWindow } from '../../../server-portable/store.ts';
 import { windowMark } from '../../../server-portable/window-words.ts';
@@ -50,7 +50,8 @@ export function top(counts: Record<string, number> | null | undefined, n = 8): [
  * paragraph separators among them), the C0 and C1 controls, the
  * bidirectional controls and the characters no reply quotes (one-line.ts's
  * HIDDEN: zero-width, private-use and tag characters, a joiner outside emoji
- * or a joining script's word; SMD-5257) dropped, white space collapsed; then cut as a first
+ * or a joining script's word, SMD-5257; a variation selector that chooses
+ * nothing, SMD-5789) dropped, white space collapsed; then cut as a first
  * line is (SMD-2280 PR 2b). SMD-4614: it folded white space alone, so a text
  * holding U+202E laid out the rest of its line right to left, and an ESC
  * sequence or a NEL stood in it. The Settled parts page cuts its texts here too.
@@ -82,10 +83,10 @@ export function firstLine(text: string, max = 160): string {
  * A line cut at `max` code points, an ellipsis the last of them, so a character
  * of two UTF-16 units is kept or dropped whole: half an emoji is U+FFFD on the
  * page (SMD-2280 PR 2a review pass 2). A cut can still part a cluster of
- * several code points, as every cut in this repository can.
+ * several code points, as every cut in this repository can. By the listing's
+ * own cut (one-line.ts's cutByCodePoint), which it counted out itself until
+ * SMD-4787.
  */
 function cut(line: string, max: number): string {
-	if (line.length <= max) return line;
-	const points = [...line];
-	return points.length <= max ? line : `${points.slice(0, max - 1).join('')}…`;
+	return cutByCodePoint(line, max) === line ? line : `${cutByCodePoint(line, max - 1)}…`;
 }

@@ -17,6 +17,9 @@
  * a suspect (SMD-4254), pure: the module's import runs nothing. And the advice
  * under a policy that does not parse (SMD-5749): the blanket gate's, the
  * profile's, board-sync's and metadata-norm's, none suggesting an allow term.
+ * And the provider retry the profile, metadata-norm and the digest share
+ * (SMD-5544): a transient failure retried once per pause, then thrown; any
+ * other thrown at once; each line in this code's words, never the provider's.
  */
 
 import { providerEndpoint, ProviderError } from "../server-portable/embed.ts";
@@ -25,7 +28,7 @@ import { partWriteError } from "../server-portable/consolidate-decide.ts";
 import { resolveEgressPolicy, ROW_UNITS } from "../server-portable/egress.ts";
 import { hashKey } from "../server-portable/auth.ts";
 import { REEMBED_THOUGHT_BACKOFF_MAX_MS, REEMBED_THOUGHT_BACKOFF_MS, REEMBED_THOUGHT_PERIOD_MS, REEMBED_THOUGHT_PROBE_MS, REEMBED_THOUGHT_WAIT_MS, ThoughtWaitBackoff } from "./sleep.ts";
-import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, unparsedRemedy, waitAtStart, waitForDatabase, waitOut, waitOutProvider, workerIdentity, type Probe } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, providerFailure, providerHost, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, unparsedRemedy, waitAtStart, waitForDatabase, waitOut, waitOutProvider, withProviderRetry, workerIdentity, type Probe } from "./worker-bootstrap.ts";
 import { ALLOW_ADVICE, allowAdvice } from "./bio-profile.ts";
 import { wholesaleAdvice } from "./sync-linear.ts";
 import { nothingLeavesLine, refusalAdvice } from "./metadata-norm.ts";
@@ -224,6 +227,82 @@ const suggestsTerm = (s: string): boolean => ALLOW_SUGGESTIONS.some((re) => re.t
   ok(classifyError(budget) === "thought", "a max_tokens 400 is the thought's by default (consolidate)");
   ok(classifyError(budget, { maxTokensFatal: true }) === "fatal", "…and fatal under maxTokensFatal (extract) — the same request fails every thought");
   ok(TRANSIENT_PAUSES_MS.length === 3 && TRANSIENT_PAUSES_MS[0] === 5_000, "the transient back-off is three pauses starting at 5 s");
+}
+
+// ---------------------------------------------------------------------------
+// withProviderRetry — bio-profile's, metadata-norm's and weekly-digest's one retry (SMD-5544). The pauses are cut
+// short by splicing TRANSIENT_PAUSES_MS in place, as test-live.ts does, after this module loaded it: the retry reads
+// the array as it runs. Each line names the host, the status or the code, and never the provider's words or the URL.
+// ---------------------------------------------------------------------------
+{
+  const saved = [...TRANSIENT_PAUSES_MS];
+  TRANSIENT_PAUSES_MS.splice(0, saved.length, 1, 2, 3);
+  try {
+    const base = "https://llm.example.test/v1?key=in-the-query";
+    const echoed = '{"error":"overloaded","prompt":"a thought the call carried"}';
+    const lines: string[] = [];
+    const say = (line: string) => lines.push(line);
+    const leaks = (l: string) => /in-the-query|a thought the call carried|overloaded|https?:|\/v1/.test(l);
+
+    // A transient failure on every attempt: retried once per pause, then thrown as it came.
+    const busy = new ProviderError(`Chat completion request to ${base} failed: 503 ${echoed}`, "http", 503, echoed);
+    let calls = 0;
+    const started = Date.now();
+    let thrown: unknown = null;
+    await withProviderRetry("synthesis", base, () => { calls++; return Promise.reject(busy); }, undefined, say).catch((e) => { thrown = e; });
+    ok(thrown === busy, "a transient failure still there after the last pause is thrown, the provider's own error");
+    ok(calls === 1 + TRANSIENT_PAUSES_MS.length, `a transient failure is retried once per pause: ${1 + TRANSIENT_PAUSES_MS.length} calls (${calls})`);
+    ok(lines.length === 3 && lines.every((l, i) => l === `  synthesis: transient failure (llm.example.test answered 503); retrying in ${TRANSIENT_PAUSES_MS[i] / 1000}s`),
+      `each retry says the label, the host and the status, and the pause spliced in, not the 5 s the module loaded (${JSON.stringify(lines)})`);
+    ok(Date.now() - started < 5_000, "the spliced pauses are the ones slept: the default is the array, read as the retry runs");
+    ok(!lines.some(leaks), "no retry line holds the provider's body, the base URL or its query (SMD-5544: the message held both)");
+
+    // A connection the runtime dropped, then an answer: retried once, the answer returned.
+    lines.length = 0;
+    calls = 0;
+    const refused = Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused", path: `${base}/chat/completions` });
+    const answer = await withProviderRetry("telegram", base, () => (++calls === 1 ? Promise.reject(refused) : Promise.resolve("sent")), undefined, say);
+    ok(answer === "sent" && calls === 2, "a dropped connection is retried, and the answer after it returned");
+    ok(lines.length === 1 && lines[0] === "  telegram: transient failure (llm.example.test: ConnectionRefused); retrying in 0.001s",
+      `a connection's failure is said by the runtime's code and the host (${JSON.stringify(lines)})`);
+
+    // A caller's own error carrying a status (weekly-digest's Telegram call), its message holding the body.
+    lines.length = 0;
+    const limited = Object.assign(new Error(`Telegram sendMessage failed: 429 ${echoed}`), { status: 429 });
+    await withProviderRetry("telegram", base, () => Promise.reject(limited), [1], say).catch(() => {});
+    ok(lines.length === 1 && lines[0] === "  telegram: transient failure (llm.example.test answered 429); retrying in 0.001s" && !lines.some(leaks),
+      `a status on a caller's own error is said as the provider's is, and its message is not (${JSON.stringify(lines)})`);
+
+    // providerFailure's other words, which lint-sweep.ts's providerReason says too beneath its hints: the host alone,
+    // cut of its query, for a body, a refused egress and a failure off the allowlist.
+    ok(providerHost(base) === "llm.example.test", "providerHost cuts the query before it names the host");
+    const bodyWords = providerFailure(new ProviderError(`${base} answered 200 with a body that is not JSON`, "body", 200, echoed), base);
+    const egressWords = providerFailure(new ProviderError(`Chat completion: refused by the egress gate for ${base}`, "egress"), base);
+    const oddWords = providerFailure(Object.assign(new Error(echoed), { code: "not a code!" }), base);
+    ok(bodyWords === "llm.example.test's answer could not be read" && egressWords === "the egress gate refused the call to llm.example.test"
+      && oddWords === "llm.example.test: the request failed" && ![bodyWords, egressWords, oddWords].some(leaks),
+      `a body, a refused egress and a code off the allowlist are said in this code's words alone (${JSON.stringify([bodyWords, egressWords, oddWords])})`);
+
+    // A non-transient failure is thrown at once: no retry, no line.
+    for (const [what, e] of [
+      ["a 401 (the key)", new ProviderError(`Chat completion request to ${base} failed: 401 ${echoed}`, "http", 401, echoed)],
+      ["a timeout (the thought's)", new ProviderError(`Chat completion request to ${base} timed out after 1 s (OB1_LLM_TIMEOUT)`, "timeout")],
+      ["a refused egress", new ProviderError("Chat completion: the egress gate refused the call", "egress")],
+    ] as const) {
+      lines.length = 0;
+      calls = 0;
+      let got: unknown = null;
+      await withProviderRetry("synthesis", base, () => { calls++; return Promise.reject(e); }, undefined, say).catch((x) => { got = x; });
+      ok(got === e && calls === 1 && lines.length === 0, `${what} is thrown at once, not retried (${calls} call(s), ${lines.length} line(s))`);
+    }
+
+    // The pauses a caller passes, in place of the default.
+    calls = 0;
+    await withProviderRetry("synthesis", base, () => { calls++; return Promise.reject(busy); }, [1], () => {}).catch(() => {});
+    ok(calls === 2, `a caller's own pauses are the ones counted: one pause, two calls (${calls})`);
+  } finally {
+    TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, ...saved);
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -19,7 +19,7 @@
  * caller's writer, and run the statements the caller hands them.
  */
 
-import { describeEgress, refusesEverything, type EgressPolicy, type EgressUnit } from "../server-portable/egress.ts";
+import { describeEgress, hostOf, refusesEverything, type EgressPolicy, type EgressUnit } from "../server-portable/egress.ts";
 import { isRedirect, ProviderError, providerDown, refuseRedirect, refusesLength, type ProviderEndpoint } from "../server-portable/embed.ts";
 import { DecisionRefused, jevInfo, type JevConfig } from "../server-portable/jev.ts";
 import { modelCall } from "../server-portable/model-call.ts";
@@ -291,6 +291,59 @@ export function classifyError(e: unknown, opts: { maxTokensFatal?: boolean } = {
   if (status !== undefined && status >= 400 && status < 500) return "fatal";
   if (/ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENOTFOUND|fetch failed|Unable to connect|socket/i.test(msg)) return "transient";
   return "thought";
+}
+
+/** The host a provider's base URL names, its query and fragment cut first (a query may hold a key). */
+export function providerHost(base: string): string {
+  return hostOf(base.replace(/[?#].*$/, ""));
+}
+
+/**
+ * A provider's failure in words this code owns (SMD-5544): the host `base` names, and the status it answered or the
+ * runtime's code. Never the provider's own words (an error body may echo the prompt, a thought, or the Authorization
+ * header) nor the URL (a base's query may hold a key, and Telegram's path holds its bot token): an allowlist, not a
+ * mask. The one allowlist: withProviderRetry's lines say it, and lint-sweep.ts's providerReason adds its hints to it.
+ */
+export function providerFailure(e: unknown, base: string): string {
+  const host = providerHost(base);
+  if (e instanceof ProviderError) {
+    if (e.kind === "http") return `${host} answered ${e.status ?? "with an error"}`;
+    if (e.kind === "timeout") return `${host} did not answer in time`;
+    if (e.kind === "body") return `${host}'s answer could not be read`;
+    return `the egress gate refused the call to ${host}`;
+  }
+  // A caller's own error for a status (weekly-digest's Telegram call throws one, its message holding the body).
+  const status = (e as { status?: unknown })?.status;
+  if (typeof status === "number") return `${host} answered ${status}`;
+  const code = (e as { code?: unknown })?.code;
+  return typeof code === "string" && /^[A-Za-z_]{2,40}$/.test(code) ? `${host}: ${code}` : `${host}: the request failed`;
+}
+
+/**
+ * Retry a provider call while its failure is transient (classifyError: a 429, a 5xx, a connection's), after each of
+ * `pauses`, then throw the last failure as it came; any other failure is thrown at once. bio-profile.ts's,
+ * metadata-norm.ts's and weekly-digest.ts's one retry, each a copy of it before SMD-5544. Each retry says a line through
+ * `say` (stderr by default) in providerFailure's words for `base`, the endpoint `fn` calls. `pauses` defaults to
+ * TRANSIENT_PAUSES_MS itself and is read as the retry runs, not copied when this module loads, so a suite that splices
+ * that array in place cuts the pauses short (test-live.ts does).
+ */
+export async function withProviderRetry<T>(
+  label: string,
+  base: string,
+  fn: () => Promise<T>,
+  pauses: readonly number[] = TRANSIENT_PAUSES_MS,
+  say: (line: string) => void = (line) => console.error(line),
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (classifyError(e) !== "transient" || attempt >= pauses.length) throw e;
+      const pause = pauses[attempt];
+      say(`  ${label}: transient failure (${providerFailure(e, base)}); retrying in ${pause / 1000}s`);
+      await Bun.sleep(pause);
+    }
+  }
 }
 
 // ── Outages (SMD-2599) ───────────────────────────────────────────────────────
@@ -1139,16 +1192,29 @@ export async function waitAtStart(o: {
   refusal: (p: Probe, wake: AbortSignal) => Promise<FollowerRefusal | null>;
   wake: AbortSignal;
   writer: FollowerWriter;
-  stamper?: { startWait?: (on: boolean) => Promise<void> | void } | null;
+  stamper?: { startWait?: (on: boolean, answered?: boolean) => Promise<void> | void } | null;
   /** db/lease.ts's sleepUnless; the suite's own, to run the schedule without the wall clock. */
   sleep?: (ms: number, wake: AbortSignal) => Promise<void>;
 }): Promise<"up" | { refused: FollowerRefusal } | null> {
   const down = Date.now();
   o.writer.err(`  ${o.who} is not answering at start (${o.why.slice(0, 200)}) — the follower ${o.meanwhile} after ${OUTAGE_MS.first / 1000} s and then twice as long each time, up to ${OUTAGE_MS.max / 60_000} min`);
   await o.stamper?.startWait?.(true);
-  const answered = await probeUntil(() => o.probe(o.wake), o.wake, (p) => p.state !== "out", o.sleep).finally(() => o.stamper?.startWait?.(false));
+  // Unsaid with whether the provider answered and nothing refuses the start (SMD-5704): read before the word, so a
+  // provider back with a refusal (a key revoked, a model unserved) is not said as an answer, and the row says the
+  // pass waits until that is read. A stop or a wake that ends the wait before a probe is answered is no answer.
+  let answered: Probe | null = null;
+  let refused: FollowerRefusal | null = null;
+  let up = false;
+  try {
+    answered = await probeUntil(() => o.probe(o.wake), o.wake, (p) => p.state !== "out", o.sleep);
+    if (answered !== null) {
+      refused = await o.refusal(answered, o.wake);
+      up = refused === null;
+    }
+  } finally {
+    await o.stamper?.startWait?.(false, up);
+  }
   if (answered === null) return null;
-  const refused = await o.refusal(answered, o.wake);
   if (refused) return { refused };
   o.writer.out(`  ${o.who} answers after ${Math.round((Date.now() - down) / 1000)} s`);
   return "up";
@@ -1255,7 +1321,7 @@ export async function waitOutProvider(o: {
   wake: AbortSignal;
   writer: FollowerWriter;
   /** Its providerWait hears, as the wait begins, whether the outage is a thought's doing (ProviderOutage's byThought, SMD-4254): the sleep scheduler's per-pass stamper reads it. */
-  stamper?: { providerWait?: (on: boolean, byThought?: boolean) => Promise<void> | void } | null;
+  stamper?: { providerWait?: (on: boolean, byThought?: boolean, answered?: boolean) => Promise<void> | void } | null;
   /** db/lease.ts's sleepUnless; the suite's own, to run the schedule without the wall clock. */
   sleep?: (ms: number, wake: AbortSignal) => Promise<void>;
   /**
@@ -1277,10 +1343,13 @@ export async function waitOutProvider(o: {
     : `after ${outageWait(from) / 1000} s and then twice as long each time, up to ${OUTAGE_MS.max / 60_000} min`;
   o.writer.err(`  ${o.who} is not answering (${(o.outage.reason ?? "").slice(0, 200)}) — unfinished thoughts are back in the pool, recorded nothing; the follower calls ${o.calls} ${schedule}${from > 0 ? (o.pausesBefore ? CARRIED_NOTE_PAUSED : CARRIED_NOTE) : ""}`);
   await o.stamper?.providerWait?.(true, byThought);
+  // Whether a probe got an answer that refused nothing before the wait's end (SMD-5704): said as the wait is unsaid.
+  let gotAnswer = false;
   try {
     let step = from;
     const answered = await probeUntil(() => { step++; return o.probe(o.wake); }, o.wake, (p) => !isOut(p), o.sleep, from, fixed);
     if (answered === null) return null;
+    gotAnswer = answered.state !== "refused";
     if (answered.state === "refused") {
       o.writer.err(`  ${answered.tier ? "the decision tier" : o.who} answers now, refusing the request itself (${answered.why.slice(0, 160)}) — the follower stops; nothing is marked failed`);
       return answered.tier ? { refused: answered.why, tier: true } : { refused: answered.why };
@@ -1290,7 +1359,7 @@ export async function waitOutProvider(o: {
     o.writer.out(`  ${o.who} answers again after ${Math.round((Date.now() - down) / 1000)} s; polling resumes`);
     return "answered";
   } finally {
-    await o.stamper?.providerWait?.(false);
+    await o.stamper?.providerWait?.(false, undefined, gotAnswer);
   }
 }
 
