@@ -9365,7 +9365,7 @@ console.log("\n[22] --baseline and --force are retired: each is refused by name,
   // A plain run over that schema is refused too, its dry run with it (SMD-3425):
   // it would give each file its own transaction and check nothing first.
   // Nothing written, --reapply named; and over an empty ledger beside it, as a
-  // --dry-run on an empty database leaves one (SMD-2291).
+  // first run failed at 001 leaves one (a --dry-run did too, until SMD-2291).
   for (const flags of [[], ["--dry-run"]] as const) {
     const r = await migrate(...flags);
     assert(r.code === 2 && /refused: public\.thoughts is here and the migration ledger records no migration \(no schema_migrations table\)/.test(r.out)
@@ -9493,8 +9493,8 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
     // A brain in another schema, public empty — as the old migrator left one
     // under a path that put another schema first; here, the brain built in
     // public and the schema renamed. Building on would start a second brain.
-    // Built as a first run often goes: a --dry-run, whose empty ledger in
-    // public is no brain in another schema, then the plain run.
+    // Built as a first run often goes: a --dry-run, which leaves no ledger
+    // (SMD-2291), then the plain run.
     await dropSchema(URL_);
     const dryFirst = await migrate("--dry-run");
     const built = await migrate();
@@ -9530,13 +9530,17 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
       assert(hidden.code === 2 && behind.code === 2 && [hidden, behind].every((r) => /reaches a brain in schema "tu_brain"/.test(r.out))
                && (await schemasOf("schema_migrations")) === "tu_brain, tu_rails",
              `…behind another tool's ledger first on the path, and behind an empty public first, refused alike (exit ${hidden.code}, ${behind.code})`);
-      // An empty ledger in public — what --dry-run leaves (SMD-2291), here
-      // under a path that does not reach the brain — is no brain there: the
-      // next run over the brain's path still refuses.
+      // A --dry-run under a path that does not reach the brain leaves no
+      // ledger in public (SMD-2291; before, it left an empty one). An empty
+      // ledger in public — what a first run failed at 001 leaves, made here
+      // by hand — is no brain there: the next run over the brain's path
+      // still refuses.
       const dry = await migrate("--dry-run");
+      const afterDry = await schemasOf("schema_migrations");
+      await admin.unsafe("CREATE TABLE public.schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
       const emptyLedger = await runMigrator(withPath("tu_brain,public"), MIGRATOR_ENV);
-      assert(dry.code === 0 && (await schemasOf("schema_migrations")) === "public, tu_brain, tu_rails" && emptyLedger.code === 2 && /reaches a brain in schema "tu_brain"/.test(emptyLedger.out),
-             `…and still refused over the empty ledger a --dry-run left in public (exit ${dry.code}, ${emptyLedger.code})`);
+      assert(dry.code === 0 && afterDry === "tu_brain, tu_rails" && (await schemasOf("schema_migrations")) === "public, tu_brain, tu_rails" && emptyLedger.code === 2 && /reaches a brain in schema "tu_brain"/.test(emptyLedger.out),
+             `…a --dry-run there leaves no ledger in public (${afterDry}), and the run is still refused over an empty ledger in public (exit ${dry.code}, ${emptyLedger.code})`);
       // --grant grants on public's objects: refused alike, in its own words.
       await admin.unsafe("DROP ROLE IF EXISTS tu_granted; CREATE ROLE tu_granted");
       let grantRefused: { code: number; out: string };
@@ -9602,11 +9606,13 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
     let noUsage: { code: number; out: string };
     let granted2: { code: number; out: string } | undefined;
     let noUsageGrant: { code: number; out: string } | undefined;
+    let noUsageDry: { code: number; out: string } | undefined;
     let noUsageLedger = "", grantedLedger = "";
     try {
       await admin.unsafe("DROP ROLE IF EXISTS tu_nousage; CREATE ROLE tu_nousage LOGIN PASSWORD 'nousage'; DROP ROLE IF EXISTS tu_granted; CREATE ROLE tu_granted; REVOKE USAGE ON SCHEMA public FROM PUBLIC");
       noUsage = await runMigrator(asNoUsage, MIGRATOR_ENV);
       noUsageGrant = await runMigrator(asNoUsage, MIGRATOR_ENV, "--grant", "tu_granted");
+      noUsageDry = await runMigrator(asNoUsage, MIGRATOR_ENV, "--dry-run");
       noUsageLedger = await schemasOf("schema_migrations");
       const printed = /GRANT USAGE, CREATE ON SCHEMA public TO \S+;/.exec(noUsage.out)?.[0];
       if (printed) {
@@ -9623,6 +9629,10 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
            `a role without USAGE on public: refused, naming the database's owner, the GRANT and what each extension needs, and no ledger created anywhere (exit ${noUsage.code})`);
     assert(!!noUsageGrant && noUsageGrant.code === 2 && /Run --grant as the objects' owner — the role that ran the migrations — or a superuser\./.test(noUsageGrant.out) && !/GRANT USAGE, CREATE/.test(noUsageGrant.out),
            `…and --grant as that role is refused in its own words: run it as the objects' owner (exit ${noUsageGrant?.code})`);
+    // A dry run needs USAGE and no CREATE (SMD-2291): its refusal names USAGE alone.
+    assert(!!noUsageDry && noUsageDry.code === 2 && /Refused: role tu_nousage has no USAGE on schema public, so Postgres leaves public off its search_path, and --dry-run reads the brain there\./.test(noUsageDry.out)
+             && /GRANT USAGE ON SCHEMA public TO tu_nousage;/.test(noUsageDry.out) && /no CREATE \(SMD-2291\)\. Nothing was changed\./.test(noUsageDry.out) && !/USAGE, CREATE/.test(noUsageDry.out),
+           `…and --dry-run as that role is refused naming GRANT USAGE alone, no CREATE (exit ${noUsageDry?.code})`);
     // Exit 0 and no FAILED line: 096 met pg_stat_statements an earlier superuser run left confined here, and failed this run (SMD-1849 PR 3b review pass 2), which a check of 001 alone passed.
     assert(!!granted2 && granted2.code === 0 && !/Refused|FAILED/.test(granted2.out) && /001_\S+\s+applied/.test(granted2.out) && grantedLedger === "public",
            `…and the GRANT, run as printed, puts public back on the role's path, and it builds there (${granted2 ? granted2.out.split("\n").find((l) => /FAILED|Refused/.test(l))?.trim() ?? "no failure line" : "no GRANT printed"})`);

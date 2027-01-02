@@ -8,7 +8,7 @@
  *
  *   bun db/migrate.ts --url postgres://user:pass@host:5432/dbname
  *   DATABASE_URL=... bun db/migrate.ts
- *   bun db/migrate.ts --dry-run        # show what would run, touch nothing
+ *   bun db/migrate.ts --dry-run        # show what would run, write nothing — not even the ledger (SMD-2291)
  *   bun db/migrate.ts --reapply        # re-run every migration, recorded or not, in one transaction
  *   await run({ url, dryRun: true })   # the same, in-process: import { run } from "./migrate.ts" (SMD-2304)
  *
@@ -72,6 +72,25 @@
  * --dry-run, --grant and a run with nothing to write take no lock: the sleep
  * scheduler is to read it to stop its passes (SMD-3379 PR 1c), and a no-op run
  * on every `compose up` must not stop them.
+ *
+ * --dry-run leaves nothing behind (SMD-2291). It never makes the ledger: it
+ * reads public.schema_migrations where there is one and, where there is none,
+ * takes every migration as pending; nor a plugin's ledger, role or schema,
+ * whose plugin_migrations it reads where there is one. What it runs beyond
+ * reads is the session's own and goes with the connection: SET lock_timeout,
+ * and search_path through set_config(…, false) — public put first
+ * (pinPublicFirst), pgvector's schema added (alignVectorSearchPath). So it
+ * needs no CREATE. It needs USAGE on public and SELECT on the ledger where
+ * there is one, and is refused by name without either; TEMP on the database
+ * where 021 is pending, an empty database included, which it reports as the
+ * live run's refusal, naming the GRANT; and, for a plugin OB1_PLUGINS names,
+ * SELECT on plugin_migrations where there is one, which is not checked first:
+ * a role without it fails on the read. Before, the ledger's CREATE
+ * ran under it too, leaving an empty ledger on a database only inspected, and
+ * refusing a role without CREATE on public even over an adopted brain.
+ * --grant --dry-run returns before the ledger is reached: it prints the
+ * GRANTs, or with --exact runs them and its revokes in a transaction it rolls
+ * back.
  *
  * Two parts live in modules of their own beside this file (SMD-4747): the
  * plugin phase in migrate-plugins.ts, and --grant's helpers, --exact's revokes
@@ -240,13 +259,14 @@ export async function run(opts: MigrateOptions): Promise<number> {
  * plan-config.mjs), or write the refusal and return false — the caller
  * returns 2, and the connection is closed by whoever opened it. --grant's
  * statements are unqualified too, so it runs this before them, as the run
- * does before its ledger; `grant` words the refusal for it. A brain in
- * another schema is refused in words, not with statements to run: moving
- * one into public is the operator's, who knows what else public holds
+ * does before its ledger; `grant` words the refusal for it, and `dryRun`
+ * for --dry-run, which needs USAGE on public and no CREATE (SMD-2291). A
+ * brain in another schema is refused in words, not with statements to run:
+ * moving one into public is the operator's, who knows what else public holds
  * (SMD-2247, second review pass: a printed schema rename moved another app
  * out of public).
  */
-async function publicFirst(conn: SQL, out: Writer["out"], err: Writer["err"], grant = false): Promise<boolean> {
+async function publicFirst(conn: SQL, out: Writer["out"], err: Writer["err"], grant = false, dryRun = false): Promise<boolean> {
   const pinned = await pinPublicFirst(conn);
   if (pinned.refused === "ledger") {
     const other = quoteIdent(pinned.schema);
@@ -272,6 +292,10 @@ async function publicFirst(conn: SQL, out: Writer["out"], err: Writer["err"], gr
         : grant
         ? `Refused: role ${pinned.role} has no USAGE on schema public, so Postgres leaves public off its search_path, and --grant grants on the brain's objects there.\n` +
             "  Run --grant as the objects' owner — the role that ran the migrations — or a superuser. Nothing was changed."
+        : dryRun
+        ? `Refused: role ${pinned.role} has no USAGE on schema public, so Postgres leaves public off its search_path, and --dry-run reads the brain there.\n` +
+            `  Run it as the database's owner, ${pinned.owner}, or, as the schema's owner: GRANT USAGE ON SCHEMA public TO ${pinned.role};\n` +
+            "  A dry run needs that, and SELECT on the ledger, public.schema_migrations, where there is one — no CREATE (SMD-2291). Nothing was changed."
         : `Refused: role ${pinned.role} has no USAGE on schema public, so Postgres leaves public off its search_path, and this migrator builds the brain there.\n` +
             `  Run the migrator as the database's owner, ${pinned.owner}, or a role that is a member of it. To build as ${pinned.role} instead, as the schema's owner:\n` +
             `    GRANT USAGE, CREATE ON SCHEMA public TO ${pinned.role};\n` +
@@ -610,7 +634,24 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // ledger below are unqualified, and land in the path's first schema. Before
   // the ledger, so its CREATE neither fails with 3F000 on a path that names no
   // schema nor lands in another. See pinPublicFirst (plan-config.mjs).
-  if (!(await publicFirst(sql, out, err))) return 2;
+  if (!(await publicFirst(sql, out, err, false, dryRun))) return 2;
+
+  // What a --dry-run reads, it may read (SMD-2291): USAGE on public, judged
+  // above, and SELECT on the ledger where there is one — no CREATE. Without
+  // SELECT it is refused here by name, not failed on its first read of it.
+  if (dryRun) {
+    const [{ readable, role }] = (await sql`
+      SELECT coalesce(has_table_privilege(to_regclass('public.schema_migrations')::oid, 'SELECT'), true) AS readable,
+             quote_ident(current_user) AS role`) as { readable: boolean; role: string }[];
+    if (!readable) {
+      err(
+        `--dry-run refused: role ${role} has no SELECT on public.schema_migrations, the migration ledger a dry run reads to say what is pending.\n` +
+          `  As the ledger's owner: GRANT SELECT ON public.schema_migrations TO ${role};\n` +
+          "  A dry run needs that, and USAGE on public — no CREATE (SMD-2291). Nothing was changed."
+      );
+      return 2;
+    }
+  }
 
   // A schema applied without the migrator — public.thoughts there, and a ledger
   // missing or recording no migration — is brought under it by --reapply alone
@@ -731,15 +772,21 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // A live --reapply over a database with no ledger makes it inside its one
   // transaction, not here: its checks may refuse and a file may fail, and an
   // empty ledger left behind reads to preflight as a migrated brain recording
-  // none, so "Nothing was written" must hold (SMD-3325, review pass 3). In
-  // public by name: another tool's schema_migrations further along the path
-  // is not this ledger (review pass 4).
-  const ledgerInTransaction =
-    reapply && !dryRun && ((await sql`SELECT to_regclass('public.schema_migrations') IS NULL AS absent`) as { absent: boolean }[])[0].absent;
-  if (!ledgerInTransaction) await sql.unsafe(LEDGER_DDL);
+  // none, so "Nothing was written" must hold (SMD-3325, review pass 3). A
+  // --dry-run never makes it (SMD-2291): where there is none, every migration
+  // is pending, and nothing is read; where there is one, it is read as a plain
+  // run reads it. Before, its CREATE left an empty ledger on a database only
+  // inspected, and needed CREATE on public — which Postgres checks before IF
+  // NOT EXISTS looks — so a read-only role could not dry-run even an adopted
+  // brain. In public by name: another tool's schema_migrations further along
+  // the path is not this ledger (review pass 4).
+  const ledgerAbsent =
+    (dryRun || reapply) && ((await sql`SELECT to_regclass('public.schema_migrations') IS NULL AS absent`) as { absent: boolean }[])[0].absent;
+  const ledgerInTransaction = ledgerAbsent && !dryRun;
+  if (!dryRun && !ledgerInTransaction) await sql.unsafe(LEDGER_DDL);
 
   const applied = new Map<string, string>(
-    ledgerInTransaction
+    ledgerAbsent
       ? []
       : (await sql`SELECT name, sha256 FROM schema_migrations`).map(
           (r: { name: string; sha256: string }) => [r.name, r.sha256]
