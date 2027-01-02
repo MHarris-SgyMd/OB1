@@ -2576,6 +2576,9 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const cp = (...points: number[]) => String.fromCodePoint(...points);
   const hiddenText = `Har${cp(0x200b)}bour${cp(0xe0069, 0xe007f)} sur${cp(0x200d)}vey ${cp(0xf0000)}closed${cp(0x2060, 0xfeff)}, a family ${cp(0x1f468, 0x200d, 0x1f469)} and ${cp(0x645, 0x6cc, 0x200c, 0x62e)} and ${cp(0x915, 0x94d, 0x200d, 0x937)} ${cp(0x200c)}`;
   const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", hiddenText, ...openers.map(([t]) => t)];
+  // SMD-5789: runs of variation selectors after an emoji, a letter, an ideograph, a space and at the start, beside the
+  // one a red heart, a flag and a Japanese name keep; a markdown mark between a letter and its selectors.
+  foldBank.push(`${cp(0xfe06, 0xe0151)}A ${cp(0x1f600, 0xfe06, 0xfe01, 0xe0160)}b${cp(0xfe07, 0xfe08, 0xfe0f)} ${cp(0x845b, 0xe0100, 0xe0101)}城 ${cp(0xfe00)} ${cp(0x2764, 0xfe0f, 0xfe0f)} ${cp(0x1f3f3, 0xfe0f, 0x200d, 0x1f308)} **c**${cp(0xfe00, 0xfe01)}`);
   const oldPlain = (t: string) => oneLine(t).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
   const mapsAgree = foldBank.every((t) => {
     const f = foldForQuote(t);

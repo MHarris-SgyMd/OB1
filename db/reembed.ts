@@ -1343,6 +1343,11 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     if (waited === null) return stoppedWaiting();
     if (waited !== "up") return refused(waited.refused.kind, waited.refused.line);
     probed = true;
+  } else if (probed) {
+    // The start's probe answered: said through the caller's stamper, the sleep scheduler's, whose row marks it as it
+    // does each pass's (SMD-5704). The outage notice reads no wait of the scheduler's re-embed, so it reads this mark
+    // for none (db/outage-notice.ts).
+    await opts.stamper?.startAnswered?.();
   }
   if (stoppedEarly()) return 130;
   let start: Start | null;
@@ -2019,6 +2024,9 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
         onError: (e) => err(`  heartbeat ${stampKey("reembed", JOB)} not written: ${e.message.split("\n")[0]} — ${databaseUnavailable(e) ? "the database is not answering" : "a role needs the worker grant group (INSERT, UPDATE on ob1_config)"}${stopping ? "" : "; the follower goes on"}`),
       })
     : null;
+  // The follower's own row marks its provider answered where the start's probe was made and answered (SMD-5704): a
+  // follower started again mid-outage has no row while it waits at its start, and this one says the wait is over.
+  if (opts.stamper === undefined && probed) stamper?.answered?.("reembed");
   /** A pass under the follower's stamp: one that throws ends the run, its row saying so first (extract-entities.ts's). */
   const stamped = async (pass: Promise<void>): Promise<void> => {
     try {
