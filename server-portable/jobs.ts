@@ -156,7 +156,7 @@ export async function reconcileDurableJobsLost(): Promise<number> {
   return sink ? sink.reconcileRunningLost() : 0;
 }
 
-/** Tunables a caller may pass; each has a default so this module stands alone in tests. No setting of the environment feeds them (SMD-2907): a server's jobs run on the defaults. */
+/** Tunables a caller may pass; each has a default so this module stands alone in tests. No setting of the environment feeds the retention, the cap or the run bound, and no server passes them (SMD-2907): a server's jobs keep those three defaults. A server passes `track` alone. */
 export interface StartJobOptions {
   /** How long a terminal record is kept before eviction. */
   retentionMs?: number;
