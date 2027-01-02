@@ -193,6 +193,23 @@ ship at any time for an urgent fix, but carries no migration.
    renumbers past it when it merges `main` after the cut; a stamp the cut's
    branch wrote with the wrong value, not yet on `main`, is changed in place
    (the dry run says which, against `main` as last fetched: fetch first).
+
+   **Read what the section names.** A fragment is written when its PR merges,
+   and nothing reads it again at the cut, so a later PR in the same cycle can
+   remove what an earlier fragment describes (SMD-4132). Below the CHANGELOG
+   section, the dry run lists every setting (`OB1_*`) and flag (`--flag`) the
+   section names. Beside each it says where the name stands in
+   `deploy/.env.example` (live, removed or absent) and whether an earlier
+   release's section names it. It also lists the fragments that name it and
+   the ones that remove it, and marks with `!` a name new in this release that
+   one fragment adds and another removes. Read the list before `--write`. If a
+   fragment describes something the release no longer ships, reword it
+   first: on `main`, as OB1 PRs 686 and 689 did for 2.0.0, or in the cut's
+   version commit. SMD-2679's entry had promised a 60-minute sleep clock
+   (`OB1_SLEEP_BUDGET`) that SMD-3379 removed in the same release. The mark is
+   a prompt, not a proof. It sees only a removal worded `removed` or
+   `retired`, and no change that names no setting (SMD-3050's entry named a
+   folder the same release renamed), so read the section itself too.
 2. **The release.** `bun scripts/assemble-release.ts --write`, which refuses a
    tree whose `BRAIN_VERSION` or highest migration does not say the version it is
    about to record, or one that is not clean. It writes each fragment as the next

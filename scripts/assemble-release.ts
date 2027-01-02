@@ -29,7 +29,7 @@
  * arrival, whose order is by ticket. An I/O failure during --write is not planned for: revert the
  * working tree and run again.
  *
- *   bun scripts/assemble-release.ts              # DRY RUN: print the plan, touch nothing
+ *   bun scripts/assemble-release.ts              # DRY RUN: print the plan, and the settings and flags its CHANGELOG section names (releaseNames, SMD-4132); touch nothing
  *   bun scripts/assemble-release.ts --write      # write changes/NNN-*.md, changes/README.md's index, CHANGELOG.md, releases.json, server-portable/version.ts
  *   bun scripts/assemble-release.ts --self-check  # exercise the pure functions
  *
@@ -459,6 +459,138 @@ export function stoppedCut(entries: ChangeEntry[], releases: Pick<Release, "vers
   return null;
 }
 
+// ── The settings and flags a cut's section names (SMD-4132) ─────────────────
+
+/** Where the brain's settings are documented, a setting the release ships live and one it removed named as removed. */
+export const ENV_EXAMPLE = "deploy/.env.example";
+/** A setting, `OB1_` and upper-case words joined by `_`. A family written with a star (`OB1_SLEEP_*`) names no one setting and is skipped. */
+const SETTING_NAME = /(?<![\w-])OB1_[A-Z0-9]+(?:_[A-Z0-9]+)*(?![\w*])/g;
+/** A flag, `--` and lower-case words joined by `-`, as `--budget` or `--statement-timeout`; `--` alone, or before a space, is none. */
+const FLAG_NAME = /(?<![\w-])--[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\w-])/g;
+/** A clause that says something is removed: `removed` or `retired` as a word. Narrow on purpose: a wider word ("replaced", "gone") reads a fragment's account of what it replaced as a removal. */
+const REMOVAL = /\b(?:removed|retired)\b/i;
+/** An assignment line of a settings file, a comment's `#` taken off: `NAME=` and what follows. */
+const ASSIGNMENT = /^[A-Z][A-Z0-9_]*=/;
+
+/** The settings and flags a text names, each once, in the order first named. */
+export function settingNamesIn(text: string): string[] {
+  return [...new Set([...text.matchAll(SETTING_NAME), ...text.matchAll(FLAG_NAME)].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((m) => m[0]))];
+}
+
+/**
+ * Prose cut into clauses, white space folded. A sentence ends at a blank line, or after a `.`, `!` or `?` (a bracket,
+ * quote or mark closing after it) that white space follows; it is cut again after a `:` or `;` that white space
+ * follows, and a piece that names no setting or flag joins the clause before it (the first piece, the one after), so
+ * "`--baseline` and `--force` are retired: each is refused by name, and … by `--reapply`" retires two flags, not the
+ * third, while "Removed: `--quiet`" and "`OB1_X`: removed in 2.0" each keep the name beside its verb.
+ */
+export function clausesOf(text: string): string[] {
+  const sentences = text.split(/\n[ \t]*\n/).flatMap((p) => p.split(/(?<=[.!?][)\]"'`*_]*)\s+/));
+  return sentences.flatMap((s) => {
+    const clauses: string[] = [];
+    let pending = "";
+    for (const piece of s.split(/(?<=[:;])\s+/)) {
+      if (settingNamesIn(piece).length) { clauses.push(pending ? `${pending} ${piece}` : piece); pending = ""; }
+      else if (clauses.length) clauses[clauses.length - 1] += ` ${piece}`;
+      else pending = pending ? `${pending} ${piece}` : piece;
+    }
+    if (pending) clauses.push(pending);
+    return clauses;
+  }).map((c) => c.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
+/**
+ * Where each setting and flag stands in a settings file's text (deploy/.env.example's): `live` when an assignment
+ * line sets it, commented or not, or a clause names it that says nothing is removed; `removed` when only clauses
+ * that say something is removed name it ("OB1_SLEEP_QUIET and OB1_SLEEP_BUDGET were removed in v2.0.0"); a name the
+ * file does not hold is absent from the map. Comment lines are read as prose, their `#` taken off; an assignment line
+ * parts the paragraphs around it.
+ */
+export function settingsFileStatus(text: string): Map<string, "live" | "removed"> {
+  const status = new Map<string, "live" | "removed">();
+  const prose: string[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/^\s*#\s?/, "");
+    if (ASSIGNMENT.test(line.trim())) {
+      for (const n of settingNamesIn(line)) status.set(n, "live");
+      prose.push("");
+    } else prose.push(line);
+  }
+  for (const c of clausesOf(prose.join("\n"))) {
+    const removal = REMOVAL.test(c);
+    for (const n of settingNamesIn(c)) if (!removal) status.set(n, "live"); else if (!status.has(n)) status.set(n, "removed");
+  }
+  return status;
+}
+
+/** The released sections of CHANGELOG.md before a cut: from the first `## [<version>]` heading on (the preamble and `## [Unreleased]` left out); empty when no release has one. */
+export function releasedSections(changelog: string): string {
+  const at = changelog.search(/^## \[\d/m);
+  return at < 0 ? "" : changelog.slice(at);
+}
+
+/** A setting or flag a release's CHANGELOG section names: where it stands in the settings file, whether an earlier release named it, and the fragments naming it. */
+export type ReleaseName = { name: string; env: "live" | "removed" | "absent"; earlier: boolean; names: string[]; removes: string[]; flagged: boolean };
+
+/**
+ * Every setting (`OB1_*`) and flag (`--flag`) a cut's CHANGELOG section names, read from each fragment's
+ * `## Changelog` clause by clause (SMD-4132). A fragment `removes` a name a clause of its entry names that says
+ * something is removed, and `names` it when a clause that says nothing is removed does: it describes the name as the
+ * release ships it. A fragment adds a name it names that no earlier release's section does (`earlier`, read in
+ * `released`, the released sections of CHANGELOG.md); a name one fragment adds and another removes is `flagged`:
+ * v2.0.0's section promised SMD-2679's sleep clock, `OB1_SLEEP_BUDGET`, new in that release, which SMD-3379 removed
+ * in it, and the cut was fixed by hand. A name an earlier release shipped is not flagged (SMD-3196's `--quiet`,
+ * SMD-3338's `consolidate.ts --force`, beside SMD-3379 and SMD-3325 removing a `--quiet` and a `--force`), nor one a
+ * fragment both names and removes itself, saying what it replaced. `envText` is the settings file at the cut, null
+ * when there is none (every name then reads absent). Settings sort before flags, each by name. What names no setting
+ * is not seen (SMD-3050's folder, renamed in the same release), nor a removal worded without `removed` or `retired`:
+ * the list is for a reader.
+ */
+export function releaseNames(fragments: { name: string; body: string }[], envText: string | null, released: string): ReleaseName[] {
+  const env = settingsFileStatus(envText ?? "");
+  const before = new Set(settingNamesIn(released));
+  const seen = new Map<string, { names: Set<string>; removes: Set<string> }>();
+  for (const f of fragments) {
+    for (const c of clausesOf(fragmentSection(f.body, "Changelog") ?? "")) {
+      const removal = REMOVAL.test(c);
+      for (const n of settingNamesIn(c)) {
+        if (!seen.has(n)) seen.set(n, { names: new Set(), removes: new Set() });
+        seen.get(n)![removal ? "removes" : "names"].add(f.name); // set the line above
+      }
+    }
+  }
+  const flagLast = (n: string) => (n.startsWith("--") ? 1 : 0);
+  return [...seen].map(([name, { names, removes }]) => ({
+    name,
+    env: env.get(name) ?? ("absent" as const),
+    earlier: before.has(name),
+    names: [...names],
+    removes: [...removes],
+    flagged: !before.has(name) && names.size > 0 && removes.size > 0 && new Set([...names, ...removes]).size > 1,
+  })).sort((a, b) => flagLast(a.name) - flagLast(b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** The dry run's lines for releaseNames' list: one per name, `!` before a flagged one, then the flagged ones said in words. */
+export function renderReleaseNames(core: string, names: ReleaseName[]): string[] {
+  if (names.length === 0) return [`The [${core}] section names no setting (OB1_*) and no flag (--flag).`];
+  const out = [
+    `Settings and flags the [${core}] section names (SMD-4132): each beside where it stands in ${ENV_EXAMPLE} (live; removed, named there only as removed; or absent), whether an earlier release's section names it (earlier) or none does (new), and the fragments that name it and that remove it.`,
+    `Read it before --write, and reword a fragment that describes what this release no longer ships:`,
+  ];
+  const width = Math.max(...names.map((n) => n.name.length));
+  for (const n of names) {
+    const by = [n.names.length ? `named by ${n.names.join(", ")}` : "", n.removes.length ? `removed by ${n.removes.join(", ")}` : ""].filter(Boolean).join("; ");
+    out.push(`  ${n.flagged ? "!" : " "} ${n.name.padEnd(width)}  ${n.env.padEnd(7)}  ${(n.earlier ? "earlier" : "new").padEnd(7)}  ${by}`);
+  }
+  const flagged = names.filter((n) => n.flagged);
+  if (flagged.length === 0) out.push("Flagged: none — no name is added by one fragment and removed by another.");
+  else {
+    out.push(`Flagged — a name new in this release that one fragment adds and another removes; one of them describes what the release does not ship:`);
+    for (const n of flagged) out.push(`  ${n.name}: added by ${n.names.join(", ")}; removed by ${n.removes.join(", ")}`);
+  }
+  return out;
+}
+
 // ── I/O and the plan ─────────────────────────────────────────────────────────
 
 /** Where a fragment arrived on this branch's first-parent line: the commit that brought it (its full sha) and that commit's committer time. */
@@ -667,7 +799,11 @@ function buildPlan() {
   if (wrong.length) throw new Error(`the cut would not write what its fragments say, so it writes nothing:\n  - ${wrong.join("\n  - ")}`);
   const entry: Release = { version, range, server: gitHead(), upstream: UPSTREAM_PIN, date, tickets, changes: changeRange };
   if (range) entry.frozenShas = frozenShasForRange(range[0], range[1], readMig);
-  return { releases, fragments: numbered, version, range, tickets, date, indexAfter, changelogAfter, entry, before, ties: order.ties, mainUnread: order.mainUnread };
+  // The settings and flags the section names, for the dry run to list beside the settings file (SMD-4132).
+  let envText: string | null = null;
+  try { envText = readFileSync(join(ROOT, ENV_EXAMPLE), "utf8"); } catch { envText = null; } // no settings file: every name reads absent, and the dry run says so
+  const names = releaseNames(numbered, envText, releasedSections(changelogBefore));
+  return { releases, fragments: numbered, version, range, tickets, date, indexAfter, changelogAfter, entry, before, ties: order.ties, mainUnread: order.mainUnread, names, envFound: envText !== null };
 }
 
 /** What buildPlan renders: everything --write applies, and everything the dry run prints. */
@@ -687,6 +823,8 @@ function printPlan(plan: Plan) {
   if (plan.mainUnread) console.log(`\n${MAIN_UNREAD}; --write refuses until it does`);
   console.log(`\nCHANGELOG.md [${core}] section:\n`);
   console.log(renderChangelogSection(plan.version, plan.date, plan.fragments).split("\n").map((l) => "  " + l).join("\n"));
+  if (!plan.envFound) console.log(`(${ENV_EXAMPLE} not found: every name below reads absent)`);
+  console.log(renderReleaseNames(core, plan.names).join("\n") + "\n");
   if (plan.range) {
     const shas = plan.entry.frozenShas!; // buildPlan sets it whenever range is
     console.log(`releases.json entry would freeze ${Object.keys(shas).length} migration(s): ${Object.entries(shas).map(([k, v]) => `${k}:${v}`).join(", ")}`);
@@ -1005,6 +1143,40 @@ function selfCheck() {
   const cameBack = stoppedCut([...released, { name: "smd-2.md", text: "---\ntype: fixed\nbump: patch\ntickets: [SMD-2]\n---\n## Changelog\nx (SMD-2).\n\n## Record\nAnother released title (SMD-2)\n" }], [r1], committed) ?? "";
   ok(cameBack.includes("smd-2.md as 019-another-released-title.md (release 1.0.0)") && cameBack.includes("came back by a merge"), "a released record's fragment come back by a merge is refused, the release that numbered it named (SMD-4655)");
   ok(stoppedCut([...released, ...cutFrags], [], committed) === null && stoppedCut([...released, ...cutFrags], [r1], { tracked: null, head: null }) === null, "no release yet, or git unable to say, and no sign: no stopped cut (SMD-4655)");
+  // SMD-4132: the settings and flags a cut's section names. v2.0.0's entries, cut short, as they stood before OB1 PRs
+  // 686 and 689 and as the cut merged them; the settings file's removal note; an earlier release naming `--quiet`.
+  const entryOf = (name: string, entry: string) => ({ name, body: `## Changelog\n${entry}\n\n## Record\nA title (SMD-1)\n` });
+  const clock = entryOf("smd-2679.md", "The sleep scheduler now runs each sleep under a budget (SMD-2679, its second PR). A sleep runs at most 60 minutes (`--budget`, `OB1_SLEEP_BUDGET`; 0 for no clock). Each pass's connections open with `statement_timeout` 300 s (`--statement-timeout`, and their `OB1_SLEEP_*` settings).");
+  const clockMerged = entryOf("smd-2679.md", "The sleep scheduler's passes now run under session limits (SMD-2679, its second PR). The same PR gave each sleep a 60-minute clock (`--budget`, `OB1_SLEEP_BUDGET`); the work periods replaced it before any release shipped it, so no release ran a sleep to a clock.");
+  const periods = entryOf("smd-3379.md", "A period begins once no live write has landed for `OB1_SLEEP_CAPTURE` seconds (`--capture`, 20). **Upgrading:** `OB1_SLEEP_QUIET` and `OB1_SLEEP_BUDGET` (`--quiet`, `--budget`) are removed: the CLI refuses either with 2, naming what replaced it, so delete them from `deploy/.env`.");
+  const periodsMerged = entryOf("smd-3379.md", "A period begins once no live write has landed for `OB1_SLEEP_CAPTURE` seconds (`--capture`, 20). **Upgrading:** `OB1_SLEEP_QUIET` (`--quiet`) is removed: the CLI refuses it with 2, naming what replaced it, so delete it from `deploy/.env`. `--budget` and `OB1_SLEEP_BUDGET`, a per-sleep clock that main carried between releases and no release shipped, go the same way: the flag is refused, the setting read by nothing.");
+  const testOptions = entryOf("smd-3196.md", "test-live's [38b] runs through two test-only options, `quietMs` and `pollMs`, in place of `--quiet` and `--poll`'s whole seconds (SMD-3196).");
+  const envNote = "# It takes OB1_WORKER_KEY above, as the workers do.\n# OB1_SLEEP_QUIET and OB1_SLEEP_BUDGET were removed in v2.0.0: a value left\n# here is ignored.\n#\n# OB1_SLEEP_CAPTURE=20\n";
+  const earlier = releasedSections("# Changelog\n\nRead `--fixture`.\n\n## [Unreleased]\n\n## [1.9.0] - 2026-10-01\n\n### Added\n- The sleep scheduler waits `OB1_SLEEP_QUIET` seconds (`--quiet`) (SMD-2678).\n");
+  ok(earlier.startsWith("## [1.9.0]") && !earlier.includes("--fixture"), "the released sections leave out CHANGELOG.md's preamble and ## [Unreleased] (SMD-4132)");
+  const nameOf = (list: ReleaseName[], name: string) => list.find((n) => n.name === name);
+  const before686 = releaseNames([clock, periods, testOptions], envNote, earlier);
+  ok(before686.filter((n) => n.flagged).map((n) => n.name).join() === "OB1_SLEEP_BUDGET,--budget", "before OB1 PRs 686 and 689, the clock's setting and flag are flagged, and nothing else (SMD-4132)");
+  const budget = nameOf(before686, "OB1_SLEEP_BUDGET");
+  ok(budget?.env === "removed" && !budget.earlier && budget.names.join() === "smd-2679.md" && budget.removes.join() === "smd-3379.md", "OB1_SLEEP_BUDGET: removed in the settings file, new in the release, added by SMD-2679, removed by SMD-3379 (SMD-4132)");
+  const rendered = renderReleaseNames("2.0.0", before686);
+  ok(rendered.some((l) => /^ {2}! OB1_SLEEP_BUDGET +removed +new +named by smd-2679\.md; removed by smd-3379\.md$/.test(l)) && rendered.includes("  OB1_SLEEP_BUDGET: added by smd-2679.md; removed by smd-3379.md"), "the dry run's list marks the flagged name and says who added and who removed it (SMD-4132)");
+  const quiet = nameOf(before686, "OB1_SLEEP_QUIET");
+  ok(quiet?.env === "removed" && quiet.earlier && quiet.removes.join() === "smd-3379.md" && !quiet.flagged, "a name an earlier release shipped and this one removes: listed, not flagged (SMD-4132)");
+  const quietFlag = nameOf(before686, "--quiet");
+  ok(quietFlag?.earlier === true && quietFlag.names.join() === "smd-3196.md" && quietFlag.removes.join() === "smd-3379.md" && !quietFlag.flagged, "a name an earlier release shipped, named by one fragment and removed by another, is not flagged: no fragment added it (SMD-4132)");
+  ok(nameOf(before686, "OB1_SLEEP_CAPTURE")?.env === "live" && nameOf(before686, "--statement-timeout")?.env === "absent" && !nameOf(before686, "OB1_SLEEP") && !before686.some((n) => n.name.endsWith("_") || n.name.includes("*")) && !nameOf(before686, "OB1_WORKER_KEY"), "a commented assignment is live, a name the file lacks absent, a starred family no name, and a name only the file holds not listed (SMD-4132)");
+  const merged = releaseNames([clockMerged, periodsMerged, testOptions], envNote, earlier);
+  ok(merged.every((n) => !n.flagged) && renderReleaseNames("2.0.0", merged).at(-1)!.startsWith("Flagged: none") && nameOf(merged, "OB1_SLEEP_BUDGET")?.names.join() === "smd-2679.md,smd-3379.md", "the 2.0.0 cut as merged flags nothing (SMD-4132)"); // renderReleaseNames returns at least its heading
+  // Clauses: a removal's verb reaches the names in its own clause, not those after a `:` that name their own.
+  const retired = releaseNames([entryOf("smd-3325.md", "`migrate.ts --baseline` and `--force`, its override, are retired: each is refused by name, and a schema with no ledger is brought under the migrator by `--reapply`: every file idempotent (SMD-3325).")], null, "");
+  ok(nameOf(retired, "--baseline")?.removes.length === 1 && nameOf(retired, "--force")?.removes.length === 1 && nameOf(retired, "--reapply")?.removes.length === 0 && nameOf(retired, "--reapply")?.names.length === 1, "a clause after a colon that names its own flag is not read as retired with the clause before it (SMD-4132)");
+  const labelled = releaseNames([entryOf("smd-7.md", "Removed: `--foo`. `OB1_BAR`: removed in 2.0. `OB1_BAZ` stays.")], envNote, "");
+  ok(nameOf(labelled, "--foo")?.removes.length === 1 && nameOf(labelled, "OB1_BAR")?.removes.length === 1 && nameOf(labelled, "OB1_BAZ")?.names.length === 1 && nameOf(labelled, "OB1_BAZ")?.removes.length === 0, "a nameless piece before or after a colon joins the clause beside it, so a label's verb reaches its names (SMD-4132)");
+  const selfReplaced = releaseNames([entryOf("smd-8.md", "`OB1_NEW` replaces `OB1_OLD`. `OB1_OLD` is removed.")], null, "");
+  ok(selfReplaced.every((n) => !n.flagged) && selfReplaced.every((n) => n.env === "absent"), "a fragment that names and removes a name itself is not flagged; with no settings file every name is absent (SMD-4132)");
+  ok(settingsFileStatus("# OB1_X was removed in v9.\nOB1_X=\n").get("OB1_X") === "live" && settingsFileStatus("# OB1_X was removed in v9.\n").get("OB1_X") === "removed", "a name the settings file sets is live though a note names it removed; one only the note names is removed (SMD-4132)");
+  ok(renderReleaseNames("1.0.0", []).join() === "The [1.0.0] section names no setting (OB1_*) and no flag (--flag).", "a section that names no setting or flag says so (SMD-4132)");
   if (bad === 0) console.log("assemble-release.ts self-check PASS");
   return bad === 0 ? 0 : 1;
 }
