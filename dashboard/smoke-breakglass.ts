@@ -117,7 +117,8 @@ if (AS_UP) {
 // The origin: no key, whatever a client says of its listener.
 const page = await req(`${MAIN}/signin`);
 assert(page.status === 200 && page.html.includes('data-testid="unavailable"') && !page.html.includes('name="key"') && page.html.includes(`${new URL(BG).port}/dashboard/`), `on the origin, with the authorization server down, the page says sign-in is unavailable, names the break-glass port and offers no key (${page.status})`);
-const forged = await Promise.all([{ "X-OB1-Listener": "breakglass" }, { "X_OB1_Listener": "breakglass" }].map((h) => req(`${MAIN}/signin`, { headers: h })));
+const forgeries: Record<string, string>[] = [{ "X-OB1-Listener": "breakglass" }, { "X_OB1_Listener": "breakglass" }];
+const forged = await Promise.all(forgeries.map((h) => req(`${MAIN}/signin`, { headers: h })));
 assert(forged.every((r) => r.status === 200 && !r.html.includes('name="key"') && !r.html.includes('data-testid="breakglass"')), `…and a forged X-OB1-Listener, or its underscore spelling, never reaches the GUI: no key offered (${forged.map((r) => r.status).join(", ")})`);
 const mainPort = new URL(MAIN).port || "80";
 const posts = await Promise.all([

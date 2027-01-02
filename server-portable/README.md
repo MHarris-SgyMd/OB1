@@ -1461,18 +1461,25 @@ shows its parts all the same, and each of these reads names what supersedes it b
     database (review pass 1). `statement` is the result's own text. The thought that
     shows it is named by id. A label must not carry outside text into a read filtered to keep it out, as the
     relations label was decided.
-  - **MCP prints one line a result:** `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result 3; «the
-    cap is 40 seats» is done or settled (edited since judged), shown by ID <id> — fetch this thought for the words
-    that show each (its first 20 parts)`.
+  - **MCP prints one line a result, the statements last:** `⚠ Settled in part: 1 no longer holds, shown by Result 3;
+    2 is done or settled (edited since judged), shown by ID <id> — fetch this thought for the words that show each
+    (its first 20 parts). The statements, in the text's order: «we bill monthly» «the cap is 40 seats»`.
+    - Each part names its statement by number, and the statements follow the line's last label, `The statements, in
+      the text's order:` (`The statement:` for one), numbered from 1 by their place there. Everything after it is the
+      result's own text, so the parts before it, each its group and the thought that shows it, are the brain's words
+      alone (SMD-4700: quoted in the middle of the line, a mark that looks like the fence, `》` or `≫`, closed the
+      quote and forged a second part). What it does not close: with two statements or more, a number points to a
+      quote by its place, so a statement holding a look-alike pair or a copy of the label can shift which words a
+      reader counting quotes takes a number to name. Fetch gives each part with its statement as a field.
     - Another result on the page is named by its place, any other thought by `ID` and its id, as the relations line
       names one.
     - A statement is quoted up to 160 characters, on the one line, its own guillemets shown as single ones.
-    - A part's marks stand in brackets, each beside the thought it is of. After the statement: its thought edited
-      since it was judged, which the reply keys once. After the thought that shows it: that thought superseded, and
-      its text no longer holding the words that showed it. (Review pass 7: the three stood in one bracket after the
-      thought that shows the part, where the first read as that thought's edit.)
-    - A slot goes to a part, not to a statement: one that several thoughts each show settled is quoted once for each
-      (SMD-4619).
+    - A part's marks stand in brackets, each beside the thought it is of. After the statement's number: its thought
+      edited since it was judged, which the reply keys once. After the thought that shows it: that thought superseded,
+      and its text no longer holding the words that showed it. (Review pass 7: the three stood in one bracket after
+      the thought that shows the part, where the first read as that thought's edit.)
+    - A slot goes to a part, not to a statement: one that several thoughts each show settled is a part for each,
+      under one number, and quoted once (SMD-4619).
     - The line stands after who wrote the text and after the ingested notice, on every page: it quotes the result's
       own text.
   - **MCP's structured value** carries each part's id, group, word and flags and the other thought's id, trust, time
@@ -3043,7 +3050,7 @@ argument writes it and two tools read it, over REST and MCP alike:
 | --- | --- | --- | --- |
 | `capture_thought`'s `support` | `POST /v1/thoughts`, in the body | capture (refused a capture-only key) | the capture's value with `support`: record_support's answer, or null when none was sent |
 | `update_thought`'s `support` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `support`; `supportOnly` when it came alone |
-| `thought_support` | `GET /v1/thoughts/{id}/support` | read | `{found, thoughtId, origin, state, coverage, thoughtMoved, entries, sets, facetId, writer, recipe, writtenAt}`; `{found: false}` for no thought, with `forgotten: true` for a forgotten one |
+| `thought_support` | `GET /v1/thoughts/{id}/support` | read | `{found, thoughtId, origin, state, coverage, thoughtMoved, entries, sets, facetId, writer, recipe, writtenAt, provenance}`; `{found: false}` for no thought, with `forgotten: true` for a forgotten one |
 | `thought_dependents` | `GET /v1/thoughts/{id}/dependents?limit=` | read | `{dependents: [{thoughtId, origin, relation, set, facetId}], truncated}` |
 
 - **The argument** is `{entries: [{source_id, source_fingerprint?, relation, set?}],
@@ -3138,6 +3145,32 @@ argument writes it and two tools read it, over REST and MCP alike:
   `truncated` says whether more stand: the cap is one under 173's own clamp of 2000, so
   that row is always one the brain gives. Neither is a refusal: an id that is no thought
   answers `thought_support` found false and `thought_dependents` no rows.
+- **Each source's provenance is read beside it** (SMD-3895 PR 3, migration 191).
+  `thought_support`'s `provenance` is `{upstreamsRead, acquisitionRead, moreThoughts, thoughts}`,
+  as each source stands now, `thoughts` keyed by each source still in the brain (every
+  `sourceState` but forgotten and gone): `acquisition` (`{word, declaredAt,
+  textChangedSince}`: `word` observed, reported, copied, inferred or unknown, the one on
+  its newest write that declared one; `declaredAt` that write's ISO time;
+  `textChangedSince` true when its text now differs from the text it was declared on,
+  so the word may describe an earlier text; an edit of white space or letter case alone
+  is none, and a text put back reads unchanged; null where none was declared) and
+  `upstreams` (its open entries and those marked
+  unavailable, as `thought_upstreams` lists them, the first 20, `moreUpstreams` the
+  rest). It is read in the statement that reads `support_of`, one snapshot. Nothing counts them as independent, nor folds them into one (SMD-3905). The MCP text
+  gives a line a source (its acquisition, its entries counted by kind and by mark; past
+  ten, those with nothing on one line), names each upstream two or more of them share,
+  and each source whose upstream entry is another of them, and says a source in no such
+  line is not thereby independent; a `moved` source's line says it is of its text now;
+  the value holds every entry. `upstreamsRead`
+  false (a role that cannot read `thought_upstreams`, or either of `thought_sources`
+  and `thought_forgotten`): each `upstreams` and `moreUpstreams` null;
+  `acquisitionRead` false (a role that cannot read `thought_audit`): each
+  `acquisition` null. At most 1000 sources are read, the first distinct ones in the
+  entries' order, `moreThoughts` counting the rest. A brain before 191: `provenance`
+  null. `thought_impact` carries the same for each thought entry its page lists, its
+  text naming for the page the shared upstreams, the copies among them, and each
+  listed thought whose upstream entry names the thought being corrected; it walks
+  records, so a thought linked to the root by an upstream entry alone is not listed.
 - A role without the `support` grant group, holding the capture group, has
   `update_thought` with `support` alone fail, naming the table; a capture or an edit with
   `support` answers, the thought written and its `support` `UNAVAILABLE`
@@ -3317,7 +3350,7 @@ read, over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `thought_impact` | `GET /v1/thoughts/{id}/impact?fingerprint=&max_depth=&work_cap=&after=&limit=` | read | `{found, thoughtId, fingerprint, replaced, maxDepth, workCap, complete, cut, reachedDepth, visited, rows, counts, unread, entries, cursor}`; `{found: false, forgotten}` for no thought |
+| `thought_impact` | `GET /v1/thoughts/{id}/impact?fingerprint=&max_depth=&work_cap=&after=&limit=` | read | `{found, thoughtId, fingerprint, replaced, maxDepth, workCap, complete, cut, reachedDepth, visited, rows, counts, unread, entries, provenance, cursor}`; `{found: false, forgotten}` for no thought |
 
 - **What it walks.** The edges a thought rests on another by are followed: a support
   record's entry, a citation, `derived_from` on a thought with no record, and a lineage

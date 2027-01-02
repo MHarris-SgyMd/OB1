@@ -2806,14 +2806,24 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     },
     during: (p) => p,
     alive: async () => {},
-    async startWait(on) {
+    async startWait(on, answered) {
       if (on) waitingAtStart.add(pass);
       else waitingAtStart.delete(pass);
+      // The pass's provider answered and refused nothing (SMD-5704): marked on the row, by pass, which the coordinator's
+      // outage notice reads to know the pass is back. A pass's ok word is no such answer: re-embed set down mid-wait
+      // stamps one.
+      if (!on && answered === true) stamper.answered?.(pass);
       await sayWaiting();
     },
-    async providerWait(on, byThought) {
+    // A start whose first probe answered, no wait begun: marked too, so a wait a set-down or a stop ended earlier, in
+    // this scheduler or the one before it, is known to be over. No write of its own: the pass's next stamp carries it.
+    async startAnswered() {
+      stamper.answered?.(pass);
+    },
+    async providerWait(on, byThought, answered) {
       if (on) waitingMidPass.add(pass);
       else waitingMidPass.delete(pass);
+      if (!on && answered === true) stamper.answered?.(pass);
       // Each wait its own: its start is the bound's, taken as the word comes (SMD-4254). The first of an isolation
       // begins the isolation's count, which runs on between its waits (review pass 2).
       if (pass === "reembed") {
