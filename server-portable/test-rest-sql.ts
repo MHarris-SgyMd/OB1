@@ -1726,20 +1726,28 @@ console.log("\n[9] `bun api.ts` as the entry wires the durable job store for the
       if (!answered) await Bun.sleep(100);
     }
     assert(answered, "the REST core answers its keyless /health as Bun's entry, which builds no store");
-    while (mineStatus === "running" && Date.now() < deadline) {
+    // Read at least once, the deadline spent or not: a start that never answered spends it all, and the row must not
+    // say `running` of a job it never read (SMD-3301).
+    for (;;) {
       mineStatus = await status(mine);
-      if (mineStatus === "running") await Bun.sleep(100);
+      if (mineStatus !== "running" || Date.now() >= deadline) break;
+      await Bun.sleep(100);
     }
     assert(mineStatus === "lost", `the REST core's own job left running is reconciled to lost at start-up, before any keyed request (${mineStatus})`);
     assert((await status(theirs)) === "running", "…and a live job of a door it does not name, on the same database, is not");
-    const scan = await realFetch(`http://127.0.0.1:${port}/v1/scans`, { method: "POST", headers: { "x-brain-key": KEYS.reader, "content-type": "application/json" }, body: JSON.stringify({ limit: 5 }) });
-    const { jobId } = await scan.json() as { jobId: string };
+    // A dead child, or an answer that is not JSON, fails the row with what came back, not the suite (SMD-3301).
+    const scan = await realFetch(`http://127.0.0.1:${port}/v1/scans`, { method: "POST", headers: { "x-brain-key": KEYS.reader, "content-type": "application/json" }, body: JSON.stringify({ limit: 5 }) })
+      .then(async (r) => ({ status: r.status, text: await r.text() }))
+      .catch((e: Error) => ({ status: 0, text: `(no answer: ${e.message})` }));
+    let jobId: unknown;
+    try { jobId = (JSON.parse(scan.text) as { jobId?: unknown }).jobId; } catch {}
+    const jobUuid = typeof jobId === "string" && /^[0-9a-f-]{36}$/i.test(jobId) ? jobId : undefined;
     let door: string | undefined;
-    for (let i = 0; i < 50 && door === undefined; i++) {
-      door = (await sql`SELECT door FROM jobs WHERE id = ${jobId}::uuid`)[0]?.door;
+    for (let i = 0; jobUuid !== undefined && i < 50 && door === undefined; i++) {
+      door = (await sql`SELECT door FROM jobs WHERE id = ${jobUuid}::uuid`)[0]?.door;
       if (door === undefined) await Bun.sleep(100);
     }
-    assert(scan.status === 202 && door === "open-brain-api", `a scan the REST core starts is recorded as its own (${scan.status}, door ${door})`);
+    assert(scan.status === 202 && door === "open-brain-api", `a scan the REST core starts is recorded as its own (${scan.status}, door ${door}${jobUuid === undefined ? `, no job id in ${JSON.stringify(scan.text.slice(0, 120))}` : ""})`);
   } finally {
     child.kill();
     const hung = setTimeout(() => child.kill("SIGKILL"), 10_000);
