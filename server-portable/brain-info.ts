@@ -1184,13 +1184,37 @@ const COUNT_SQL: Record<CountedTable, (sql: SqlTag) => Promise<{ n: number }[]>>
  * The cast sits in an inner CASE, after the validity test, because AND does
  * not order its operands. The pattern is spelled with [0-9], not \d: a Bun
  * template drops the backslash. `metadata ? key` is the GIN index 001 builds.
+ *
+ * The rule is watermarkMaxSql's, below, over `v`: a tag takes only its own
+ * literal, so the text is spelled out here, and test-server holds the two
+ * equal. graph-centrality's coverage reads its last_sync by the same builder
+ * (SMD-2654), so the two surfaces name one watermark.
  */
-const BOARD_SYNC_SQL = (sql: SqlTag) => sql`
+export const BOARD_SYNC_SQL = (sql: SqlTag) => sql`
   SELECT to_char(max(CASE WHEN v ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)$'
                            AND pg_input_is_valid(v, 'timestamptz')
                           THEN CASE WHEN v::timestamptz <= now() + interval '1 hour' THEN v::timestamptz END END) AT TIME ZONE 'UTC',
                  'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS w
     FROM (SELECT metadata->>'linear_updated_at' AS v FROM thoughts WHERE metadata ? 'linear_updated_at') s`;
+
+/**
+ * BOARD_SYNC_SQL's rule as SQL text, for a read that runs text (SMD-2654):
+ * the newest usable instant among a text column's values, in UTC to the
+ * millisecond (`…mmmZ`, boardSyncValue's shape), or NULL when none is usable.
+ * Usable is the comment above BOARD_SYNC_SQL's: the full ISO pattern,
+ * pg_input_is_valid in an inner CASE before the cast, at most an hour past
+ * the database's clock. The max is over instants, not the stored text, so
+ * two offsets order by the moment they name. `column` is a plain identifier
+ * of the caller's query, never input; anything else is refused.
+ */
+export function watermarkMaxSql(column: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/.test(column)) throw new Error(`watermarkMaxSql: ${JSON.stringify(column)} is not a plain column name`);
+  const v = column;
+  return `to_char(max(CASE WHEN ${v} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)$'`
+    + ` AND pg_input_is_valid(${v}, 'timestamptz')`
+    + ` THEN CASE WHEN ${v}::timestamptz <= now() + interval '1 hour' THEN ${v}::timestamptz END END) AT TIME ZONE 'UTC',`
+    + ` 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+}
 
 /** The watermark as the record carries it: the read's instant, or null when no thought has a usable one. Anything else is a read that did not answer. */
 export function boardSyncValue(w: unknown): string | null {
