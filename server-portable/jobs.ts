@@ -85,7 +85,7 @@ export interface JobHandle {
 /**
  * The handle's routes under the endpoint the call came to (`/mcp` behind the
  * proxy, nothing at a bare server's root): the server answers /jobs/<id> under
- * any prefix (index.ts JOBS_PATH), and behind the proxy a root-relative link
+ * any prefix (mcp-server/app.ts's JOBS_PATH), and behind the proxy a root-relative link
  * reached the server only through the legacy route, which v2.0.0 removed
  * (SMD-2532). `endpoint` has no trailing slash.
  */
@@ -156,15 +156,15 @@ export async function reconcileDurableJobsLost(): Promise<number> {
   return sink ? sink.reconcileRunningLost() : 0;
 }
 
-/** Tunables the caller feeds from env(); each has a default so this module stands alone in tests. */
+/** Tunables a caller may pass; each has a default so this module stands alone in tests. No setting of the environment feeds them (SMD-2907): a server's jobs run on the defaults. */
 export interface StartJobOptions {
   /** How long a terminal record is kept before eviction. */
   retentionMs?: number;
   /** The hard cap on records; the oldest terminal ones are evicted to make room. */
   maxJobs?: number;
-  /** Auto-fail a run that exceeds this (0 disables). */
+  /** Auto-fail a run that exceeds this (0 disables); a suite's, since no server passes one. */
   maxRunMs?: number;
-  /** Wrap the detached run, so the SIGTERM drain waits for it — index.ts passes toolCalls.track. A wrapper that returns void (fire-and-forget) is fine; startJob does not depend on the return. */
+  /** Wrap the detached run, so the SIGTERM drain waits for it — api.ts passes its calls.track, through the REST app to the job's starter. A wrapper that returns void (fire-and-forget) is fine; startJob does not depend on the return. */
   track?: <T>(run: () => Promise<T>) => Promise<T> | void;
   /** The clock, injectable for tests. */
   now?: () => number;
@@ -419,7 +419,7 @@ export function startJob(
 
   if (maxRunMs > 0) {
     rec.maxRunTimer = setTimeout(() => {
-      finish(rec, "failed", { error: { message: `job exceeded ${Math.round(maxRunMs / 1000)} s (OB1_JOB_MAX_MS)`, code: "JOB_TIMEOUT" } });
+      finish(rec, "failed", { error: { message: `job exceeded ${Math.round(maxRunMs / 1000)} s`, code: "JOB_TIMEOUT" } });
     }, maxRunMs);
     rec.maxRunTimer.unref?.();
   }
@@ -442,7 +442,7 @@ export function startJob(
     }
   };
   // Detached, but tracked: the SIGTERM drain waits on it up to its bound
-  // (index.ts wires toolCalls.track in), then markRunningLost cuts it. Wrapped
+  // (api.ts wires its calls.track in), then markRunningLost cuts it. Wrapped
   // in Promise.resolve so a `track` that returns void (a test's) is fine too;
   // exec routes every throw to finish(), so this only guards the wrapper. Its
   // model calls are background, though a request started it: nobody waits on

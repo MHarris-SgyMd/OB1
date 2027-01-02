@@ -3565,6 +3565,11 @@ stripped (`X-Forwarded-Prefix`).
   body, and never runs the operation, so a HEAD for a thought that is not there, or with
   a `since` or `after` the operation itself would refuse, is still a 200. A method a path
   does not take is a 405 naming those it does.
+- **A scan is a job.** `POST /v1/scans` answers 202 with a handle at once, and the scan
+  runs on in the REST core; `GET /v1/jobs/{job_id}` and its `/stream` read it, for the
+  key that started it alone. A job is given 30 minutes: one still running then is
+  failed, code `JOB_TIMEOUT`, message `job exceeded 1800 s`, and its body's signal
+  aborted (`jobs.ts`'s `DEFAULT_JOB_MAX_MS`). No setting changes that bound (SMD-2907).
 - **`GET /openapi.json`** is built from the same two sources, so it lists every
   operation with the input its route parses. **`GET /v1/whoami`** names the
   calling key, its scope, its digest, its agent id and the operations it may
@@ -3735,7 +3740,7 @@ bun test-auth.ts          # scoped, hashed, named keys, through the MCP server a
 bun test-rest.ts          # the REST core's routes, OpenAPI, authorization ladder, its JSON request line and its spans, a forwarder's traceparent continued, over a stub core, `bun api.ts` stopped mid-request, and where it listens (OB1_LISTEN_HOST, SMD-3323)
 bun test-plugins.ts       # plugins in the contract: manifests, OB1_PLUGINS, an operation through REST, OpenAPI, whoami and MCP behind the scope gate, ctx.call, the plugin login URL, the GUI's registry at GET /v1/plugins, and webhooks: verifyTimestamped, onceById, ctx.defer and the example's replay refusals, a plugin operation's span, a webhook fault's and its deferred work's, through the MCP server as a REST client (mcp-server/, SMD-2287)
 bun test-thoughts.ts      # the pure rules, no database or provider: the type aliases, titles and URLs, the embed and chunk-context prompts, the extraction window and its parsing, the consolidate judge's verdicts and decide mode, chunking, the entity gate and genre, the provider's state and the vector mender, and a thought's own subject: its rules, its key and the question pinned by hash (SMD-3306)
-bun test-jobs.ts          # the async job registry in memory: the lifecycle, ownership, the SSE frames, retention, the cap and the durable sink through a fake (SMD-2273, SMD-2318)
+bun test-jobs.ts          # the async job registry in memory: the lifecycle, ownership, the SSE frames, retention, the cap, the durable sink through a fake (SMD-2273, SMD-2318) and a run's bound, JOB_TIMEOUT and its words (SMD-2907)
 bun run test:local        # fully local provider, no credential
 bun run test:sql          # store conformance, real Postgres in a container
 bun run test:e2e          # the whole server over MCP with no Supabase at all, OB1_STORE unset, through the MCP server as a REST client (mcp-server/, SMD-2287)
