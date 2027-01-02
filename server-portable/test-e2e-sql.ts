@@ -3923,16 +3923,18 @@ console.log("\n[18] The serving entry wires the durable job store when it first 
       if (!answered) await Bun.sleep(100);
     }
     assert(answered, "the entry answers a keyless /health, which builds no store");
-    while (status === "running" && Date.now() < deadline) {
-      status = (await sql`SELECT status FROM jobs WHERE id = ${jobId}::uuid`)[0]?.status;
-      if (status === "running") await Bun.sleep(100);
-    }
+    // A job's status until it leaves `running` or the deadline passes, read at least once: a start that never answered
+    // spends the whole deadline, and a row must not say `running` of a job it never read (SMD-3301).
+    const settled = async (id: string): Promise<string> => {
+      for (;;) {
+        const s = String((await sql`SELECT status FROM jobs WHERE id = ${id}::uuid`)[0]?.status);
+        if (s !== "running" || Date.now() >= deadline) return s;
+        await Bun.sleep(100);
+      }
+    };
+    status = await settled(jobId);
     assert(status === "lost", `the retired MCP server's job (door open-brain) is reconciled to lost at start-up, before any keyed request (${status})`);
-    let own = "running";
-    while (own === "running" && Date.now() < deadline) {
-      own = (await sql`SELECT status FROM jobs WHERE id = ${apiJob}::uuid`)[0]?.status;
-      if (own === "running") await Bun.sleep(100);
-    }
+    const own = await settled(apiJob);
     const [{ status: other }] = await sql`SELECT status FROM jobs WHERE id = ${otherJob}::uuid`;
     assert(own === "lost" && other === "running", `…and the REST core's own prior one, while a door it does not name is left alone (${own}, ${other})`);
   } finally {
