@@ -1105,8 +1105,8 @@ network of its own, `postgres-port`, for its loopback port, and
 | `postgres` | `postgres:5432` on `data` alone — the migrator, the REST core, the coordinator's passes and the import runner; from `egress` the name does not resolve and its address does not answer (CI's "Postgres answers on the data network alone") | Nothing. `compose exec postgres psql -U postgres openbrain` for psql, `compose exec -T postgres pg_dump -U postgres openbrain > dump.sql` for a backup. A tool run from a checkout (`db/reembed.ts`, `db/extract-entities.ts`, `db/consolidate.ts`, the evals) adds `-f deploy/compose.host-ports.yaml`, which publishes it on `127.0.0.1:${POSTGRES_PORT:-5432}` — choose that when the stack comes up: adding or dropping the file later recreates `postgres` and, through `depends_on`, `api` | Never. `POSTGRES_BIND` exists for a firewalled host you have looked at; it is the superuser on the whole brain |
 | `ollama` (`--profile local-models`) | `ollama:11434` on `egress` — the server and `ollama-pull` | Nothing. `compose exec ollama ollama pull <model>`; the host-ports file publishes it on `127.0.0.1:${OLLAMA_PORT:-11434}` for an eval run from a checkout | Not intended; an unauthenticated model API |
 | `jev` (`--profile jev`) | `jev:8020` on `egress` — the server's preflight, and a spike run in a container | Nothing. The host-ports file publishes it on `127.0.0.1:${JEV_PORT:-8020}` for a spike run from a checkout (`OB1_JEV_BASE_URL=http://127.0.0.1:8020`) | Not intended; an unauthenticated model API, as Ollama's is |
-| `coordinator` | Listens on nothing; its passes (`OB1_PASSES`: board-sync, the workers, the sleep scheduler) dial `postgres:5432` on `data`, and the model provider and Linear's API on `egress` | Nothing | Nothing |
-| `n8n` (`--profile orchestration`) | `n8n:5678` on `egress`, which nothing in the stack dials; n8n dials `orchestration-runner:8090` and the vendors its workflows name, and its brain calls go to the REST core as `api:8000` (SMD-2295), all on `egress`. A run's calls go to the REST core's run listener, `run.ob1.internal:8001`, on `runs`, which it and the REST core alone join (SMD-5670). Not the mesh, where every backend the proxy reaches is (a tier of another project joined it, its server `server` too, from SMD-2294 to SMD-2874) | `127.0.0.1:${N8N_PORT:-5678}`: the editor, the public API (`/api/v1`), webhooks (`/webhook/…`) and MCP endpoints (`/mcp/…`), behind the owner's password and the keys provisioning stores | Through a TLS proxy, as the server. `N8N_BIND=0.0.0.0` only for a proxy on another machine, and then its keys ride every request in clear until the proxy |
+| `coordinator` | Listens on nothing by default; its passes (`OB1_PASSES`: board-sync, the workers, the sleep scheduler) dial `postgres:5432` on `data`, and the model provider and Linear's API on `egress`. With `OB1_SLOT_RELAY_KEY` set it listens at `coordinator:8096` for the api's slot asks, and with `OB1_DISPATCH_KEY` set, and the two keys it wants beside it, at `coordinator:8097` for the REST core's requests to start a plugin workflow's run (SMD-5504), each on `data` and `egress` and each refused without its key; the dispatch dials `n8n:5678` on `egress` and the api's `/v1/run-end` | Nothing | Nothing |
+| `n8n` (`--profile orchestration`) | `n8n:5678` on `egress`, which nothing in the stack dials but the coordinator's dispatch, where `OB1_DISPATCH_KEY` is set (SMD-5504); n8n dials `orchestration-runner:8090` and the vendors its workflows name, and its brain calls go to the REST core as `api:8000` (SMD-2295), all on `egress`. A run's calls go to the REST core's run listener, `run.ob1.internal:8001`, on `runs`, which it and the REST core alone join (SMD-5670). Not the mesh, where every backend the proxy reaches is (a tier of another project joined it, its server `server` too, from SMD-2294 to SMD-2874) | `127.0.0.1:${N8N_PORT:-5678}`: the editor, the public API (`/api/v1`), webhooks (`/webhook/…`) and MCP endpoints (`/mcp/…`), behind the owner's password and the keys provisioning stores | Through a TLS proxy, as the server. `N8N_BIND=0.0.0.0` only for a proxy on another machine, and then its keys ride every request in clear until the proxy |
 | `orchestration-runner` (`--profile orchestration`) | `orchestration-runner:8090` on `egress`, which n8n's import templates dial with `OB1_RUNNER_KEY`; it dials `postgres:5432` on `data` as its own role, `ob1_orchestration_runner`, and the model provider, and for a live-API emitter the hosts its pipeline names. Its emitters dial nothing (SMD-2289) | Nothing | Nothing |
 | `lgtm` (`--profile observability`) | `lgtm.ob1.internal` on the `mesh` network: the MCP server and the REST core send their OTLP to `:4318` there, and with `compose.grafana-public.yaml` the proxy dials its Grafana at `:3000` for `/grafana`. On the internal `telemetry` network its collector scrapes `pg-exporter` every 30 s. Its Prometheus, Tempo, Loki and Pyroscope listen on its own loopback. It dials nothing else by itself — a data source its admin adds reaches any name on `mesh` or `telemetry` ("The observability profile" below) — and shares no network with Postgres or the model providers | Nothing by default. `compose.grafana-port.yaml` publishes its Grafana on `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`, an origin of its own; `compose.grafana-public.yaml` routes `/grafana` on the proxy's port | Grafana's own sign-in, anonymous access off: through a TLS proxy to the loopback port (`GRAFANA_ORIGIN` its https origin), or at `/grafana` with `compose.grafana-public.yaml`, which shares the stack's origin ("The observability profile" below) |
 | `pg-exporter` (`--profile observability`) | `pg-exporter.ob1.internal:9187` on the internal `telemetry` network, where lgtm's collector scrapes it at `/cgi-bin/metrics`, the one path that answers; nothing on `data` reaches that port, and the exporter itself listens on the container's loopback (SMD-3023). It dials `postgres:5432` on `data` as `ob1_monitor` (a member of `pg_monitor` alone). It shares no network with the model providers or the mesh | Nothing | Nothing |
@@ -1883,6 +1883,56 @@ reboot, `task_status` is the one read that says whether everything came back.
 The row is one coordinator's: a second started beside it (`compose run
 coordinator`, a checkout's run) writes nothing over it and says so in its log —
 two coordinators run their passes twice.
+
+A pass whose model server or decision tier does not answer waits for it and
+does nothing meanwhile, while every container reads healthy. The coordinator
+reads the passes' rows every minute, and once a pass has waited
+`OB1_OUTAGE_NOTICE_MINUTES` (15; whole minutes to 1440, 0 for never) it opens
+an item in the brain to say so: one for the outage, which the agenda shows,
+naming the passes that wait and since when. It closes the item once the pass is
+back and has not been seen waiting for five minutes. The pass says so itself:
+its row marks when its provider last answered a probe and refused nothing
+(`answered`), at a start or as a wait ended, and a newer mark than the one it
+had waiting is the pass back, and stays so until the pass is seen waiting
+again, whatever its row shows later (a coordinator recreated inside the five
+minutes writes rows with no mark). One pause shorter than the set time opens
+nothing; an outage's waits add up until its passes have been back for five
+minutes. The time is the pass's own wait, not its provider's outage: a waiting
+pass asks again at growing pauses, five minutes apart at most, so it can wait
+up to that much longer than the provider was out, and a provider out ten
+minutes or more can open an item.
+
+The item says a pass waits, not on which of the two: preflight's rows dial each
+and say. A provider that comes back with a refusal (a key revoked, a model
+unserved) is not back, whether the pass then stops or the scheduler holds it
+for a retry: the item stays open, and preflight says the refusal. An item you
+settled yourself is left as you set it, and one whose passes never say they are
+back is closed after a day, saying so. That can happen with the provider
+mended: a coordinator recreated after the mend marks a pass back only when a
+period next starts it, and a follower stopped while it waited says nothing
+until it is started again. If preflight reads ok and the item is still open,
+settle it yourself. A close the database refuses or times out is asked again
+each minute, for a day from the first time it was asked, then the item is left
+open and the log says so. With the setting at 0 no watch runs, so an item open
+from before stays open until you settle it.
+
+Not seen: a `workers` follower waiting at its start, which writes no row until
+its first pass; and re-embed under the sleep scheduler, which the scheduler
+sets down (at once where its endpoint is down, after two minutes at most where
+it suspects a thought) and holds out until a rescan, so an outage of the
+embedding server alone opens no item there (preflight's `sleep` row says the
+hold). The scheduler's other start waits and mid-pass waits are seen. A worker
+killed while it waits, with no coordinator left to end its row, reads as
+waiting until the row is stale (three of its intervals). A brain holding more
+than 500 heartbeat rows has only the first 500 read, which the log says once.
+The role the coordinator connects as needs the `items` and `capture` grant
+groups, which a plain `db/migrate.ts --grant` gives; without them the log says
+once that no item could be opened. The item is opened as `coordinator`, a name
+the coordinator classifies nowhere: it stands at no trust until you give the
+name a kind (`SELECT set_agent_kind('coordinator', 'agent')`). The count is
+kept in `ob1_config` (`outage-notice`), so a coordinator restarted mid-outage
+goes on from it (`db/outage-notice.ts`, SMD-5704). A tier refresh drops the
+source's notice in the copy, and with it the one item that notice names.
 
 `jev` is `unless-stopped` as well, and needs no supervisor: serving, it
 never exits on its own. A fetch that fails or hashes wrong, an engine that does
@@ -5117,9 +5167,13 @@ setting, each with the value compose read, quoted afresh, but for these:
   `OB1_FORWARDER_KEY`, the plugins' webhook secrets `OB1_HOOK_SECRETS`, and
   their login roles' secret `OB1_PLUGIN_DB_PASSWORD`. And the two
   provisioning puts into n8n for plugins' workflows, `OB1_RUN_KEYS` and
-  `OB1_TRIGGER_KEY` (SMD-5502): a file made from here on takes neither
-  from stable's, one made before keeps what it has, and neither does
-  anything in a canary, which runs no n8n. In the other secrets' place the
+  `OB1_TRIGGER_KEY` (SMD-5502), with the coordinator's two for its dispatch,
+  `OB1_DISPATCH_KEY` and `OB1_COORDINATE_KEY`, the second a brain key of
+  stable's in the clear (SMD-5504): a file made from here on takes none of
+  the four from stable's, one made before keeps what it has, and none starts
+  anything in a canary, which runs no n8n (one that kept the trigger key and
+  the coordinator's two has its coordinator listen, and nothing asks it). In
+  the other secrets' place the
   canary gets keys of its own (below) and, where stable sets one, a plugin
   secret of its own, from which every `up` derives each plugin login role's
   password and sets it, where the canary's Postgres has one (migrate.ts
@@ -5735,7 +5789,7 @@ twice, and the n8n credential names
 `OB1 run trigger`, `OB1 run — <plugin>` and `OB1 plugin <plugin> — <id>`
 are its own, so a credential of yours under one is deleted at the next
 run and a published workflow that names it unpublished.
-Nothing starts a plugin's workflow yet (SMD-5504).
+Nothing asks for a plugin's workflow to be started yet (SMD-5503).
 
 `--url` names n8n's origin where it is not `http://127.0.0.1:$N8N_PORT`. A
 user and password in it (`http://user:pass@host`, for a front before n8n)

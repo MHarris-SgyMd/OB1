@@ -1,6 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { read } from '$lib/server/rest';
-import type { BrainInfo } from '$lib/types';
+import type { BrainRecord } from '$lib/types';
 import { brainInfoRows } from '../../../../server-portable/brain-info.ts';
 
 // What this brain is (SMD-2041): the server's version, commit and migrations
@@ -10,8 +10,9 @@ import { brainInfoRows } from '../../../../server-portable/brain-info.ts';
 // judgement (the ledger current or behind, a worker waiting for the provider,
 // what is pending and what is stale, a size) is worded once, as the brain_info
 // tool words it: the page's own wording drifted from it on six facts (review
-// pass 4).
+// pass 4). The record is held to what a client reads (BrainRecord, SMD-4780):
+// the core can be older than this GUI, and sends no fact added since.
 export const load: PageServerLoad = async (event) => {
-	const info = (await read(event, event.locals.session!, 'brain_info', {})) as BrainInfo;
+	const info = (await read(event, event.locals.session!, 'brain_info', {})) as BrainRecord;
 	return { rows: brainInfoRows(info) };
 };

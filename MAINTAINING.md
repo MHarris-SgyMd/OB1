@@ -111,8 +111,10 @@ vendored code, says in one sentence which side of this line it falls on
 
 **The brain reports its version.** Migration 044 writes `schema_version` into
 `ob1_config`; `preflight` prints it beside the ledger's highest migration and
-warns, by name, when a brain is past its version's range or a server is older than
-the brain it serves. `db/version.mjs` is the one definition of the current version
+warns, by name, when a brain is past both its version's range and the server's
+own tree, or a server is older than the brain it serves; a brain past the range
+but within the server's tree, as every brain on main is between cuts, is ok, its
+unreleased tail named (SMD-2070). `db/version.mjs` is the one definition of the current version
 (`BRAIN_VERSION`), and `migrate.ts --dry-run` names the release each pending
 migration belongs to. 044 wrote `0.0.0+upstream.9543c29`, the pre-first-release
 baseline; each cut appends the migration that writes its version as the last file
