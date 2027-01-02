@@ -30,7 +30,7 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { childPort, createAssert, requireDatabaseUrl, stopOnCut } from "../db/test-support.ts";
 import { bootBrain, mcpClient, quietPort, replyOf, stubAnswer, type McpClient } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import {
@@ -43,7 +43,9 @@ import { setModelCallHook } from "./model-call.ts";
 import { judgePair } from "./consolidate.ts";
 import { extractEntities } from "./entities.ts";
 
-const { assert, report } = createAssert();
+const { assert, report, cut } = createAssert();
+/** The REST cores and the MCP server's entry the suite starts, stopped if the run is cut by a signal or a throw (SMD-5490). */
+const atCut = stopOnCut(cut);
 
 const URL_ = requireDatabaseUrl("test-egress.ts");
 
@@ -622,12 +624,12 @@ console.log("\n[9] The provider away, a capture the gate allows is saved without
 // holding the forward key that core's MCP_ACCESS_KEYS lists (FORWARD_ENTRY).
 const FORWARD_KEY = "f0".repeat(32);
 const FORWARD_ENTRY = `mcp-forwarder:forward:${hashKey(FORWARD_KEY)}`;
-const mcpEntry = (restPort: number) => Bun.spawn(["bun", "--no-env-file", "index.ts"], {
+const mcpEntry = (restPort: number) => atCut.child(Bun.spawn(["bun", "--no-env-file", "index.ts"], {
   cwd: `${import.meta.dir}/../mcp-server`,
   env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_REST_URL: `http://127.0.0.1:${restPort}`, OB1_FORWARDER_KEY: FORWARD_KEY, OB1_PLUGINS: "" },
   stdout: "pipe",
   stderr: "pipe",
-});
+}));
 // A tool call through the entry: its reply's text and whether it is a tool error. mcpClient's rpc throws where the
 // entry is dead or answers no MCP message; here that is a tool error saying what came back, so the row that called
 // fails and the suite runs on (SMD-3301).
@@ -662,7 +664,7 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     OB1_PG_POOL: "1",
   });
   // The second REST core: a mender of its own, the two taking turns under the leader lock.
-  const child = Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: childEnv(), stdout: "pipe", stderr: "pipe" });
+  const child = atCut.child(Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: childEnv(), stdout: "pipe", stderr: "pipe" }));
   // The first, with the key to its coordinator's slot relay (SMD-3379 PR 3b-2): a stand-in coordinator that answers each
   // ask `own` and records what the api's own process sends — api.ts asks for the socket (`relaySocket`), no other process.
   const relayKey = "relay-key-of-this-brain-0123";
@@ -672,7 +674,7 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     fetch: (req, srv) => { relayed.key = req.headers.get("x-brain-key"); return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
     websocket: { message(ws, m) { const f = JSON.parse(String(m)); relayed.frames.push(f); if (f.slot === "ask" && f.cls === "background") ws.send(JSON.stringify({ slot: "own", id: f.id })); } },
   });
-  const api = Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: { ...childEnv(), OB1_SLOT_RELAY_KEY: relayKey, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${relayStub.port}/v1/relay` }, stdout: "pipe", stderr: "pipe" });
+  const api = atCut.child(Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: { ...childEnv(), OB1_SLOT_RELAY_KEY: relayKey, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${relayStub.port}/v1/relay` }, stdout: "pipe", stderr: "pipe" }));
   const [childServed, apiServed] = await Promise.all([childPort(child, 20_000), childPort(api, 20_000)]);
   const serverPort = childServed.port, apiPort = apiServed.port;
   const mcp = mcpEntry(apiPort);
@@ -785,7 +787,7 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
   // The REST core, which holds the provider's state, and the MCP server's entry in front of it, as the stack runs
   // them (SMD-2287 PR 6a: index.ts did both). The mender off, so the only thing that can see the provider back is
   // the re-probe.
-  const child = Bun.spawn(["bun", "--no-env-file", "api.ts"], {
+  const child = atCut.child(Bun.spawn(["bun", "--no-env-file", "api.ts"], {
     cwd: import.meta.dir,
     env: {
       ...(process.env.OB1_BACKGROUND_SLOTS !== undefined ? { OB1_BACKGROUND_SLOTS: process.env.OB1_BACKGROUND_SLOTS } : {}),
@@ -795,7 +797,7 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
     },
     stdout: "pipe",
     stderr: "pipe",
-  });
+  }));
   const childServed = await childPort(child, 20_000);
   const serverPort = childServed.port;
   const mcp = mcpEntry(serverPort);
