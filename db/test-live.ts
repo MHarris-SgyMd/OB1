@@ -40916,8 +40916,9 @@ if (want("50")) {
       await sql`CREATE TABLE entities (id bigserial PRIMARY KEY, canonical_name text NOT NULL)`;
       madeEntities = true;
       await sql`INSERT INTO entities (canonical_name) VALUES ('Ada'), ('Bob'), ('Graphs')`;
-      // Every table the runs below write: the core's four and the companion made above.
-      const PRESENT = BACKUP_TABLES.filter((t) => !t.optional || t.name === "entities");
+      // Every table the runs below write: the core's four, the companion made above, and thought_upstreams (190, its
+      // filter 191's: SMD-3895 PR 3), empty here once the thoughts are gone.
+      const PRESENT = BACKUP_TABLES.filter((t) => !t.optional || t.name === "entities" || t.name === "thought_upstreams");
       // A view under a companion's name — another tool's — is passed over, named, not read.
       await sql`CREATE VIEW edges AS SELECT 1 AS x`;
       madeEdgesView = true;
@@ -40949,11 +40950,12 @@ if (want("50")) {
       assert(cli.code === 0 && /^Brain backup — \d{4}-\d\d-\d\d, database [^,]+, to /m.test(cli.stdout) && /thoughts: 1001 row\(s\)/.test(cli.stdout) && /ob1_entity_edges: 12 row\(s\)/.test(cli.stdout) && /entities: 3 row\(s\)/.test(cli.stdout)
              && /^  edges: not exported — a view \(public\.edges\) stands under the name$/m.test(cli.stdout)
              && /^  ingestion_jobs: not exported — a table of another shape \(public\.ingestion_jobs, primary key none, not \(id\)\) stands under the name$/m.test(cli.stdout)
-             && /Done: 5 table\(s\) from one snapshot, in .*\. Not on this brain: ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(cli.stdout) && cliFiles.every(exact)
+             && /Done: 6 table\(s\) from one snapshot, in .*\. Not on this brain: ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(cli.stdout) && cliFiles.every(exact)
+             && /^  thought_upstreams: 0 row\(s\)$/m.test(cli.stdout)
              && /^Total\s+1024\s+\d+(\.\d)? (B|KB|MB)$/m.test(cli.stdout) && !/An earlier run's file/.test(cli.stdout)
              && !cli.out.includes(URL_) && (password === "" || !cli.out.includes(`:${password}@`))
              && listed === PRESENT.map((t) => `${t.name}-${date}.json`).sort().join(" ") && modeOf(cliDir) === "700" && PRESENT.every((t) => modeOf(join(cliDir, `${t.name}-${date}.json`)) === "600"),
-        `bun db/backup.ts, DATABASE_URL alone: exit 0, the core's four files and the companion's, each the table's rows once and read back unchanged, 1,001 thoughts over 11 pages of 100, the summary's total 1,024 rows, no earlier run's file named, the absent companion named, the view under edges' name and the keyless table under ingestion_jobs' passed over, the directory 0700 and the files 0600, the URL never printed (exit ${cli.code}: ${cliFiles.map(brief).join("; ")}; ${listed}; ${cli.stderr.split("\n")[0]})`);
+        `bun db/backup.ts, DATABASE_URL alone: exit 0, the core's four files, the companion's and thought_upstreams' (none left out, so no count of them said), each the table's rows once and read back unchanged, 1,001 thoughts over 11 pages of 100, the summary's total 1,024 rows, no earlier run's file named, the absent companion named, the view under edges' name and the keyless table under ingestion_jobs' passed over, the directory 0700 and the files 0600, the URL never printed (exit ${cli.code}: ${cliFiles.map(brief).join("; ")}; ${listed}; ${cli.stderr.split("\n")[0]})`);
       assert(/"created_at": "2026-01-0[12]T\d\d:\d4:05\.123456[+-]\d\d:\d\d"/.test(cliFiles[0]?.text ?? "") && cliFiles[0]?.text.includes('"n": 1.10') === true && /"embedding": "\[0\.12345679,/.test(cliFiles[0]?.text ?? ""),
         `…the rows are Postgres's JSON: the timestamp keeps its microseconds, the numeric its trailing zero, the vector its text (${/"created_at": "2026-01-02[^"]*"/.exec(cliFiles[0]?.text ?? "")?.[0] ?? "no precise row"})`);
 
@@ -41055,11 +41057,52 @@ if (want("50")) {
         madeEntities = false;
         const bareLines: string[] = [];
         const bare = await runBackup({ sql, out: join(scratch, "bare"), date: "2026-01-09", writer: { out: (l) => bareLines.push(l), err: (l) => bareLines.push(l) } });
-        assert(bare === 0 && /Done: 4 table\(s\) from one snapshot, in .*\. Not on this brain: entities, ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(bareLines.join("\n")),
-          `…a brain without the companion table: the core's four exported, entities named absent (exit ${bare}: ${bareLines.find((l) => /^Done|FAILED/.test(l)) ?? bareLines[0]})`);
+        assert(bare === 0 && /Done: 5 table\(s\) from one snapshot, in .*\. Not on this brain: entities, ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(bareLines.join("\n")),
+          `…a brain without the companion table: the core's four exported, and thought_upstreams, entities named absent (exit ${bare}: ${bareLines.find((l) => /^Done|FAILED/.test(l)) ?? bareLines[0]})`);
         await sql`CREATE TABLE entities (id bigserial PRIMARY KEY, canonical_name text NOT NULL)`;
         madeEntities = true;
         await sql`INSERT INTO entities (canonical_name) VALUES ('Ada'), ('Bob'), ('Graphs')`;
+      }
+
+      // thought_upstreams (SMD-3895 PR 3, the maintainer, 2026-12-30): a key's import entry naming a source whose holder
+      // was forgotten is left out of the file, counted and said, a url entry beside it kept; a brain without 191's
+      // filter passes the table over, named.
+      {
+        const made = async (c: string) => ((await sql`SELECT (upsert_thought(${c}::text, '{}'::jsonb))->>'id' AS id`)[0] as { id: string }).id;
+        const f = await made("[50] up: an imported note later forgotten"), g = await made("[50] up: a note naming that import");
+        await sql`SELECT record_thought_source(${f}::uuid, 'markdown', '[50]/f.md', 'canon F', 'text/markdown')`;
+        await sql.begin(async (tx) => {
+          await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "[50] key" })}, true)`;
+          await tx`SELECT record_thought_upstreams(${g}::uuid, (${JSON.stringify([{ kind: "import", ref: "markdown:[50]/f.md" }, { kind: "url", ref: "https://example.com/[50]" }, { kind: "url", ref: "https://example.com/[50]/b" }])}::text)::jsonb)`;
+        });
+        await sql`SELECT forget_thought(${f}::uuid, (${JSON.stringify({ name: "[50] op", scope: "write" })}::text)::jsonb)`;
+        const upDir = join(scratch, "upstreams");
+        const upLines: string[] = [];
+        const upRun = await runBackup({ sql, out: upDir, date: "2026-01-10", writer: { out: (l) => upLines.push(l), err: (l) => upLines.push(l) } });
+        // One row a page: the filter holds across the pages, each row once (review pass 5: every export fitted one page).
+        const upPagedLines: string[] = [];
+        const upPaged = await runBackup({ sql, out: join(scratch, "upstreams-paged"), date: "2026-01-10", pageSize: 1, writer: { out: (l) => upPagedLines.push(l), err: (l) => upPagedLines.push(l) } });
+        const upPagedFile = existsSync(join(scratch, "upstreams-paged", "thought_upstreams-2026-01-10.json")) ? readFileSync(join(scratch, "upstreams-paged", "thought_upstreams-2026-01-10.json"), "utf8") : "no file";
+        const upFile = existsSync(join(upDir, "thought_upstreams-2026-01-10.json")) ? readFileSync(join(upDir, "thought_upstreams-2026-01-10.json"), "utf8") : "no file";
+        const upRows = (() => { try { return JSON.parse(upFile) as { kind: string; ref: string }[]; } catch { return []; } })();
+        const [{ inTable }] = (await sql`SELECT count(*)::int AS "inTable" FROM thought_upstreams WHERE thought_id = ${g}::uuid`) as { inTable: number }[];
+        // Two kept and one left out, so a count that swapped the two would not pass (review pass 2).
+        assert(upRun === 0 && inTable === 3 && upRows.length === 2 && upRows.every((r) => r.kind === "url") && !upFile.includes("[50]/f.md")
+               && upPaged === 0 && upPagedFile === upFile && upPagedLines.includes("  thought_upstreams: 2 row(s), 1 left out (import entries naming a forgotten source)")
+               && upLines.includes("  thought_upstreams: 2 row(s), 1 left out (import entries naming a forgotten source)"),
+          `…thought_upstreams: an import entry naming a forgotten source is left out of the file, counted and said, the two urls beside it kept (exit ${upRun}: ${upRows.length} row(s) of ${inTable}; ${upLines.find((l) => /thought_upstreams/.test(l)) ?? "no line"})`);
+        await sql`ALTER FUNCTION ob1_upstream_forgotten_ref(text) RENAME TO ob1_upstream_forgotten_ref_away50`;
+        const noFilterLines: string[] = [];
+        let noFilter = -1;
+        try {
+          noFilter = await runBackup({ sql, out: join(scratch, "upstreams-nofilter"), date: "2026-01-11", writer: { out: (l) => noFilterLines.push(l), err: (l) => noFilterLines.push(l) } });
+        } finally {
+          await sql`ALTER FUNCTION ob1_upstream_forgotten_ref_away50(text) RENAME TO ob1_upstream_forgotten_ref`;
+        }
+        assert(noFilter === 0 && noFilterLines.includes("  thought_upstreams: not exported — its filter needs ob1_upstream_forgotten_ref(text), which this brain lacks (migration 191 adds it)")
+               && /Passed over, no filter on this brain: thought_upstreams\./.test(noFilterLines.join("\n")) && !existsSync(join(scratch, "upstreams-nofilter", "thought_upstreams-2026-01-11.json")),
+          `…a brain with thought_upstreams and not 191's filter: the table passed over, named, no file (exit ${noFilter}: ${noFilterLines.find((l) => /thought_upstreams/.test(l)) ?? "no line"})`);
+        await sql`DELETE FROM thoughts WHERE id = ${g}::uuid`;
       }
 
       // A table the role may not read: exit 1 naming it, nothing written, the date's earlier file untouched; with SELECT
@@ -41073,13 +41116,14 @@ if (want("50")) {
         skip("…SELECT on the tables is enough", why);
       } else {
         await dropProbe();
-        await sql.unsafe(`CREATE ROLE ${PROBE_ROLE} LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO ${PROBE_ROLE}; GRANT SELECT ON thoughts TO ${PROBE_ROLE}`);
+        // thought_upstreams and its filter's tables granted first, so the lock is what refuses (SMD-3895 PR 3).
+        await sql.unsafe(`CREATE ROLE ${PROBE_ROLE} LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO ${PROBE_ROLE}; GRANT SELECT ON thoughts, thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}`);
         const deniedDir = join(scratch, "denied");
         mkdirSync(deniedDir);
         const earlier = join(deniedDir, `thoughts-${date}.json`);
         writeFileSync(earlier, "[\"an earlier backup\"]\n");
         const denied = await backup(deniedDir, { DATABASE_URL: probeUrl });
-        assert(denied.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities: 42501 permission denied for table ob1_entities\. No file was renamed into place, and this run's own files are removed\./.test(denied.stderr)
+        assert(denied.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources: 42501 permission denied for table ob1_entities\. No file was renamed into place, and this run's own files are removed\./.test(denied.stderr)
                && existsSync(earlier) && readFileSync(earlier, "utf8") === "[\"an earlier backup\"]\n" && readdirSync(deniedDir).join(" ") === `thoughts-${date}.json`,
           `…a role with SELECT on thoughts alone: exit 1 at the lock, naming 42501 on ob1_entities, no file made, the date's earlier thoughts file as it was (exit ${denied.code}: ${denied.stderr.split("\n")[0]}; ${readdirSync(deniedDir).join(" ")})`);
         // Into a directory not there yet: the lock fails first, so none is made.
@@ -41087,7 +41131,26 @@ if (want("50")) {
         const deniedFresh = await backup(freshDir, { DATABASE_URL: probeUrl });
         assert(deniedFresh.code === 1 && !existsSync(freshDir),
           `…the same refusal into a directory not there yet: none made (exit ${deniedFresh.code}: ${existsSync(freshDir) ? "made" : "not made"})`);
-        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities TO ${PROBE_ROLE}`);
+        // The core granted and thought_forgotten taken away: thought_upstreams' filter reads it as the caller, so the run
+        // fails before it locks or writes, naming the whole grant (SMD-3895 PR 3, the maintainer, 2026-12-31).
+        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities TO ${PROBE_ROLE}; REVOKE SELECT ON thought_forgotten FROM ${PROBE_ROLE}`);
+        const shortDir = join(scratch, "denied-upstreams");
+        const short = await backup(shortDir, { DATABASE_URL: probeUrl });
+        assert(short.code === 1 && short.stderr.includes(`backup FAILED — thought_upstreams: the role ${PROBE_ROLE} cannot read thought_forgotten, which exporting it needs — GRANT SELECT ON thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}; a backup without the table is not whole.`)
+               && !existsSync(shortDir),
+          `…a role short of thought_upstreams' filter: exit 1 before any lock or file, naming the whole grant (exit ${short.code}: ${short.stderr.split("\n")[0]})`);
+        // A role whose name needs quoting is named quoted, so the printed GRANT runs as printed (review pass 3).
+        const QUOTED_ROLE = "OB1-Live-Probe";
+        await sql.unsafe(`DROP ROLE IF EXISTS "${QUOTED_ROLE}"; CREATE ROLE "${QUOTED_ROLE}" LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO "${QUOTED_ROLE}"; GRANT SELECT ON thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities TO "${QUOTED_ROLE}"`);
+        let quoted = { code: -1, stderr: "" } as { code: number; stderr: string };
+        try {
+          quoted = await backup(join(scratch, "denied-quoted"), { DATABASE_URL: URL_.replace(/\/\/[^@]*@/, `//${QUOTED_ROLE}:ob1probe@`) });
+        } finally {
+          await sql.unsafe(`DROP OWNED BY "${QUOTED_ROLE}"; DROP ROLE "${QUOTED_ROLE}"`);
+        }
+        assert(quoted.code === 1 && quoted.stderr.includes(`GRANT SELECT ON thought_upstreams, thought_forgotten, thought_sources TO "${QUOTED_ROLE}";`),
+          `…a role whose name needs quoting is named quoted in the GRANT (exit ${quoted.code}: ${quoted.stderr.split("\n")[0]?.slice(0, 200)})`);
+        await sql.unsafe(`GRANT SELECT ON thought_forgotten TO ${PROBE_ROLE}`);
         const granted = await backup(deniedDir, { DATABASE_URL: probeUrl });
         const grantedFiles = await Promise.all(PRESENT.map((t) => held(deniedDir, t.name, date)));
         assert(granted.code === 0 && grantedFiles.every(exact),
@@ -41152,7 +41215,7 @@ if (want("50")) {
       };
       try {
         const bound = await lockedRun("thoughts", 15_000, () => backup(join(scratch, "bound"), { DATABASE_URL: URL_ }, "--statement-timeout", "1"));
-        assert(bound.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities: 57014 canceling statement due to statement timeout/.test(bound.stderr) && bound.ms < 5_000,
+        assert(bound.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources: 57014 canceling statement due to statement timeout/.test(bound.stderr) && bound.ms < 5_000,
           `…--statement-timeout 1 with thoughts held by another session: exit 1, the lock statement's 57014 in ${bound.ms} ms, not the hold's 15 s (exit ${bound.code}: ${bound.stderr.split("\n")[0]})`);
 
         // A SIGTERM while the run waits on its lock: exit 143, and its statement ended on the server — the connection
