@@ -46,7 +46,7 @@ import type { SQL } from "bun";
 import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
 import { heldByPatterns, sensitivityColumn, tierExcluded } from "./sensitivity.ts";
-import { workerIdentity, egressDescription, egressRefusal, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
+import { workerIdentity, egressDescription, egressRefusal, classifyError, TRANSIENT_PAUSES_MS, unparsedRemedy } from "./worker-bootstrap.ts";
 import { providerCallPrepared, refusesLength, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { KEYED_UNITS, mayLeaveBox, ROW_UNITS, type EgressSubject } from "../server-portable/egress.ts";
 import { reasoningOn } from "../server-portable/entities.ts";
@@ -364,14 +364,28 @@ const bodyFor = (cfg: EmbedConfig, model: string, user: string) => ({
 /**
  * What to say when the egress policy refuses every candidate: under deny, the term that lets the rows out (the worker
  * key's own name) and, only for an endpoint on this box, its local knob; under allow, that the deny terms are working as
- * set (review pass 1: the advice to declare the endpoint local bypassed the operator's own deny markers).
+ * set (review pass 1: the advice to declare the endpoint local bypassed the operator's own deny markers). Under a policy
+ * that did not parse, which no term passes until it does, unparsedRemedy's text and the local knob, no term (SMD-5749).
  */
-function refusalAdvice(cfg: EmbedConfig, keyName: string | undefined): string {
+export function refusalAdvice(cfg: Pick<EmbedConfig, "egress" | "chat">, keyName: string | undefined): string {
+  const knob = cfg.chat.declaredBy ?? "OB1_LLM_LOCAL";
+  const unparsed = unparsedRemedy(cfg.egress, { local: `declare the chat endpoint local (${knob}=1) only if it runs on this box`, opens: true });
+  if (unparsed) return `the egress policy did not parse, so it lets no candidate out: nothing was sent. ${unparsed}.`;
   if (cfg.egress.mode !== "deny") return "the egress policy's deny terms (OB1_EGRESS_DENY) keep every candidate on the box, as they are set to: nothing was sent.";
   // Terms set: the operator chose them; widening past them is not this run's to suggest (review pass 3).
   if (cfg.egress.allow.length > 0) return "the egress policy (deny) lets none of these candidates out by the OB1_EGRESS_ALLOW terms set, as they are set to: nothing was sent.";
-  const knob = cfg.chat.declaredBy ?? "OB1_LLM_LOCAL";
   return `the egress policy (deny) lets no candidate out: nothing was sent. Allow ${keyName ? `actor:${keyName}` : "actor:<the worker key's name> (set OB1_WORKER_KEY)"} in OB1_EGRESS_ALLOW, or, only if the chat endpoint runs on this box, declare it local (${knob}=1).`;
+}
+
+/**
+ * The refusal before anything is read, when the allow terms set let nothing of this run's out (`reason`, egressRefusal's):
+ * keyless, that an actor: term wants the worker key; under a policy that did not parse, unparsedRemedy's text, since no
+ * term passes until it does (SMD-5749).
+ */
+export function nothingLeavesLine(reason: string, egress: EmbedConfig["egress"], keyName: string | undefined): string {
+  const unparsed = unparsedRemedy(egress, { opens: true });
+  if (unparsed) return `  ${reason}. ${unparsed}. Nothing was read or sent.`;
+  return `  ${reason}.${keyName ? "" : " An actor: term wants OB1_WORKER_KEY set."} Nothing was read or sent.`;
 }
 
 /** The marks --retry may clear, so a run asks those rows again. */
@@ -393,7 +407,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   // after run (review passes 3, 4). Deny with no term at all is the refusal's own exit 1, with its advice, below.
   const nothingLeaves = cfg.egress.allow.length > 0 ? egressRefusal(cfg.chat, cfg.egress, keyName ? KEYED_UNITS : ROW_UNITS) : null;
   if (nothingLeaves) {
-    console.error(`  ${nothingLeaves}.${keyName ? "" : " An actor: term wants OB1_WORKER_KEY set."} Nothing was read or sent.`);
+    console.error(nothingLeavesLine(nothingLeaves, cfg.egress, keyName));
     return 2;
   }
   const actor: Actor = { name: keyName ?? "metadata-norm", via: VIA, ...(id.identity.agentId ? { agentId: id.identity.agentId } : {}) };

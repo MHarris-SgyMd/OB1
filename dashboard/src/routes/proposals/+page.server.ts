@@ -1,12 +1,13 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { base } from '$app/paths';
+import { cursorIn } from '$lib/browse';
 import { firstLine, oneLine } from '$lib/format';
 import { addressOf, wholeIn, wordIn, wordOf } from '$lib/params';
 import { decidedBy, verdictSaid } from '$lib/parts';
-import { codeOf, may, read, write } from '$lib/server/rest';
+import { codeOf, may, readOrRefused, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
-import { FLASH_MAX_AGE, notAnswered, notYours, proposalsCookie, THOUGHT_ID } from '$lib/server/writes';
+import { FLASH_MAX_AGE, flashAs, flashOf, notAnswered, notYours, proposalsCookie, THOUGHT_ID } from '$lib/server/writes';
 import type { ProposalsResult } from '$lib/types';
 import { SAID_BY, TRUST } from '../../../../server-portable/core/filter.ts';
 
@@ -17,16 +18,54 @@ const LINEAGE = ['any', 'only', 'none'] as const;
 const DEFAULTS = { status: 'pending', lineage: 'any', limit: 25 } as const;
 
 /**
- * The page's filters, read from its address — a decision's too: its form posts to `?/<action>&<filters>`, so the load
- * that runs after a refused decision lists the rows the visitor was deciding among, the refused one with its words
- * beside it (a form posting to `?/<action>` alone came back to the pending list, without the row), and the redirect
- * after a decision lands on them.
+ * The page's filters and place, read from its address — a decision's too: its form posts to `?/<action>&<filters>`,
+ * so the load that runs after a refused decision lists the rows the visitor was deciding among, the refused one with
+ * its words beside it (a form posting to `?/<action>` alone came back to the pending list, without the row), and the
+ * redirect after a decision lands on them, on the page they were on.
  */
 const filtersOf = (params: URLSearchParams) => ({
 	status: wordIn(params, 'status', STATUSES, DEFAULTS.status),
 	lineage: wordIn(params, 'lineage', LINEAGE, DEFAULTS.lineage),
 	limit: wholeIn(params, 'limit', 1, 200, DEFAULTS.limit),
+	// SMD-3303: the cursor the page before ended with, carried by Next alone; the filters' form sends none, so a new
+	// filter starts at the first page, as browse's does. Trimmed and asked for a cursor's shape by the reader the other
+	// lists use (browse.ts's cursorIn): one of another shape starts the list again, and one of the right shape made under
+	// other filters, or altered, is the core's to refuse (REFUSED_CURSOR), which the page says above the list.
+	after: cursorIn(params.get('after')),
 });
+type Filters = ReturnType<typeof filtersOf>;
+
+/** What the page asks of list_supersession_proposals: its filters, its size and its place. */
+const inputOf = (q: Filters) => ({
+	status: q.status,
+	limit: q.limit,
+	...(q.lineage === 'any' ? {} : { lineage: q.lineage === 'only' }),
+	...(q.after ? { after: q.after } : {}),
+});
+
+/** The address of this list's page from `after` (its first page with none): the filters kept, the defaults left out. */
+const pageOf = (q: Filters, after: string | undefined) => addressOf(`${base}/proposals`, { ...q, after }, DEFAULTS);
+
+/** The lineage filter in the form's words. */
+const LINEAGE_SAID: Record<(typeof LINEAGE)[number], string> = { any: 'with the rest', only: 'only', none: 'left out' };
+
+/**
+ * A cursor the core refused, in the page's words (SMD-3303): one made under other filters — a link whose status or
+ * lineage was edited with its cursor kept — names the filters it was made under, as the refusal's `made` gives them
+ * (its words kept only where they are the form's), and any other is one the brain does not read. Either way, the
+ * first page of the filters the address asks for is the way on.
+ */
+function cursorRefusal(facts: Record<string, unknown>, q: Filters): string {
+	const asked = `Status “${q.status}”, lineage pairs ${LINEAGE_SAID[q.lineage]}`;
+	if (facts.reason === 'filters') {
+		const made = (typeof facts.made === 'object' && facts.made !== null ? facts.made : {}) as Record<string, unknown>;
+		const status = wordOf(STATUSES, typeof made.status === 'string' ? made.status : null);
+		const lineage = made.lineage === true ? 'only' : made.lineage === false ? 'none' : made.lineage === null ? 'any' : null;
+		const under = status && lineage ? ` (Status “${status}”, lineage pairs ${LINEAGE_SAID[lineage]}${typeof made.judgeKey === 'string' ? ', one pass’s proposals alone' : ''})` : '';
+		return `That page link’s place was made in another list${under} than the one this page asks for (${asked}), so it is no place in this one. Start this list from its first page.`;
+	}
+	return `That page link’s place is not one the brain reads: it was altered, or cut short. Start this list (${asked}) from its first page.`;
+}
 
 // Supersession proposals (SMD-2280 PR 2b): the pairs the consolidation pass
 // judged one to outdate or duplicate the other, most confident first, with its
@@ -36,8 +75,10 @@ const filtersOf = (params: URLSearchParams) => ({
 // writer and lineage guards, under the visitor's credential. Then the page
 // again, by a redirect, saying from a flash cookie what the decision did, as
 // the workers page does: a reload asks the page, not the decision again. The
-// page reads the most confident `limit`; the core's cursor (`after`, SMD-3249)
-// is not followed here yet.
+// page reads `limit` rows at a time and Next follows the core's cursor (`after`,
+// SMD-3249; SMD-3303), the address holding the filters and the place, as
+// browse's does; a cursor the core refuses is said above the list with the
+// first page's link, not as the error page.
 
 /**
  * What the flash cookie says, read back into the page's words; null for anything else.
@@ -72,12 +113,12 @@ export const load: PageServerLoad = async (event) => {
 	const flash = proposalsCookie(event.locals.sessionCookie);
 	const said = event.cookies.get(flash);
 	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
+	// Said only to the session that decided (SMD-5420): one another session set, or one with no tag, is cleared and not said.
+	const mine = said ? flashOf(session.id, said) : null;
 	const q = filtersOf(event.url.searchParams);
-	const v = (await read(event, session, 'list_supersession_proposals', {
-		status: q.status,
-		limit: q.limit,
-		...(q.lineage === 'any' ? {} : { lineage: q.lineage === 'only' }),
-	})) as ProposalsResult;
+	const asked = await readOrRefused(event, session, 'list_supersession_proposals', inputOf(q), ['REFUSED_CURSOR']);
+	// A refused cursor lists nothing: the page says why, with the first page's link (SMD-3303).
+	const v: Pick<ProposalsResult, 'proposals' | 'cursor' | 'remaining' | 'reviewersRead'> = asked.ok ? (asked.body as ProposalsResult) : { proposals: [], cursor: null, remaining: 0, reviewersRead: true };
 	// Each side as the page shows it: its first line, its writer's marks (any write key writes them), what supersedes it.
 	const side = (s: ProposalsResult['proposals'][number]['newer']) => ({
 		id: s.id,
@@ -88,11 +129,19 @@ export const load: PageServerLoad = async (event) => {
 		supersededBy: s.supersededBy,
 	});
 	return {
-		q,
-		// The filters as the address carries them, defaults left out: a decision's action takes them after `?/<action>`.
+		// The filters alone, for the form: the cursor rides `filters`, `next` and `first`, not the form, so a new filter starts again.
+		q: { status: q.status, lineage: q.lineage, limit: q.limit },
+		// The filters and the place as the address carries them, defaults left out: a decision's action takes them after
+		// `?/<action>`, so the page after it, a refusal's or the redirect's, is this page of this list.
 		filters: addressOf('', q, DEFAULTS).slice(1),
+		// SMD-3303: the next page's address while more follow (these filters and the cursor this page ended with), how
+		// many follow, and the first page's from a page that followed a cursor; and a cursor the core refused, in words.
+		next: v.cursor ? pageOf(q, v.cursor) : null,
+		remaining: v.remaining,
+		first: q.after ? pageOf(q, undefined) : null,
+		cursorRefused: asked.ok ? null : cursorRefusal(asked.facts, q),
 		canReview: may(session, 'review_supersession_proposal'),
-		done: said ? doneFrom(said) : null,
+		done: mine ? doneFrom(mine) : null,
 		// SMD-3338: false when a decided row was listed on a brain short of 114, which records no reviewer; absent from a core before it.
 		reviewersRead: v.reviewersRead !== false,
 		proposals: v.proposals.map((p) => ({
@@ -191,7 +240,7 @@ async function decide(event: RequestEvent, decision: 'accept' | 'reject') {
 		const facts = decision === 'accept'
 			? `${v.written === false ? 0 : 1}.${Array.isArray(v.lapsed) ? v.lapsed.length : 0}`
 			: v.previousStatus === 'accepted' ? (v.cleared ? 'cleared' : v.previousPointerWritten === false ? 'held' : 'moved') : v.previousStatus === 'rejected' ? 'again' : 'plain';
-		event.cookies.set(proposalsCookie(event.locals.sessionCookie), `${decision}.${id}.${facts}`, { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
+		event.cookies.set(proposalsCookie(event.locals.sessionCookie), flashAs(session.id, `${decision}.${id}.${facts}`), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
 		redirect(303, addressOf(`${base}/proposals`, back, DEFAULTS));
 	}
 	const code = codeOf(answer.body);

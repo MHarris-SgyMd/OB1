@@ -47,6 +47,22 @@ export async function read<K extends CallableOperation>(event: RequestEvent, ses
 	return bodyOf(name, await answered(event, name, () => rest().call(name, input, { ...credential, signal: event.request.signal })));
 }
 
+/** What `readOrRefused` hands a page: the body, or the refusal it says itself, with its code and the core's facts. */
+export type ReadOrRefused = { ok: true; body: unknown } | { ok: false; code: string; facts: Record<string, unknown> };
+
+/**
+ * A read whose refusals named in `codes` the page says itself (SMD-3303: the proposals page's REFUSED_CURSOR, said
+ * above its filters with the way to its first page, not as the error page): a 400 with one of those codes is handed
+ * back, its code and its facts; any other answer is read's — the body, the page's error, or /signin.
+ */
+export async function readOrRefused<K extends CallableOperation>(event: RequestEvent, session: Session, name: K, input: InputOf<K>, codes: readonly string[]): Promise<ReadOrRefused> {
+	const credential = await credentialOf(event, session);
+	const answer = await answered(event, name, () => rest().call(name, input, { ...credential, signal: event.request.signal }));
+	const code = codeOf(answer.body);
+	if (!answer.ok && answer.status === 400 && code !== undefined && codes.includes(code)) return { ok: false, code, facts: answer.body as Record<string, unknown> };
+	return { ok: true, body: bodyOf(name, answer) };
+}
+
 /**
  * The longest one write may take: a capture embeds its text and extracts its metadata, and an edit re-embeds, so a
  * page's 30 s ended some while the core went on to save (SMD-3322 PR 2 review pass 1). Not longer than 90 s: a
@@ -191,7 +207,7 @@ function bodyOf(name: string, answer: Answer): unknown {
 	if (answer.status >= 500) console.error(`[dashboard] ${name}: ${answer.status} ${code ?? ''}`.trimEnd());
 	// In words where they are known; the core's code otherwise, for the operator's log (review pass 6).
 	if (answer.status === 404 && name === 'fetch') throw error(404, 'The brain holds no thought with that id.');
-	const words = code ? REFUSAL_WORDS[code] : undefined;
+	const words = code ? (REFUSAL_WORDS[code] ?? fieldWords(code, answer.body)) : undefined;
 	// A fault is not a refusal: a 5xx with a code says the brain could not answer (review pass 1).
 	const said = code ? (answer.status >= 500 ? `The brain could not answer the read (${code}).` : `The brain refused the read (${code}).`) : `The brain answered ${answer.status}.`;
 	throw error(answer.status, words ?? said);
@@ -210,3 +226,19 @@ const REFUSAL_WORDS: Record<string, string> = {
 	// The egress rules keep this key's query from the embedding provider (SMD-1903).
 	REFUSED_EGRESS: "The brain's egress rules keep this query from the embedding provider. Search by exact text instead.",
 };
+
+/**
+ * A field the core's schema refused, in words, where a page sends it as given for the core's rule (SMD-5527): a
+ * REFUSED_INPUT whose every issue names that one field. The words are the GUI's, not the core's message.
+ */
+const FIELD_WORDS: Record<string, string> = {
+	// Browse's metadata key (browse.ts): the core's rule, list_thoughts' `has_metadata`.
+	has_metadata: 'That metadata key is not one the brain takes: a key is 1 to 64 printable ASCII characters, with no space.',
+};
+function fieldWords(code: string, body: unknown): string | undefined {
+	const issues = code === 'REFUSED_INPUT' ? (body as { issues?: unknown }).issues : undefined;
+	if (!Array.isArray(issues) || issues.length === 0) return undefined;
+	const paths = new Set(issues.map((i: unknown) => (typeof i === 'object' && i !== null ? (i as { path?: unknown }).path : undefined)));
+	const [path] = paths;
+	return paths.size === 1 && typeof path === 'string' && Object.hasOwn(FIELD_WORDS, path) ? FIELD_WORDS[path] : undefined;
+}

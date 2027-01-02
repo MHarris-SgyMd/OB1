@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
+import { buildPrBody, buildRoundComment, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput, type RoundCommentInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
 import { PLACEHOLDERS, USER_MIN, hostNameIn, hostNameSpellings, hostPathList, hostPathsIn, scrubHost, scrubHostName, scrubNames, scrubUser, type HostPath } from "./text.ts";
 import { OUTSIDE_CLONE } from "./run.ts";
@@ -367,6 +367,16 @@ export async function selfCheck(): Promise<number> {
     // The cap is measured after the whole body's replacing: a placeholder longer than its path can't take it past.
     const grown = buildPrBody(body({ installed: Array.from({ length: 7000 }, () => "/q"), hostPaths: [["/q", "<repository>"]] }), clean);
     ok(grown.length <= BODY_CAP && !grown.includes("`/q`"), `a body a longer placeholder grows past the cap is still under ${BODY_CAP} characters`);
+    // The whole body's replacing deciding the cap (review pass 5): every input is replaced before its section, so a path
+    // only the whole body's replacing reaches (here the branch's name, which no input's replacing touches) with a
+    // placeholder 30,000 characters longer takes a body under the cap past it. Its model sections are dropped, and the
+    // trimmed body is replaced too, so it shows the placeholder and never the path.
+    const LONG = `<${"g".repeat(30_000)}>`;
+    const decided = body({ branch: "/opt/grown/branch", hostPaths: [["/opt/grown", LONG]], workerReport: "w".repeat(30_000), openFindings: ["f".repeat(10_000)] });
+    const unreplaced = buildPrBody({ ...decided, hostPaths: [] }, clean);
+    const cut = buildPrBody(decided, clean);
+    ok(unreplaced.length <= BODY_CAP && !unreplaced.includes("Model output omitted") && cut.length <= BODY_CAP && cut.includes("### Model output omitted") && !cut.includes("w".repeat(100)), `a body under the cap until the whole body's replacing grows it past: measured after, so its model sections are dropped (${unreplaced.length} → ${cut.length})`);
+    ok(cut.includes(`**Branch:** \`${LONG}/branch\``) && !cut.includes("/opt/grown"), "and the trimmed body is replaced too: the branch shows the placeholder, never the path");
     // The scan reads the replaced text: a scanner flagging the home withholds nothing once it is ~.
     ok(!buildPrBody(body({ workerReport: `at ${FAKE_HOME}/x` }), scanFor(FAKE_HOME)).includes("_Withheld"), "the secret scan reads what is shown, the path already replaced");
   });
@@ -445,6 +455,49 @@ export async function selfCheck(): Promise<number> {
     const runner = buildPrBody(body({ hostNames: ["runner", "test"], workerReport: "the runner's clone", diffStat: " server-portable/test-rest.ts | 2 +-\n 1 file changed" }), clean);
     ok(runner.includes("The agent runner produced this branch") && runner.includes("the <host>'s clone") && runner.includes("server-portable/test-rest.ts | 2 +-"), "a host named runner or test leaves the runner's own words and the diff's stat whole; the worker's report shows <host>");
     ok(!buildPrBody(body({ hostNames: [], workerReport: `hostname: ${FAKE_HOST}` }), clean).includes("<host>"), "with no host names known, nothing is replaced");
+  });
+
+  await section("buildRoundComment: a rework round's PR comment, the runner's facts, then the review's answers, the open findings and the worker's report as model sections (SMD-5327 PR 2d review passes 4 and 5)", () => {
+    const HEAD = "c".repeat(40);
+    const round = (over: Partial<RoundCommentInput> = {}): RoundCommentInput => ({
+      ticket: "SMD-1234",
+      pr: 77,
+      n: 2,
+      head: HEAD,
+      items: [
+        { addressed: true, answered: true, answer: "Renamed the helper.", second: "R1 is addressed: the helper is renamed." },
+        { addressed: false, answered: true, answer: "Left the cache as it was.", second: "R2 is still open." },
+        { addressed: false, answered: false, answer: "", second: "" },
+      ],
+      stray: ["An answer past the last item.", "  "],
+      openFindings: ["F1: the cache still leaks.", " "],
+      workerReport: "Did the round's work.",
+      hostPaths: HOST_PATHS,
+      hostUser: FAKE_USER,
+      hostNames: HOST_NAMES,
+      ...over,
+    });
+    const c = buildRoundComment(round(), clean);
+    const sectionOf = (t: string, heading: string): string => (t.includes(`### ${heading}\n`) ? t.slice(t.indexOf(`### ${heading}\n`)).split("\n### ")[0] ?? "" : "");
+    const answers = sectionOf(c.text, "The review's answers to the feedback");
+    ok(c.text.startsWith(`**Agent runner — rework round 2 on SMD-1234: pushed ${HEAD} to this PR, #77.**\n\n`), `the runner's facts first: the round, its ticket, the head pushed and the PR's number (${c.text.slice(0, 120)})`);
+    ok(answers.includes("_Unverified model output") && answers.includes("R1 (addressed): Renamed the helper.") && answers.includes("R2 (open): Left the cache as it was.") && /R3 \(unanswered\)\n/.test(answers), `each item in its state, addressed, open or unanswered, with the review's answer where it gave one, fenced as model output (${answers.slice(0, 300)})`);
+    ok(answers.includes("R1 (addressed): Renamed the helper.; the second read: R1 is addressed: the helper is renamed.") && answers.includes("; the second read: R2 is still open.") && !/R3 \(unanswered\);/.test(answers), "each item's second read after its answer, none where it gave none");
+    ok(answers.includes("Past the last item: An answer past the last item.\n") && (answers.match(/Past the last item:/g) ?? []).length === 1, "an answer past the last item is said as such, a blank one not at all");
+    const open = sectionOf(c.text, "Open review findings");
+    ok(open.includes("F1: the cache still leaks.") && open.includes("_Unverified model output") && c.text.indexOf("### Open review findings") > c.text.indexOf("### The review's answers"), `the open findings, a section of their own after the answers (${open.slice(0, 160)})`);
+    ok(sectionOf(c.text, "Worker report").includes("Did the round's work.") && c.text.indexOf("### Worker report") > c.text.indexOf("### Open review findings") && c.text.lastIndexOf("\n### ") === c.text.indexOf("\n### Worker report") && c.withheld.length === 0 && !c.trimmed, "the worker's report last, after the open findings, no section after it; nothing withheld, nothing trimmed");
+    ok(!buildRoundComment(round({ workerReport: null }), clean).text.includes("### Worker report") && !buildRoundComment(round({ workerReport: " \n " }), clean).text.includes("### Worker report"), "no worker's report kept, or a blank one: no section for it");
+    ok(!buildRoundComment(round({ openFindings: ["", " "] }), clean).text.includes("### Open review findings"), "no open finding with words: no section for them");
+    // The worker's report is outside text, as the PR body's: this host's paths, its names and the runner's user name replaced.
+    const leaky = buildRoundComment(round({ workerReport: `whoami: ${FAKE_USER}\nhostname: ${FAKE_HOST}\nscutil: ${FAKE_COMPUTER}\nread ${FAKE_TMP}/x and ${FAKE_HOME}/notes` }), clean).text;
+    ok(leaky.includes("whoami: <user>\nhostname: <host>\nscutil: <host>\nread <tmp>/x and ~/notes") && !leaky.includes(FAKE_USER) && !holdsHost(leaky), `the worker's report shows <user>, <host> and the paths' placeholders, never the user name or a host name (${sectionOf(leaky, "Worker report").slice(-120)})`);
+    ok(buildRoundComment(round({ items: [{ addressed: true, answered: true, answer: `in ${FAKE_RUN}/clone/a.ts`, second: `see ${FAKE_HOME}/b` }] }), clean).text.includes("R1 (addressed): in <run>/clone/a.ts; the second read: see ~/b"), "an answer's paths show their placeholders");
+    const flagged = buildRoundComment(round({ openFindings: ["F1 holds SECRETMARK"] }), scanFor("SECRETMARK"));
+    ok(flagged.withheld.join() === "Open review findings" && !flagged.text.includes("SECRETMARK") && flagged.text.includes("Did the round's work."), "a section the scanner flags is withheld and named, the rest shown");
+    // Too large for a comment: the model sections dropped whole, said in the comment's own words, never the PR body's.
+    const big = buildRoundComment(round({ workerReport: "w".repeat(40_000), openFindings: ["f".repeat(40_000)] }), clean);
+    ok(big.trimmed && big.text.length <= BODY_CAP && big.text.startsWith("**Agent runner — rework round 2 on SMD-1234") && big.text.includes("### Model output omitted") && big.text.includes("_The review's answers, the open findings and the worker's report were too large for a comment; the round's sessions are kept in its run directory._") && !big.text.includes("PR body") && !big.text.includes("w".repeat(100)), `too large for a comment: the facts kept, the model sections dropped whole and said so in the comment's words (${big.text.length}: ${big.text.slice(-200)})`);
   });
 
   await section("text.ts: this host's names (SMD-5270)", () => {

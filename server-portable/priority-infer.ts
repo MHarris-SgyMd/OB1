@@ -38,6 +38,7 @@ import { providerCall, providerDown, ProviderError, type EmbedConfig } from "./e
 import type { EgressSubject } from "./egress.ts";
 import { endOfDay, type PriorityLevel } from "./priority-scale.ts";
 import { isRecord } from "./is-record.ts";
+import { answerText, type ChatCompletion } from "./model-answer.ts";
 
 /** The prompt's version, bumped by hand when its meaning moves; the reason a statement carries names it. */
 export const INFER_PROMPT_VERSION = 2;
@@ -539,7 +540,7 @@ export const inferMessage = (text: string, captureDay: string) =>
  */
 export async function inferPriority(text: string, capturedAt: Date, subject: EgressSubject, cfg: EmbedConfig): Promise<Inferred | null> {
   const day = dayOf(capturedAt);
-  let d: { choices?: [{ message?: { content?: string } }] };
+  let d: ChatCompletion;
   try {
     d = await providerCall(cfg, "/chat/completions", {
       model: cfg.metadataModel,
@@ -558,7 +559,7 @@ export async function inferPriority(text: string, capturedAt: Date, subject: Egr
     }
     throw e;
   }
-  const content = d?.choices?.[0]?.message?.content;
+  const content = answerText(d);
   if (typeof content !== "string") return null;
   try {
     return readAnswer(JSON.parse(content), text, day);

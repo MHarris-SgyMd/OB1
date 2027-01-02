@@ -506,6 +506,30 @@ export type RecordResult = {
 };
 
 /**
+ * Whether the brain holds 139's forget ledger (SMD-1723). Asked once a run
+ * (SMD-4349): the answer does not move while a run writes, and asked in each
+ * record's transaction it was a round trip a record. A brain from before 139
+ * has none, and its records are written without the look; the guard stays
+ * while such a brain can still be ingested into.
+ */
+export async function forgetLedgerHeld(sql: SQL): Promise<boolean> {
+  const [fg] = (await sql`SELECT to_regclass('thought_forgotten') IS NOT NULL AS has`) as { has: boolean }[];
+  return fg?.has === true;
+}
+
+/**
+ * A run's writes, a record at a time in the order given, each with its
+ * result: the forget ledger asked once before the first (forgetLedgerHeld,
+ * SMD-4349), and its answer passed to every record's upsert. A run of no
+ * records asks nothing.
+ */
+export async function* upsertRecords(sql: SQL, docs: readonly Doc[], run: string = runName(), actor: IngestActor = INGEST_ACTOR, priorities = false, support = true): AsyncGenerator<{ doc: Doc; result: RecordResult }> {
+  if (docs.length === 0) return;
+  const forgetLedger = await forgetLedgerHeld(sql);
+  for (const doc of docs) yield { doc, result: await upsertRecord(sql, doc, run, actor, priorities, support, forgetLedger) };
+}
+
+/**
  * Upsert one bare row and, for a record an adapter mapped, its structure —
  * one transaction per record: the envelope, the row, the canonical, the
  * links, the mentions; a skipped record's error aborts its own transaction
@@ -558,8 +582,12 @@ export type RecordResult = {
  * transaction it would come after the row's lock, the reverse of a thought
  * write's order. The same record again writes nothing. `support` false (a
  * brain before 173, the caller has asked) writes none.
+ *
+ * `forgetLedger` is the run's answer to whether the brain holds 139's ledger
+ * (forgetLedgerHeld, asked once a run: SMD-4349); a caller that gives none has
+ * the record's transaction ask it, as every record did before.
  */
-export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), actor: IngestActor = INGEST_ACTOR, priorities = false, support = true): Promise<RecordResult> {
+export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), actor: IngestActor = INGEST_ACTOR, priorities = false, support = true, forgetLedger?: boolean): Promise<RecordResult> {
   const meta = { ...doc.meta, source: doc.source };
   for (const k of ACTOR_KEYS) delete (meta as Record<string, unknown>)[k];
   const created = doc.createdAt ?? null;
@@ -577,9 +605,9 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
       // new text the refusal would not know — stays out too. Known by this
       // row's id, or by its identity when another writer's row was the one
       // forgotten (the board sync's, under an id of its own: review pass 8);
-      // left out while no row stands at either (one reinstated does).
-      const [fg] = (await tx`SELECT to_regclass('thought_forgotten') IS NOT NULL AS has`) as { has: boolean }[];
-      if (fg?.has) {
+      // left out while no row stands at either (one reinstated does). A brain
+      // from before 139 has no ledger to look in.
+      if (forgetLedger ?? (await forgetLedgerHeld(tx))) {
         const sys = doc.structure?.identity.system ?? null;
         const key = doc.structure?.identity.key ?? null;
         const [f] = (await tx`SELECT (EXISTS (SELECT 1 FROM thought_forgotten WHERE thought_id = ${doc.id}::uuid)
@@ -749,7 +777,7 @@ export async function stampTier(sql: SQL, tier: Tier): Promise<void> {
 // Self-check — the pure parsers, no database.
 // ---------------------------------------------------------------------------
 
-function selfCheck(): number {
+async function selfCheck(): Promise<number> {
   let bad = 0;
   const ok = (cond: boolean, label: string) => { if (!cond) { console.error(`FAIL ${label}`); bad++; } };
 
@@ -874,6 +902,39 @@ function selfCheck(): number {
   ok(noteDoc.priority?.kind === "thought" && noteDoc.priority.key === noteDoc.id && noteDoc.priority.level === 4 && partDocs.length === 2 && partDocs[1].priority === undefined && docOf(sampleItem).priority === undefined,
     "an item's own priority is stated on its own thought; a derived part, and an item with none, state nothing");
 
+  // SMD-4349: a run asks whether the forget ledger exists once, not once a record. Every query of a run of several
+  // records counted on a stand-in connection — the run's and each record's transaction's alike — that answers the
+  // ledger's two questions and the insert, and nothing else (the records carry no structure, parent, clock or priority).
+  const queriesOf = async (ledger: boolean, go: (sql: SQL, docs: Doc[]) => Promise<UpsertResult[]>) => {
+    const asked: string[] = [];
+    const docs = ["a", "b", "c"].map((k) => ({ id: recordId("fork", `ledger-${k}`), content: `record ${k}`, source: "fork", meta: {} }) as Doc);
+    const forgotten = docs[1].id;
+    const standIn = ((strings: readonly string[], ...values: unknown[]) => {
+      const q = strings.join("$");
+      asked.push(q);
+      if (q.includes("to_regclass('thought_forgotten')")) return Promise.resolve([{ has: ledger }]);
+      if (q.includes("FROM thought_forgotten")) return Promise.resolve([{ gone: values[0] === forgotten }]);
+      if (q.includes("INSERT INTO thoughts")) return Promise.resolve([{ inserted: true, moved: true }]);
+      return Promise.resolve([]);
+    }) as unknown as SQL;
+    Object.assign(standIn, { begin: (fn: (tx: SQL) => Promise<unknown>) => fn(standIn) });
+    const outcomes = await go(standIn, docs);
+    return { outcomes: outcomes.join(","), regclass: asked.filter((q) => q.includes("to_regclass('thought_forgotten')")).length, looks: asked.filter((q) => q.includes("FROM thought_forgotten")).length };
+  };
+  const viaRun = async (sql: SQL, docs: Doc[]) => { const out: UpsertResult[] = []; for await (const { result } of upsertRecords(sql, docs)) out.push(result.outcome); return out; };
+  const alone = async (sql: SQL, docs: Doc[]) => { const out: UpsertResult[] = []; for (const d of docs) out.push((await upsertRecord(sql, d)).outcome); return out; };
+  const held = await queriesOf(true, viaRun);
+  ok(held.regclass === 1 && held.looks === 3 && held.outcomes === "inserted,forgotten,inserted",
+    `a run of three records on a brain with the forget ledger asks whether it exists once, not once a record, and still looks in it for each record, the forgotten one answering forgotten (${held.regclass} to_regclass, ${held.looks} look(s): ${held.outcomes})`);
+  const before139 = await queriesOf(false, viaRun);
+  ok(before139.regclass === 1 && before139.looks === 0 && before139.outcomes === "inserted,inserted,inserted",
+    `…on a brain from before 139 the run asks once and looks in no ledger (${before139.regclass} to_regclass, ${before139.looks} look(s): ${before139.outcomes})`);
+  const unasked = await queriesOf(true, alone);
+  ok(unasked.regclass === 3 && unasked.outcomes === "inserted,forgotten,inserted",
+    `…an upsert given no answer asks in its own transaction, once a record — the count's tooth (${unasked.regclass} to_regclass: ${unasked.outcomes})`);
+  const none = await queriesOf(true, async (sql) => viaRun(sql, []));
+  ok(none.regclass === 0, `…and a run of no records asks nothing (${none.regclass})`);
+
   if (bad === 0) console.log("ingest-records.ts self-check PASS");
   return bad === 0 ? 0 : 1;
 }
@@ -893,7 +954,7 @@ async function main(): Promise<void> {
     "dry-run": "none", "self-check": "none",
   }, { hints: { url: "<postgres://…>", source: "<all|fork|commit|linear|memory|markdown|items>", linear: "<dump.json>", "memory-dir": "<path>", markdown: "<vault root>", items: "<file.jsonl | ->", allow: "<scope,scope> (or OB1_INGEST_ALLOW)", actor: "<name>", tier: "<stable|canary|working>", since: "<ref>" } });
 
-  if (cli.has("self-check")) process.exit(selfCheck());
+  if (cli.has("self-check")) process.exit(await selfCheck());
 
   const dryRun = cli.has("dry-run");
   const sourceArg = cli.value("source") ?? "all";
@@ -1063,8 +1124,7 @@ async function main(): Promise<void> {
   /** Why an item wrote nothing, in the emitter's terms (held names the holder inline). */
   const ITEM_OUTCOME_WHY = { skipped: "another row already holds this text", stale: "the row carries a newer watermark, or the same one written after this view was taken", forgotten: "its text was forgotten (forget_thought)" } as const;
   try {
-    for (const doc of docs) {
-      const r = await upsertRecord(sql, doc, run, actor, priorities, supports);
+    for await (const { doc, result: r } of upsertRecords(sql, docs, run, actor, priorities, supports)) {
       tally[r.outcome]++;
       if (r.support) {
         const k = supportCounted(r.support);

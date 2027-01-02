@@ -274,10 +274,10 @@ console.log('▸ the suite itself');
 console.log('▸ a part, each side under its own label');
 {
 	const plain = page([{}]);
-	const want = [...HEAD, 'older · 2026-11-20 10:00 UTC · holds the statement', STATEMENT, OLDER_BEGINS, 'newer · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('pending')];
+	const want = [...HEAD, 'older (A) · 2026-11-20 10:00 UTC · holds the statement', STATEMENT, OLDER_BEGINS, 'newer (B) · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('pending')];
 	assert(same(listed(plain), want), `a pending part: its group, word and reason, the older thought holding the statement and the newer showing it, each with its own quote in its own text and its own first words, and the part's line (${diff(listed(plain), want)})`);
 	const flipped = page([{ holder: 'newer' }]);
-	const wantFlipped = [...HEAD, 'older · 2026-11-20 10:00 UTC · shows it', SHOWN, OLDER_BEGINS, 'newer · 2026-11-24 10:00 UTC · holds the statement', STATEMENT, NEWER_BEGINS, part('pending')];
+	const wantFlipped = [...HEAD, 'older (A) · 2026-11-20 10:00 UTC · shows it', SHOWN, OLDER_BEGINS, 'newer (B) · 2026-11-24 10:00 UTC · holds the statement', STATEMENT, NEWER_BEGINS, part('pending')];
 	assert(same(listed(flipped), wantFlipped), `where the newer thought holds the statement the labels and the quotes change sides, and the sides keep their order and first words (${diff(listed(flipped), wantFlipped)})`);
 	// Each side's link opens its own thought, under the GUI's base path.
 	// Review pass 6: whichever thought holds the statement. The row read the plain part alone, which the older thought
@@ -305,15 +305,15 @@ console.log('▸ a part, each side under its own label');
 console.log('▸ a decided part');
 {
 	const accepted = page([{ ...DECIDED, reviewed_by: 'op-key', reviewed_by_agent: true, reviewed_by_kind: 'operator', review_note: 'read both', older_edited: true, older_superseded_by: N }]);
-	const want = [...HEAD, 'older · 2026-11-20 10:00 UTC · edited since judged · holds the statement', STATEMENT, OLDER_BEGINS, `Superseded by ${N}, the newer thought of this pair`,
-		'newer · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('accepted 2026-11-28 09:00 UTC: read both'), 'Decided by op-key (operator)',
+	const want = [...HEAD, 'older (A) · 2026-11-20 10:00 UTC · edited since judged · holds the statement', STATEMENT, OLDER_BEGINS, `Superseded by ${N}, the newer thought of this pair`,
+		'newer (B) · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('accepted 2026-11-28 09:00 UTC: read both'), 'Decided by op-key (operator)',
 		'Moved: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read.'];
 	assert(same(listed(accepted), want), `an accepted part whose older text has moved: the side says it was edited since judged and names the thought that supersedes it, the pair's other; the part's line gives the decision's time and note; who decided; and that a text has moved (${diff(listed(accepted), want)})`);
 	const superseders = [...accepted.matchAll(/data-testid="superseded-by">Superseded by <a [^>]*href="([^"]*)"/g)].map((m) => m[1]);
 	assert(JSON.stringify(superseders) === JSON.stringify([`/dashboard/thoughts/${N}`]) && count(accepted, 'data-testid="decided-by"') === 1 && count(accepted, 'data-testid="moved"') === 1 && count(accepted, 'data-testid="waits"') === 0 && count(accepted, 'data-testid="waits-key"') === 0,
 		'…the superseding thought is a link to its page, and a decided part neither waits nor has the page say what the pass does with one');
 	const rejected = page([{ ...DECIDED, status: 'rejected' }]);
-	const wantRejected = [...HEAD, 'older · 2026-11-20 10:00 UTC · holds the statement', STATEMENT, OLDER_BEGINS, 'newer · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('rejected 2026-11-28 09:00 UTC'), 'Decided by not recorded: no actor named the decision'];
+	const wantRejected = [...HEAD, 'older (A) · 2026-11-20 10:00 UTC · holds the statement', STATEMENT, OLDER_BEGINS, 'newer (B) · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('rejected 2026-11-28 09:00 UTC'), 'Decided by not recorded: no actor named the decision'];
 	assert(same(listed(rejected), wantRejected), `a rejected part whose decision named nobody says so, with no note and no moved line (${diff(listed(rejected), wantRejected)})`);
 	// Review pass 6: a decided part whose note is empty, or white space alone, prints no colon and no note. The
 	// library gave such a note as an empty text, not as none, and the line asked whether the text is one: with "not
@@ -334,8 +334,8 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 {
 	const STALE = { status: 'stale', newer_edited: true, statement_before: null, statement_after: null, shown_by_before: null, shown_by_after: null, shown_by_in_text: false, newer_trust: 'ingested', newer_superseded_by: W };
 	const stale = page([STALE]);
-	const want = [HEAD[0], `${beside("the newer thought's")}: the plan was carried out`, 'older · 2026-11-20 10:00 UTC · holds the statement', 'In other capitals or spacing than the part recorded: «We ship the exporter by Friday»', OLDER_BEGINS,
-		'newer · 2026-11-24 10:00 UTC · edited since judged · shows it', NOTICE, 'No longer in its text: «the exporter shipped on Thursday»', NEWER_BEGINS, `Superseded by ${W}`,
+	const want = [HEAD[0], `${beside("the newer thought's")}: the plan was carried out`, 'older (A) · 2026-11-20 10:00 UTC · holds the statement', 'In other capitals or spacing than the part recorded: «We ship the exporter by Friday»', OLDER_BEGINS,
+		'newer (B) · 2026-11-24 10:00 UTC · edited since judged · shows it', NOTICE, 'No longer in its text: «the exporter shipped on Thursday»', NEWER_BEGINS, `Superseded by ${W}`,
 		part('stale'), 'Waits: a rebuild marked this part stale, a text having moved since it was judged.'];
 	assert(same(listed(stale), want), `a stale part at a moved text: a quote its text holds only in other capitals or spacing and one it no longer holds are each said so, with the part's own words; the ingested side's notice stands before its quote; a third thought that supersedes a side is named as itself; and the part says why it waits (${diff(listed(stale), want)})`);
 	// Review pass 5: every quote is set with a hanging indent, in each of its states: a line of it after the first
@@ -405,7 +405,7 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 		`…a quote that is not in place carries its state and its own words alone, the notice is marked as a note, once, and the thought that supersedes the side is a link to that thought's page (${states.map((s) => s.split(' ')[0]).join(', ')})`);
 	// Review pass 3: the notice is the side's own, whichever side it is (every ingested side the suite showed was the newer).
 	const olderOutside = page([{ older_trust: 'ingested' }]);
-	const wantOutside = [HEAD[0], `${beside("the older thought's")}: the plan was carried out`, 'older · 2026-11-20 10:00 UTC · holds the statement', NOTICE, STATEMENT, OLDER_BEGINS, 'newer · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('pending')];
+	const wantOutside = [HEAD[0], `${beside("the older thought's")}: the plan was carried out`, 'older (A) · 2026-11-20 10:00 UTC · holds the statement', NOTICE, STATEMENT, OLDER_BEGINS, 'newer (B) · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('pending')];
 	assert(same(listed(olderOutside), wantOutside) && count(olderOutside, 'data-testid="ingested"') === 1, `an older thought of outside text carries the notice before its own quote, and the newer none (${diff(listed(olderOutside), wantOutside)})`);
 	// Review pass 7, from the review of the stack as one change. A part's reason is the pass's writer's words, written
 	// after it read both thoughts, and a writer says why by repeating what a thought says. The page prints the reason
@@ -480,7 +480,7 @@ console.log('▸ a page of several parts');
 	// one the older holds does. No part the suites showed had the newer thought holding at a moved text.
 	const newerHolds = (over: Record<string, unknown>) => listed(page([{ holder: 'newer', older_edited: true, ...over }]));
 	assert(newerHolds({}).includes('Waits: a text has moved since this part was judged.') && newerHolds({ status: 'stale' }).includes('Waits: a rebuild marked this part stale, a text having moved since it was judged.')
-			&& newerHolds(DECIDED).some((l) => l.startsWith('Moved: a text has moved since this part was judged')) && newerHolds({}).includes('older · 2026-11-20 10:00 UTC · edited since judged · shows it'),
+			&& newerHolds(DECIDED).some((l) => l.startsWith('Moved: a text has moved since this part was judged')) && newerHolds({}).includes('older (A) · 2026-11-20 10:00 UTC · edited since judged · shows it'),
 		'a part the newer thought holds, whose older text has moved, waits, is stale at a moved text, or has moved since its accept, and the older side says it was edited');
 }
 
@@ -497,7 +497,7 @@ console.log('▸ the way back from a refusal');
 	const at = (view: string, status: number, query = '') => restartOf('/dashboard', `/dashboard${view}`, status, new URLSearchParams(query));
 	const said = (r: { href: string; label: string } | null) => (r ? `${r.label} → ${r.href}` : 'none');
 	const AUDIT_ROW = '0b6e3c1a-5f2d-4c8e-9a7b-1d2e3f4a5b6c';
-	const BROWSE_ALL = 'type=task&topic=x&person=Ana&actor=k&said_by=agent&min_trust=ingested&days=7&sort=oldest&limit=10';
+	const BROWSE_ALL = 'type=task&topic=x&person=Ana&actor=k&said_by=agent&min_trust=ingested&days=7&has_metadata=gmail&sort=oldest&limit=10';
 	assert(said(at('/thoughts', 400, `topic=x&limit=50&after=${CURSOR}`)) === 'Browse from the first page → /dashboard/thoughts?topic=x&limit=50'
 			&& said(at('/thoughts', 400, `${BROWSE_ALL}&after=${CURSOR}&back=${CURSOR}.${CURSOR}&cut=1&kind=task&status=all`)) === `Browse from the first page → /dashboard/thoughts?${BROWSE_ALL}`
 			&& said(at('/thoughts', 400, `after=${CURSOR}&status=all&limit=25`)) === 'Browse from the first page → /dashboard/thoughts'
@@ -508,6 +508,15 @@ console.log('▸ the way back from a refusal');
 			&& said(at('/parts', 400, `status=rejected&limit=50&after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts?status=rejected&limit=50'
 			&& said(at('/parts', 400, `after=${CURSOR}`)) === 'The settled parts from their first page → /dashboard/parts',
 		`a refused place in a view is walked back by that view from its start, in its own words, keeping the list's filters, sort and size and dropping the refused part: browse's cursor and trail, the change feed's start and cursor, the query log's start, the settled parts' cursor (${said(at('/thoughts', 400, `topic=x&limit=50&after=${CURSOR}`))} | ${said(at('/changes', 400, 'since=x&agent=k&limit=10'))} | ${said(at('/query-log', 400, 'since=x&limit=5'))})`);
+	// SMD-5527: browse sends a metadata key as given, for the core's rule, so the way back from the core's refusal of one
+	// leaves it out (kept, the link answered the same refusal), and keeps a key the rule takes, with the other filters.
+	const REFUSED_KEYS = ['a%20b', 'a+b', 'k'.repeat(65), '%C3%A9', 'gm%00ail'];
+	const keyBack = REFUSED_KEYS.map((k) => said(at('/thoughts', 400, `topic=x&has_metadata=${k}&limit=50`)));
+	const keptKeys = ['gmail', 'k'.repeat(64), '!~', 'Gmail.Thread_ID'].map((k) => said(at('/thoughts', 400, `has_metadata=${encodeURIComponent(k)}&after=${CURSOR}`)));
+	assert(keyBack.every((s) => s === 'Browse from the first page → /dashboard/thoughts?topic=x&limit=50')
+			&& keptKeys.join(' | ') === ['gmail', 'k'.repeat(64), '!~', 'Gmail.Thread_ID'].map((k) => `Browse from the first page → /dashboard/thoughts?${new URLSearchParams({ has_metadata: k })}`).join(' | ')
+			&& said(at('/thoughts', 400, `has_metadata=%20gmail%20&after=${CURSOR}`)) === 'Browse from the first page → /dashboard/thoughts?has_metadata=gmail',
+		`…browse's way back leaves out a metadata key the core refuses (a space, 65 characters, not ASCII, a NUL) and keeps one it takes, trimmed (${keyBack[0]} | ${keptKeys[0]})`);
 	// …and for which refusals: a 400 alone. A 403 is the core's refusal of the key's scope, answered before the input is
 	// read, so the same list from its start answers the same 403 (SMD-4650: the three older views offered their start
 	// for one, which the settled parts stopped doing at review pass 4). A fault offers none, nor does a page that is no
@@ -582,7 +591,7 @@ console.log('▸ a whole-thought proposal on the pair');
 console.log('▸ what a row may lack, and what a text may hold');
 {
 	const bare = page([{ older_created_at: null, newer_created_at: null, older_head: '', newer_head: '', reason: '' }]);
-	const want = ['done or settled — the writer’s word: implements', 'older · undated · holds the statement', STATEMENT, `The thought begins: ${O}`, 'newer · undated · shows it', SHOWN, `The thought begins: ${N}`, part('pending')];
+	const want = ['done or settled — the writer’s word: implements', 'older (A) · undated · holds the statement', STATEMENT, `The thought begins: ${O}`, 'newer (B) · undated · shows it', SHOWN, `The thought begins: ${N}`, part('pending')];
 	assert(same(listed(bare), want), `a side with no time is undated, a thought with no first words is linked by its id, and a part with no reason has no reason line (${diff(listed(bare), want)})`);
 	// A text is text: markup a thought, a judge or a reviewer wrote is printed, never run.
 	// Review pass 3: at every place the page prints one. The row held five and said "a quote, its context": the text
@@ -628,9 +637,10 @@ console.log('▸ a thought that goes on beyond its first words');
 	// Review pass 5: what is asked of a head is what is printed of it. A head of 99 or more characters nobody can see
 	// and then words was a link of an ellipsis alone: the whole head was asked whether it shows anything, and its first
 	// 99 code points were printed. It is named by its id; with a word inside the cut, by that word.
-	const ZWSP = String.fromCodePoint(0x200b);
-	const pastCut = begun({ older_head: `${ZWSP.repeat(150)}Release notes`, older_head_more: true }), inCut = begun({ older_head: `${ZWSP.repeat(98)}Release notes` });
-	assert(pastCut[0] === `The thought begins: ${O}` && inCut[0] === `The thought begins: ${ZWSP.repeat(98)}R…`,
+	// A soft hyphen: a character nobody can see that the cleaner keeps (a zero-width space it drops since SMD-5257).
+	const SHY = String.fromCodePoint(0xad);
+	const pastCut = begun({ older_head: `${SHY.repeat(150)}Release notes`, older_head_more: true }), inCut = begun({ older_head: `${SHY.repeat(98)}Release notes` });
+	assert(pastCut[0] === `The thought begins: ${O}` && inCut[0] === `The thought begins: ${SHY.repeat(98)}R…`,
 		`a head whose words lie past the page's cut, behind characters nobody can see, names the thought by its id, and one with a word inside the cut by that word (${pastCut[0]?.slice(0, 44)} | ${inCut[0]?.slice(-3)})`);
 }
 
@@ -1066,7 +1076,7 @@ console.log('▸ the page around the list');
 	const wholeIdAsSmoke = (html: string): string => /<span [^<>]*data-testid="whole-id">([0-9a-f-]{36})</.exec(html)?.[1] ?? 'no id by its span';
 	const saidAsSmoke = (html: string, id: string): string => unescaped((new RegExp(`<[a-z]+ [^<>]*data-testid="${id}"[^<>]*>([\\s\\S]*?)</(?:div|p)>`).exec(html)?.[1] ?? '').replace(/<[^<>]+>/g, '').replace(/\s+/g, ' ').trim());
 	const WHOLE_SAYS = `This pair also holds a whole-thought proposal, pending (the newer thought supersedes the older): proposal ${W}. The proposals page lists the 200 most confident pending proposals, and has this one if it is among them.`;
-	assert(JSON.stringify(sidesAsSmoke(all)) === JSON.stringify(['true: older · 2026-11-20 10:00 UTC · holds the statement', 'false: newer · 2026-11-24 10:00 UTC · shows it']) && wholeIdAsSmoke(all) === W
+	assert(JSON.stringify(sidesAsSmoke(all)) === JSON.stringify(['true: older (A) · 2026-11-20 10:00 UTC · holds the statement', 'false: newer (B) · 2026-11-24 10:00 UTC · shows it']) && wholeIdAsSmoke(all) === W
 			&& saidAsSmoke(all, 'waits') === 'Waits: a rebuild marked this part stale.' && saidAsSmoke(all, 'waits-key') === PART_WAITS_KEY && saidAsSmoke(all, 'ingested') === NOTICE && saidAsSmoke(all, 'whole') === WHOLE_SAYS
 			&& saidAsSmoke(all, 'reason') === `${beside("the newer thought's")}: the plan was carried out` && saidAsSmoke(page([], 'status=rejected'), 'empty') === 'No rejected settled part.',
 		`the smoke's own readers read the page: a side by its first line, a text and no element; the proposal's id by its span; and the words of the reason's line, the notice, the wait, what the pass does with one, the proposal's sentence and the empty page by each one's mark (${sidesAsSmoke(all).join(' | ') || 'no side by its first line'}; ${wholeIdAsSmoke(all)}; ${saidAsSmoke(all, 'waits')})`);

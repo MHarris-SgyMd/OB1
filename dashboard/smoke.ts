@@ -30,9 +30,11 @@
  *     a list's first line cut beside an emoji keeping it whole;
  *   - browse (PR 2a) walks every thought a page of one at a time, newest and
  *     oldest first, each once, the one order the other's reverse; Previous
- *     and First page go back; a filter keeps its rows; a cursor the core
- *     refuses is a 400 in words; its data is each thought's id, first line,
- *     time, flag, type and trust alone;
+ *     and First page go back; a filter keeps its rows; a metadata key
+ *     (SMD-5527) lists the thoughts holding it, each page by Next keeping it,
+ *     and one the core refuses is a 400 in words whose way back drops it; a
+ *     cursor the core refuses is a 400 in words; its data is each thought's
+ *     id, first line, time, flag, type and trust alone;
  *   - search (PR 2a) finds the driven thought by meaning and by exact text,
  *     pages the exact-text matches, and sends each hit's fields alone;
  *   - the change feed (PR 2b) lists the driven thought's capture, walks every
@@ -117,7 +119,7 @@
  * sentence added to the older thought of the planted stale part.
  */
 
-import { pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
+import { listInput, pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
 import { firstLine } from "./src/lib/format.ts";
 import { partDone, partRefusal, partReread } from "./src/lib/part-decision.ts";
 import { PART_INGESTED, PART_VERDICT_WORDS, PART_WAITS, PART_WAITS_KEY, partsIntro, partsPage, readParts, reasonSaid } from "./src/lib/parts.ts";
@@ -330,6 +332,21 @@ console.log(`▸ dashboard ${BASE}`);
   // An address holding more cursors than are kept is cut too, though it carries no mark (a hand-made one: review pass 2).
   const handMade = at(`/t?limit=1&after=c30&back=${Array.from({ length: TRAIL_MAX + 1 }, (_, i) => `c${i + 1}`).join(".")}`);
   assert(handMade.cut && handMade.trail.length === TRAIL_MAX, `…and an address with ${TRAIL_MAX + 1} cursors behind it is cut, keeping ${TRAIL_MAX}`);
+}
+// A metadata key rides the address as the other filters do (SMD-5527): read from it, sent to list_thoughts, kept by
+// Next, Previous and First page, dropped by Clear filters; and sent as given, trimmed, so the core's rule decides it.
+{
+  const at = (address: string) => readBrowse(new URL(address, "http://x").searchParams);
+  const sent = (address: string) => listInput(at(address)) as Record<string, unknown>;
+  const first = at("/t?has_metadata=gmail&limit=1");
+  const next = pageLinks("/t", first, "c1").next ?? "";
+  const links = pageLinks("/t", at(next), "c2");
+  assert(sent("/t?has_metadata=gmail&limit=1").has_metadata === "gmail" && next === "/t?has_metadata=gmail&limit=1&after=c1" && sent(next).has_metadata === "gmail" && sent(next).after === "c1"
+      && links.next === "/t?has_metadata=gmail&limit=1&after=c2&back=c1" && links.previous === "/t?has_metadata=gmail&limit=1" && links.clear === "/t?limit=1",
+    `browse by a metadata key sends it to list_thoughts, and its next page keeps it, as do that page's Next and Previous; Clear filters drops it (${next} → ${links.next})`);
+  const refusedKeys = ["a b", "k".repeat(65), "é", "gm\0ail"];
+  assert(refusedKeys.every((k) => sent(`/t?has_metadata=${encodeURIComponent(k)}`).has_metadata === k) && sent("/t?has_metadata=%20gmail%20").has_metadata === "gmail" && !("has_metadata" in sent("/t?has_metadata=%20")),
+    "…a key the core refuses (a space, 65 characters, not ASCII, a NUL) is sent as given, for its refusal; a key is trimmed, and white space alone is no key");
 }
 // A list's first line cut at its length never splits a surrogate pair (review pass 2: half an emoji was U+FFFD).
 {
@@ -613,6 +630,17 @@ let searchWord = "";
     const drivenTrusted = /<dt[^>]*>trust<\/dt>\s*<dd[^>]*>(?:operator|agent|ingested)</.test(thoughtPage);
     assert(trusted.status === 200 && metas.every((m) => / · (?:operator|agent|ingested)(?: ·|$)/.test(m)) && listedIds(trusted.html, "browse").includes(thoughtId) === drivenTrusted && (REQUIRE_PAGES ? metas.length < count : true),
       `browse at trust ingested and above lists ${metas.length} of ${count}, each with its trust, the driven thought ${drivenTrusted ? "among them" : "(no trust) left out"}`);
+    // SMD-5527: a metadata key lists the thoughts whose metadata holds it, whatever its value, a page of one at a time by
+    // the pages' own Next links, each keeping the key in its address and its field. Every thought with a trust word holds
+    // `trust`, and the driven thought does exactly where its page shows a trust row (fetch gives the metadata as stored).
+    const holdsTrust = /<dt[^>]*>trust<\/dt>/.test(thoughtPage);
+    const byKey = await walkBrowse("/thoughts?has_metadata=trust&limit=1");
+    const keyed = byKey.flatMap((p) => p.ids);
+    const keyKept = (p: { path: string; html: string }) =>
+      new URL(p.path, "http://x").searchParams.get("has_metadata") === "trust" && /name="has_metadata" value="trust"/.test(p.html) && linkOf(p.html, "clear") === "/thoughts?limit=1";
+    assert(byKey.length > 0 && byKey.every((p) => p.ids.length <= 1 && keyKept(p)) && new Set(keyed).size === keyed.length && keyed.every((k) => ids.includes(k))
+        && listedIds(trusted.html, "browse").every((k) => keyed.includes(k)) && keyed.includes(thoughtId) === holdsTrust,
+      `browse by the metadata key trust walks ${byKey.length} page(s) of one by Next, each keeping the key in its address and its field, listing ${keyed.length} of the ${count} thoughts once each: every one with a trust word, the driven thought ${holdsTrust ? "among them" : "(no trust key) left out"}`);
   } else if (count > 50) {
     if (REQUIRE_PAGES) bad(`the brain holds ${count} thoughts, past the 50 the walk reads, and --require-pages asks for the walk`);
     else console.log(`  ·  the brain holds ${count} thoughts: browse's walk of every page skipped`);
@@ -625,7 +653,20 @@ let searchWord = "";
   const refusedFiltered = await get("/thoughts?topic=x&limit=50&after=AAAAAAAAAAAA");
   assert(refusedFiltered.status === 400 && wayBack(refusedFiltered.html) === "/dashboard/thoughts?topic=x&limit=50",
     `…from a filtered list, the first page of the same filters and size (${refusedFiltered.status}, ${wayBack(refusedFiltered.html) || "no link"})`);
-  // NUL, which no Postgres text holds, never reaches the core from a filter or a query: dropped, not a 500 (review pass 1).
+  // A metadata key no thought holds lists none, the key kept in its field; one the core refuses (a space, 65 characters,
+  // not ASCII, a NUL) is the core's 400 in words, its way back the first page of the other filters without it (SMD-5527).
+  // The NUL is sent as given, as the others are: the schema's rule refuses it before any query, so it is a 400, never
+  // the 500 a NUL in a text filter would meet (SMD-2534), and a key with one dropped would list another key's thoughts.
+  const unheld = await get("/thoughts?has_metadata=smd-5527.held-by-none");
+  assert(unheld.status === 200 && listedIds(unheld.html, "browse").length === 0 && unheld.html.includes("No thought matches these filters.")
+      && /name="has_metadata" value="smd-5527.held-by-none"/.test(unheld.html) && linkOf(unheld.html, "clear") === "/thoughts",
+    `browse by a metadata key no thought holds lists none, the key in its field and Clear filters offered (${unheld.status}, ${listedIds(unheld.html, "browse").length} listed)`);
+  const badKeys: { status: number; html: string }[] = [];
+  for (const k of ["a%20b", "k".repeat(65), "%C3%A9", "gm%00ail"]) badKeys.push(await get(`/thoughts?topic=x&has_metadata=${k}&limit=50`));
+  assert(badKeys.every((r) => r.status === 400 && r.html.includes("That metadata key is not one the brain takes") && wayBack(r.html) === "/dashboard/thoughts?topic=x&limit=50"),
+    `…and by one the core refuses is a 400 in words, the way back keeping the other filters without the key (${badKeys.map((r) => `${r.status} ${wayBack(r.html) || "no link"}`).join(", ")})`);
+  // NUL, which no Postgres text holds, never reaches the core from a text filter or a query: dropped, not a 500 (review
+  // pass 1). A metadata key is the one filter that sends it, for the schema's refusal, held above (SMD-5527).
   const [nulFilter, nulQuery] = [await get("/thoughts?type=%00"), await get("/search?q=a%00b&mode=text")];
   assert(nulFilter.status === 200 && nulQuery.status === 200, `a NUL in a browse filter or a search query is dropped, not the core's 500 (${nulFilter.status}, ${nulQuery.status})`);
   // Clear filters keeps the order and the size, and drops the filters alone (review pass 1).
@@ -740,7 +781,7 @@ let searchWord = "";
   // Each side by its own first line: its label, and whether it holds the statement or shows it, which its tag says too.
   const sidesIn = (html: string) => [...html.matchAll(/<div [^<>]*data-testid="side" data-holds="(true|false)"[^<>]*>\s*<div [^<>]*>([^<]*)<\/div>/g)].map((m) => ({ holds: m[1] === "true", head: m[2] }));
   const eachPart = listed.every((b) => { const sides = sidesIn(b.html); return sides.length === 2 && marked(b.html, "side") === 2 && sides.filter((x) => x.holds).length === 1
-    && sides[0].head.startsWith("older · ") && sides[1].head.startsWith("newer · ") && sides.every((x) => x.head.endsWith(x.holds ? " · holds the statement" : " · shows it")) && marked(b.html, "quote") === 2; });
+    && sides[0].head.startsWith("older (A) · ") && sides[1].head.startsWith("newer (B) · ") && sides.every((x) => x.head.endsWith(x.holds ? " · holds the statement" : " · shows it")) && marked(b.html, "quote") === 2; });
   // The page's own forms: what stands in the layout's <main>, where a page is rendered (the header's sign-out form is
   // the layout's). Review pass 7: "no decision's form" asked for no POST form that holds a field named `id`, so a
   // decision posted by a field of another name, or by a button's formaction inside the filter's own form, passed
@@ -853,6 +894,50 @@ let searchWord = "";
   assert(strayCursor.status === 200 && partIds(strayCursor.html).join() === partIds(partOne.html).join()
       && madeUpCursor.status === 400 && madeUpCursor.html.includes("not one the brain reads") && /href="\/dashboard\/parts\?status=all&amp;limit=1" data-testid="restart"/.test(madeUpCursor.html),
     `…an address whose cursor is of another shape lists from the start, and one the core does not read as its own is a 400 in words, offering the first page of the list that was asked for (${strayCursor.status}, ${madeUpCursor.status})`);
+  // The proposals page's pages (SMD-3303), against the real core and the GUI's real reader (rest.ts readOrRefused): a
+  // page of one, then Next to the end, each proposal once in the listing's order (the list at 200, read whole), the
+  // first page saying how many follow and offering no First page, each later page offering it, the last no Next.
+  const proposalIds = (html: string) => [...html.matchAll(/<li [^>]*id="proposal-([0-9a-f-]{36})"/g)].map((m) => m[1]);
+  const followCount = (html: string) => /data-testid="remaining"[^>]*>([^<]*)</.exec(html)?.[1].trim() ?? "";
+  const PROPOSALS_ONE = "/proposals?status=all&limit=1";
+  const proposalPages: { path: string; status: number; ids: string[]; html: string }[] = [];
+  for (let path = PROPOSALS_ONE; path && proposalPages.length < 50; ) {
+    const r = await get(path);
+    proposalPages.push({ path, status: r.status, ids: proposalIds(r.html), html: r.html });
+    path = r.status === 200 ? linkOf(r.html, "next") : "";
+  }
+  const proposalsWhole = await get("/proposals?status=all&limit=200");
+  const proposalWalk = proposalPages.flatMap((p) => p.ids);
+  const lastProposalPage = proposalPages[proposalPages.length - 1];
+  if (REQUIRE_ROWS && proposalPages.length < 2) bad("the proposals page of one offers Next (--require-rows: CI recorded two proposals)");
+  // A brain of more than 50 proposals (CI's holds two) is walked no further than 50 pages: the walk's row is skipped.
+  const walkedToEnd = lastProposalPage?.status === 200 && linkOf(lastProposalPage.html, "next") === "";
+  if (proposalPages.length > 1 && !walkedToEnd) console.log(`  ·  the proposals page walked ${proposalPages.length} pages of one and more follow: the walk to the end skipped`);
+  if (proposalPages.length > 1 && walkedToEnd) {
+    const follow = proposalWalk.length - 1;
+    assert(proposalPages.every((p) => p.status === 200 && p.ids.length === 1) && new Set(proposalWalk).size === proposalWalk.length
+        && linkOf(proposalsWhole.html, "next") === "" && proposalWalk.join() === proposalIds(proposalsWhole.html).join()
+        && proposalPages.slice(1).every((p) => /^\/proposals\?status=all&limit=1&after=[A-Za-z0-9_-]+$/.test(p.path) && linkOf(p.html, "first") === PROPOSALS_ONE)
+        && linkOf(proposalPages[0].html, "first") === "" && followCount(proposalPages[0].html) === `${follow} more follow${follow === 1 ? "s" : ""}`
+        && linkOf(lastProposalPage.html, "next") === "" && followCount(lastProposalPage.html) === "",
+      `the proposals page of one, then Next to the end: ${proposalPages.length} pages by the core's cursor, each proposal once in the listing's order, the first saying how many follow and offering no First page, each later one offering it, the last with no Next (${proposalPages.map((p) => p.status).join(",")}; ${followCount(proposalPages[0].html) || "no count"})`);
+  }
+  if (proposalPages.length > 1 && proposalPages[1].status === 200) {
+    // The status changed in that address, its cursor kept, is the core's REFUSED_CURSOR, said on the page with the first
+    // page of the filters the address asks for: a 200, not the error page.
+    const changedStatus = await get(proposalPages[1].path.replace("status=all", "status=pending"));
+    assert(changedStatus.status === 200 && saidBy(changedStatus.html, "cursor-refused").startsWith("That page link’s place was made in another list (Status “all”")
+        && linkOf(changedStatus.html, "first") === "/proposals?limit=1" && proposalIds(changedStatus.html).length === 0 && linkOf(changedStatus.html, "next") === "",
+      `…the status changed in a page's address with its cursor kept is the core's refusal, said on the page with the first page of the asked-for list, not the error page (${changedStatus.status}, ${linkOf(changedStatus.html, "first") || "no link"})`);
+  }
+  // A cursor of another shape lists from the start; one of the core's shape that is none of its cursors is its refusal,
+  // said on the page (200) with the same list's first page, its status and size kept.
+  const strayProposalCursor = await get(`${PROPOSALS_ONE}&after=not%20a%20cursor`);
+  const madeUpProposalCursor = await get(`${PROPOSALS_ONE}&after=bm90LWEtY3Vyc29y`);
+  assert(strayProposalCursor.status === 200 && proposalIds(strayProposalCursor.html).join() === (proposalPages[0]?.ids ?? []).join()
+      && madeUpProposalCursor.status === 200 && saidBy(madeUpProposalCursor.html, "cursor-refused").startsWith("That page link’s place is not one the brain reads")
+      && linkOf(madeUpProposalCursor.html, "first") === PROPOSALS_ONE && proposalIds(madeUpProposalCursor.html).length === 0,
+    `…a proposals address whose cursor is of another shape lists from the start, and one the core does not read is its refusal said on the page, with the first page of the list asked for (${strayProposalCursor.status}, ${madeUpProposalCursor.status}, ${linkOf(madeUpProposalCursor.html, "first") || "no link"})`);
   const queryLog = await get("/query-log");
   const logged = searchWord !== "" && queryLog.html.includes(`“${searchWord}”`);
   assert(queryLog.status === 200 && (!REQUIRE_PAGES || logged), `the query log renders${REQUIRE_PAGES ? ", the smoke's own exact-text search in it (CI's stack logs searches)" : ""} (${queryLog.status}${logged ? ", logged" : ""})`);
@@ -1043,7 +1128,8 @@ async function writesArm() {
   if (captured.status !== 303 || !id) return bad(`the write key's capture: 303 to the new thought's page (${captured.status} → ${captured.location})`);
   console.log(`  ·  the write arm's thought: ${id}`);
   const capturedFlash = captured.setCookies.find((c) => c.startsWith(`${COOKIE}_captured=`)) ?? "";
-  assert(new RegExp(`^${COOKIE}_captured=${id}\\.new(\\.novector)?$`).test(capturedFlash), `the write key's capture: 303 to the new thought's page, with a flash cookie naming it new (${capturedFlash.replace(/=.*/, "=…")})`);
+  // Tagged with the session that captured (SMD-5420): 16 hex digits, then the thought's id.
+  assert(new RegExp(`^${COOKIE}_captured=[0-9a-f]{16}\\.${id}\\.new(\\.novector)?$`).test(capturedFlash), `the write key's capture: 303 to the new thought's page, with a flash cookie tagged with its session naming it new (${capturedFlash.replace(/=.*/, "=…")})`);
   const withCaptured = async (flash: string) => {
     const r = await fetch(`${BASE}/thoughts/${id}`, { redirect: "manual", headers: { cookie: `${cookie}; ${flash}` } });
     return { status: r.status, html: await r.text(), cleared: (r.headers.getSetCookie?.() ?? []).some((c) => c.startsWith(`${COOKIE}_captured=;`) && /Max-Age=0/i.test(c) && attributesHold(c)) };
@@ -1225,7 +1311,7 @@ async function writesArm() {
     // its first, is a disabled one, where it was Accept (review pass 1).
     const firstPage = await get(ALL);
     const ghost = await post("/proposals?/reject&status=all&limit=200", { id: "00000000-0000-4000-8000-0000000033ff" });
-    assert(ghost.status === 404 && /data-testid="review-error"[^>]*>[^<]*No such proposal/.test(ghost.html) && !/is not in this list/.test(ghost.html), `a decision on a proposal the page does not list is refused, said at the top, a gone one with nowhere to look (${ghost.status})`);
+    assert(ghost.status === 404 && /data-testid="review-error"[^>]*>[^<]*No such proposal/.test(ghost.html) && !/is not on this page/.test(ghost.html), `a decision on a proposal the page does not list is refused, said at the top, a gone one with nowhere to look (${ghost.status})`);
     const reviewForm = /<form[^>]*data-testid="review"[^>]*>[\s\S]*?<\/form>/.exec(rowOf(firstPage.html))?.[0] ?? "";
     assert(/^<form[^>]*>\s*(?:<!--[^>]*-->\s*)*<button[^>]*\bdisabled\b/.test(reviewForm), "…and a row's form has a disabled default button first, so Enter in its note decides nothing");
     const landed = async (posted: { status: number; location: string; setCookies: string[] }) => {
@@ -1382,7 +1468,8 @@ async function writesArm() {
   const spoofed = await get(`/thoughts?deleted=${id}`);
   assert(spoofed.status === 200 && !spoofed.html.includes('data-testid="deleted"'), "a link naming a thought as deleted makes the list say nothing");
   const deleted = await post(`/thoughts/${id}/delete?/delete`, {});
-  assert(deleted.status === 303 && deleted.location === "/dashboard/thoughts" && deleted.flash === `${FLASH}=${id}`, `the write key deletes it: 303 to the list, with a flash cookie naming it (${deleted.status} → ${deleted.location})`);
+  // Tagged with the session that deleted it (SMD-5420): 16 hex digits, then the thought's id.
+  assert(deleted.status === 303 && deleted.location === "/dashboard/thoughts" && new RegExp(`^${FLASH}=[0-9a-f]{16}\\.${id}$`).test(deleted.flash), `the write key deletes it: 303 to the list, with a flash cookie tagged with its session naming it (${deleted.status} → ${deleted.location})`);
   const withFlash = async () => {
     const r = await fetch(`${BASE}/thoughts`, { redirect: "manual", headers: { cookie: `${cookie}; ${deleted.flash}` } });
     // Cleared with the attributes it was set with, or the browser keeps it.

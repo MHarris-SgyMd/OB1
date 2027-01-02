@@ -1,8 +1,10 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * setup.ts — place and check the runner's identities (SMD-4089): the agent-kind brain key, the Linear key, the
- * Anthropic API key, the GitHub App's private key, and an optional GitHub read token for the dry run's lookups, each in
- * its own 0600 file under the runner's directory. Creating the accounts and minting the keys is the maintainer's, on
+ * Anthropic API key, the GitHub App's private key, and a GitHub read token, which a rework round needs (`live-run.ts
+ * --rework` and a round's step 8 read its PR's feedback with it) and a first run and the dry run may go without (it
+ * raises their GitHub rate limit, and without it the dry run's rework lines read no PR feedback), each in its own 0600
+ * file under the runner's directory. Creating the accounts and minting the keys is the maintainer's, on
  * the brain host (docs/work-claims.md, "Keys"); this tool only writes a minted secret into the right file, by the key's
  * own shape, without ever printing it, and verifies it through the runner's own owner-only read (dry-run.ts) — so a
  * value it accepts is one the runner will read. Rotation is the same two steps: install the new value, then verify.
@@ -79,8 +81,29 @@ const ANTHROPIC = { file: "anthropic.key", shape: /^sk-ant-[A-Za-z0-9_-]{16,}$/ 
 /** Which identity: the three keys the runner reads at start, the Anthropic key apiKeyHelper reads, and the App's key the publish reads. */
 export type Which = keyof typeof KEY_FILES | "anthropic" | "github-app";
 export const WHICHES: Which[] = [...(Object.keys(KEY_FILES) as (keyof typeof KEY_FILES)[]), "anthropic", "github-app"];
-/** May be missing: `github.token`, a read token that raises the dry run's GitHub rate limit, nothing more (decision 13, amended 2026-11-24); and the App's key, which nothing reads before the first live publish (check-github-app checks it then). */
+/**
+ * May be missing for `verify`: `github.token`, a read token, which a first run and the dry run may go without, since it
+ * raises their GitHub rate limit (decision 13, amended 2026-11-24) and only the dry run's rework lines read with it,
+ * but which a rework round needs (`live-run.ts --rework` refuses without it, and a round's step 8 reads the PR's feedback with it; SMD-5327 PR 2d); and the App's
+ * key, which nothing reads before the first live publish (check-github-app checks it then). `verify` says
+ * why of each (`MISSING_SAYS`).
+ */
 export const OPTIONAL: Which[] = ["github", "github-app"];
+/** What `verify` says of a missing key it doesn't fail (SMD-5327 PR 2d review pass 4: `github.token` is no longer "optional" alone). */
+export const MISSING_SAYS: Partial<Record<Which, string>> = {
+  github: "needed by a rework round (live-run.ts --rework and its step 8); a first run and the dry run may go without it, as it raises their GitHub rate limit, though the dry run's rework lines then read no PR feedback",
+  "github-app": "optional until the first live publish",
+};
+
+/** `verify`'s line for one key, and whether it fails `verify`: a key it may go without, missing, says why (`MISSING_SAYS`) and fails nothing (SMD-5327 PR 2d review pass 5: built here, so a row reads it). */
+export function keyLine(which: Which, r: { ok: boolean; detail: string }): { text: string; fails: boolean } {
+  const mark = r.ok ? "✓" : r.detail === "missing" ? "·" : "✗";
+  const optionalMissing = OPTIONAL.includes(which) && r.detail === "missing";
+  return { text: `${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? ` (${MISSING_SAYS[which] ?? "optional"})` : ""}`, fails: !r.ok && !optionalMissing };
+}
+
+/** `verify`'s last line where nothing failed. */
+export const VERIFY_READY = "every identity a run needs present and valid (those it may go without as shown), and the probe stamp covers a run from this checkout";
 
 /** A key's file, its shape, and how to describe the shape in a message (never a value). */
 export function spec(which: Which): { file: string; shape: RegExp; label: string } {
@@ -700,6 +723,21 @@ export function selfCheck(): number {
       chmodSync(join(dir, "linear.key"), 0o600);
       ok(verifyOne(dir, "linear").ok, "back at 0600 it passes");
       ok(verifyOne(dir, "brain").detail === "missing", "an absent key reads as missing");
+      ok(OPTIONAL.every((w) => MISSING_SAYS[w] !== undefined) && (MISSING_SAYS.github ?? "").includes("needed by a rework round") && (MISSING_SAYS.github ?? "").includes("the dry run's rework lines then read no PR feedback") && !/^optional\b/.test(MISSING_SAYS.github ?? ""), "a missing github.token is said as a rework round's need, and as no first run's or dry run's, never \"optional\" alone (SMD-5327 PR 2d review pass 4)");
+      // The lines verify prints (review pass 5): a missing github.token says why it may be missing and fails nothing; a
+      // missing brain key fails; and the last line says "those it may go without", never "the optional ones".
+      const tokenLine = keyLine("github", verifyOne(dir, "github"));
+      const brainLine = keyLine("brain", verifyOne(dir, "brain"));
+      ok(tokenLine.text === `· github.token: missing (${MISSING_SAYS.github})` && !tokenLine.fails && brainLine.text === "· brain.key: missing" && brainLine.fails && keyLine("github-app", { ok: false, detail: "missing" }).text.endsWith("(optional until the first live publish)"), `verify's key lines: a missing github.token said as a rework round's need, failing nothing; a missing brain key failing (${tokenLine.text})`);
+      ok(VERIFY_READY.includes("those it may go without as shown") && !VERIFY_READY.includes("optional"), "verify's last line says the keys a run may go without, never \"the optional ones\"");
+      // A key present but bad, and one valid (the boyscout's mutants): only a missing key it may go without is spared.
+      installValue(dir, "github", FAKE.github);
+      chmodSync(join(dir, "github.token"), 0o644);
+      const badToken = keyLine("github", verifyOne(dir, "github"));
+      installValue(dir, "brain", FAKE.brain);
+      const goodBrain = keyLine("brain", verifyOne(dir, "brain"));
+      ok(badToken.fails && badToken.text.startsWith("✗ github.token: ") && !badToken.text.includes(` (${MISSING_SAYS.github})`) && !badToken.text.includes(FAKE.github), `a 0644 github.token is ✗ and fails verify: only a missing one is spared, a bad one never (${badToken.text})`);
+      ok(!goodBrain.fails && goodBrain.text === "✓ brain.key: present · 0600 · owner-only · 64 hex (keygen.ts)", `a valid brain key is ✓ and fails nothing (${goodBrain.text})`);
     });
 
     section("the directory check wants 0700 and yours", () => {
@@ -2222,11 +2260,9 @@ if (import.meta.main) {
     console.log(problem ? `✗ dir: ${problem}` : `✓ dir: ${RUNNER_DIR} (0700, yours)`);
     let failed = problem ? 1 : 0;
     for (const which of WHICHES) {
-      const r = verifyOne(RUNNER_DIR, which);
-      const mark = r.ok ? "✓" : r.detail === "missing" ? "·" : "✗";
-      const optionalMissing = OPTIONAL.includes(which) && r.detail === "missing";
-      console.log(`${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? " (optional)" : ""}`);
-      if (!r.ok && !optionalMissing) failed++;
+      const line = keyLine(which, verifyOne(RUNNER_DIR, which));
+      console.log(line.text);
+      if (line.fails) failed++;
     }
     // The config, and the limits a run and the day are held to (SMD-4963).
     const config = configFinding(RUNNER_DIR, homedir());
@@ -2259,7 +2295,7 @@ if (import.meta.main) {
     const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
     console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);
     if (job.ok === false) failed++;
-    console.log(failed ? `${failed} not ready` : "every identity a run needs present and valid (the optional ones as shown), and the probe stamp covers a run from this checkout");
+    console.log(failed ? `${failed} not ready` : VERIFY_READY);
     process.exit(failed ? 1 : 0);
   }
 

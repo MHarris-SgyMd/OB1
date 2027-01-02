@@ -639,10 +639,16 @@
  *      number of `N to M`, `N through M`, `N–M` or `N-M`) is listed, a lettered
  *      one listed or headed; and every check a line's code names, its comments
  *      aside, is its section's, so a renumber that missed a code line fails, as
- *      does a code line the comment scan reads as all comment;
+ *      does a code line the comment scan reads as all comment; a lettered
+ *      check whose base is listed with a section of its own, a header naming
+ *      it alone (22b, or a collision's 47a), owns only its own number, where
+ *      a lettered family under a base with none (17a–17e, 17 headed only in
+ *      the separator it shares with 16) owns its base too;
  *      CROSS_SECTION_MESSAGES names, by section and check, the lines that mean
- *      another check, and a stale entry fails (SMD-3658: two PRs took 45, then
- *      two took 47, within a day). Its probe pins what it refuses and passes
+ *      another check, each entry naming that check's header title as well as
+ *      its number, and a stale entry or one whose title no header of its
+ *      number holds fails (SMD-3658: two PRs took 45, then two took 47, within
+ *      a day; SMD-3717). Its probe pins what it refuses and passes
  *  50. brain-checks.yml's publish-test-counts downloads the `test-counts-*`
  *      artifacts by pattern, each into its own directory, and needs exactly
  *      the jobs that upload one; each such job uploads one,
@@ -926,7 +932,8 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
-import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, keepsEveryRule, plantedFailures, pluginFileProblems, problemText, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, WORKFLOW_NAME, declaredWorkflows, NOT_A_FILE, unmatchedWorkflows } from "../server-portable/plugin-workflows.ts";
 import type { ContribDir } from "./contributions.ts";
 import type { GrantObject as GrantedObject } from "../db/grants.mjs";
 
@@ -936,6 +943,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 type Violation = { where: string; msg: string };
 const violations: Violation[] = [];
 const fail: (where: string, msg: string) => void = (where, msg) => violations.push({ where, msg });
+/** Prints every violation and ends the run failed: at the end, or before the first check when the tree holds an entry no check may open (SMD-5674). */
+function endFailed(): never {
+  console.error(`\nFAIL — ${violations.length} violation(s):\n`);
+  for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
+  console.error("");
+  process.exit(1);
+}
 /** This script, as the `where` of a violation in its own probes and inventories. */
 const SELF = "scripts/check-consistency.ts";
 
@@ -1081,17 +1095,128 @@ const relOf = (file: string) => relative(ROOT, file).split(sep).join("/");
  * false FAIL on a contributor's tree, SMD-1801's first review pass).
  */
 const UNREAD_DIRS = new Set([".git", "node_modules", ".claude", ".vercel", ".svelte-kit", ".next", ".output", ".netlify"]);
-function walk(dir: string, out: string[] = [], match = /\.(sql|md)$/) {
+
+/** What lstat says of an entry: the kinds walkClass reads. */
+type EntryStat = Pick<import("node:fs").Stats, "isFile" | "isDirectory" | "isSymbolicLink" | "isFIFO" | "isSocket" | "isBlockDevice" | "isCharacterDevice">;
+/**
+ * What a walk does with one entry, by lstat and never by a read (SMD-5674): a regular file is listed and a directory
+ * entered; a link git tracks is followed, as every link was before (`recipes/node_modules` is one, passed over by
+ * name before this is asked), and so is any link under a node_modules directory, which is no part of the tree's own
+ * files; a pipe, a socket, a device, or a link git does not track is never opened and is failed by its path. A read
+ * of a named pipe waits for a writer and never ends: check 6's read of every file it walked hung on one, silent and
+ * idle. `trackedLinks` null (git unavailable) follows every link, as before.
+ */
+function walkClass(st: EntryStat, rel: string, trackedLinks: ReadonlySet<string> | null): "file" | "dir" | "follow" | { odd: string } {
+  if (st.isFile()) return "file";
+  if (st.isDirectory()) return "dir";
+  const never = "the checker opens no such file, as a read of one can wait for ever; move it out of the tree (SMD-5674)";
+  if (st.isFIFO()) return { odd: `is a named pipe: ${never}` };
+  if (st.isSocket()) return { odd: `is a socket: ${never}` };
+  if (st.isBlockDevice() || st.isCharacterDevice()) return { odd: `is a device: ${never}` };
+  if (!st.isSymbolicLink()) return { odd: `is neither a regular file, a directory nor a link: ${never}` };
+  if (trackedLinks === null || trackedLinks.has(rel) || rel.split("/").includes("node_modules")) return "follow";
+  return { odd: "is a link git does not track: the checker follows only the links git tracks, so a link a working tree holds cannot send a check outside the tree, into a loop or to a missing file; remove it, or commit it (SMD-5674)" };
+}
+
+let trackedLinkSet: ReadonlySet<string> | null | undefined;
+/** The links git tracks (mode 120000), as repo-relative `/` paths, read once; null, with a warning, when git is unavailable. */
+function trackedLinks(): ReadonlySet<string> | null {
+  if (trackedLinkSet !== undefined) return trackedLinkSet;
+  try {
+    const out = execFileSync("git", ["ls-files", "-z", "--stage"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity });
+    trackedLinkSet = new Set(out.split("\0").filter((e) => e.startsWith("120000 ")).map((e) => e.slice(e.indexOf("\t") + 1)));
+  } catch (e) {
+    console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — following every link a walk meets)`);
+    trackedLinkSet = null;
+  }
+  return trackedLinkSet;
+}
+
+const oddReported = new Set<string>();
+/** Fails an entry a walk will not open, once however many walks meet it. */
+function oddEntry(rel: string, what: string) {
+  if (oddReported.has(rel)) return;
+  oddReported.add(rel);
+  fail(rel, what);
+}
+
+function walk(dir: string, out: string[] = [], match = /\.(sql|md)$/, odd: (rel: string, what: string) => void = oddEntry, tracked: ReadonlySet<string> | null = trackedLinks()) {
   for (const name of readdirSync(dir)) {
     // .claude holds this repo's agent worktrees — whole copies of the tree.
     if (UNREAD_DIRS.has(name)) continue;
     const p = join(dir, name);
-    const s = statSync(p);
-    if (s.isDirectory()) walk(p, out, match);
-    else if (match.test(name)) out.push(p);
+    const rel = relOf(p);
+    let c = walkClass(lstatSync(p), rel, tracked);
+    if (c === "follow") {
+      let target: import("node:fs").Stats | undefined;
+      try { target = statSync(p, { throwIfNoEntry: false }); } catch { target = undefined; } // a loop of links throws ELOOP
+      c = !target ? { odd: "is a link whose target is missing or loops: the checker cannot read what it names; mend or remove the link (SMD-5674)" }
+        : target.isFile() || target.isDirectory() ? (target.isDirectory() ? "dir" : "file")
+        : { odd: `is a link to ${walkClass(target, rel, tracked) === "follow" ? "a link" : "a file that is not regular"}: the checker opens no such file, as a read of one can wait for ever (SMD-5674)` };
+    }
+    if (c === "dir") walk(p, out, match, odd, tracked);
+    else if (c === "file") { if (match.test(name)) out.push(p); }
+    else odd(rel, c.odd); // "follow" became "dir", "file" or a failure above
   }
   return out;
 }
+
+/**
+ * Whether a listing's entry is a regular file, through a link as before: false for a pipe, a socket or a device, and
+ * for a link to nothing or a loop of links, which statSync would throw out of the checker. The listings of one
+ * directory that ask this before a read pass the odd entry over; the shared walk names it (SMD-5674).
+ */
+function statFile(p: string): boolean {
+  try { return statSync(p).isFile(); } catch { return false; }
+}
+
+/** The walk's rule holds: the classes by kind, and a walk of a real directory past a link to nothing and a link git does not track (SMD-5674). */
+function probeWalkRule() {
+  const kind = (k: keyof EntryStat): EntryStat => {
+    const no = () => false;
+    const st: EntryStat = { isFile: no, isDirectory: no, isSymbolicLink: no, isFIFO: no, isSocket: no, isBlockDevice: no, isCharacterDevice: no };
+    st[k] = () => true;
+    return st;
+  };
+  const tracked = new Set(["recipes/node_modules", "docs/linked.md"]);
+  const cases: [string, EntryStat, string, string][] = [
+    ["a regular file", kind("isFile"), "docs/a.md", "file"],
+    ["a directory", kind("isDirectory"), "docs", "dir"],
+    ["a named pipe", kind("isFIFO"), "plugins/example/workflows/a.json", "is a named pipe"],
+    ["a socket", kind("isSocket"), "docs/a.sock", "is a socket"],
+    ["a device", kind("isCharacterDevice"), "docs/tty", "is a device"],
+    ["a link git tracks", kind("isSymbolicLink"), "docs/linked.md", "follow"],
+    ["a link git does not track", kind("isSymbolicLink"), "docs/other.md", "is a link git does not track"],
+    ["a link under node_modules", kind("isSymbolicLink"), "integrations/node_modules/.bin/tsc", "follow"],
+  ];
+  // A class is "file", "dir" or "follow", or the failure's words, which must name the kind.
+  for (const [what, st, rel, want] of cases) {
+    const got = walkClass(st, rel, tracked);
+    if (typeof got === "string" ? got !== want : !got.odd.startsWith(`${want}:`)) fail(SELF, `the walk's rule no longer classes ${what} as ${JSON.stringify(want)} (got ${JSON.stringify(got)}) — a walk would open, follow or skip it, or fail it in words that miss its kind (its own probe, SMD-5674)`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "walk-rule-"));
+  try {
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", "a.md"), "a\n");
+    symlinkSync(join(dir, "no-such-target.md"), join(dir, "dead.md"));
+    symlinkSync(join(dir, "sub"), join(dir, "linked"));
+    symlinkSync(join(dir, "sub", "a.md"), join(dir, "kept.md"));
+    symlinkSync(join(dir, "no-such-target.md"), join(dir, "gone.md"));
+    const odd: string[] = [];
+    let listed: string[] = [];
+    const tracked = new Set(["kept.md", "gone.md"].map((n) => relOf(join(dir, n))));
+    try { listed = walk(dir, [], /\.md$/, (rel) => odd.push(rel.split("/").pop()!), tracked).map((f) => relative(dir, f).split(sep).join("/")).sort(); }
+    catch (e) { fail(SELF, `the walk threw on a link to nothing (${(e as Error).message.split("\n")[0]}) where it should name it (its own probe, SMD-5674)`); }
+    if (JSON.stringify(listed) !== JSON.stringify(["kept.md", "sub/a.md"])) fail(SELF, `the walk listed ${JSON.stringify(listed)} where its rule lists ["kept.md","sub/a.md"]: a regular file and a link git tracks, not a link it does not (its own probe, SMD-5674)`);
+    if (JSON.stringify(odd.sort()) !== JSON.stringify(["dead.md", "gone.md", "linked"])) fail(SELF, `the walk named ${JSON.stringify(odd)} where its rule names ["dead.md","gone.md","linked"]: a link git does not track, to nothing or to a directory, and one it tracks to nothing (its own probe, SMD-5674)`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+probeWalkRule();
+// The whole tree once, before the checks: some of them list one directory and open what it holds without asking, so an
+// entry the rule refuses ends the run here, named, rather than hanging it or throwing out of the first check that meets
+// it (SMD-5674).
+walk(ROOT, [], /(?!)/);
+if (oddReported.size) endFailed();
 
 /** One rule scanLines applies: `re` per line or `fileRe` whole-text (one of the two is set), `only` a path filter, `suppress` the counted-exception hook — see the docblock below. */
 type ScanRule = { name?: string; msg: string; re?: RegExp; fileRe?: RegExp; only?: RegExp; suppress?: (rel: string) => boolean };
@@ -3367,7 +3492,7 @@ function checkPublishedPorts() {
   }
 
   const dir = join(ROOT, "deploy");
-  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort();
+  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort();
   for (const name of Object.keys(PUBLISHES)) {
     if (!files.includes(name)) fail(`deploy/${name}`, `missing — PUBLISHES in ${SELF} says ${PUBLISHES[name].map((s) => `\`${s}\``).join(" and ")} publish from it (SMD-1844)`);
   }
@@ -4287,15 +4412,8 @@ function checkServerEnvForwarded() {
   // which the server imports and which reads eight knobs through its ENV
   // proxy — that reads a knob straight from the environment declares it, or
   // the universe is short of what runs. The migrator's own knob is excused.
-  const sources: string[] = [];
-  const walk = (dir: string) => {
-    for (const f of readdirSync(join(ROOT, dir)).sort()) {
-      const srcRel = `${dir}/${f}`;
-      if (statSync(join(ROOT, srcRel)).isDirectory()) { if (f !== "node_modules") walk(srcRel); }
-      else if (/\.ts$/.test(f) && !/^test-/.test(f)) sources.push(srcRel);
-    }
-  };
-  walk("server-portable"); // subdirectories too (core/, rest/) — the fifth pass found the walk flat
+  // The shared walk, so a pipe or a link git does not track is named, not read (SMD-5674).
+  const sources: string[] = walk(join(ROOT, "server-portable"), [], /^(?!test-).*\.ts$/).map(relOf).sort(); // subdirectories too (core/, rest/) — the fifth pass found the walk flat
   if (!sources.includes("server-portable/core/context.ts")) fail(SELF, `check 14's read scan no longer reaches server-portable/core/ (context.ts is not in its list) — a knob read in a subdirectory would go undeclared unseen (SMD-1843)`);
   sources.push("db/config.mjs");
   const readSomewhere = new Set();
@@ -4314,7 +4432,7 @@ function checkServerEnvForwarded() {
 
   const dir = join(ROOT, "deploy");
   const files: ComposeFile[] = [], texts = new Map<string, string>();
-  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort()) {
+  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort()) {
     const text = readFileSync(join(dir, name), "utf8");
     let doc: YamlValue;
     try { doc = Bun.YAML.parse(text) as YamlValue; } catch { if (name === "compose.yaml") return; continue; } // check 13 reports the parse failure; nothing to hold without the base
@@ -8561,7 +8679,7 @@ function starReadFiles(): string[] | null {
 function checkStarReads() {
   const pluginMigrations = existsSync(join(ROOT, "plugins")) ? readdirSync(join(ROOT, "plugins")).flatMap((p) => {
     const dir = join(ROOT, "plugins", p, "migrations");
-    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
+    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql") && statFile(join(dir, f))).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
   }) : [];
   const names = schemaNamesIn([...MIGRATION_TEXTS, ...pluginMigrations]);
   const q = (s: string) => "sql`" + s + "`";
@@ -10083,7 +10201,7 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
 ];
 function checkRouteTables() {
   // Every compose file under deploy/, an overlay added later included.
-  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statSync(join(ROOT, "deploy", f)).isFile()).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
+  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statFile(join(ROOT, "deploy", f))).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
   for (const [file] of ROUTE_FILES) if (!texts.has(file)) { fail(`deploy/${file}`, "missing — check 28 holds the route table it carries (SMD-2658)"); return; }
   let clean = true;
   for (const [file, text] of texts) {
@@ -10663,12 +10781,11 @@ checkHostIpTemplates();
 //    deploy/orchestration/workflow-rules.ts's, one module that provisioning
 //    reads too (provision.ts, planPluginWorkflows), so the two read one text; its
 //    planted cases run here. A rule that needs the manifest's word reads the
-//    declaration that says least (the module's leastFacts) until a manifest
-//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent,
-//    so no node retries; no outside credential declared, so none but the
-//    trigger key's and the plugin's own run key's; and no deadline, so the
-//    execution timeout is held to be set and each HTTP Request
-//    node's to be within it, not yet to a deadline. No two workflows of the
+//    file's declaration (SMD-5503) in the plugin's workflows.json, which the
+//    manifest imports, so no plugin code runs here (plugin-workflows.ts).
+//    Each file is declared and each declaration has its file. No outside
+//    credential can be declared yet, so a workflow holds none but the
+//    trigger key's and the plugin's own run key's. No two workflows of the
 //    tree take one trigger path or one name. A workflow is a regular file: a
 //    link under that name is refused unread, and so would a pipe be by this
 //    check's own read, though the checker hangs on a pipe at another of its
@@ -10829,8 +10946,8 @@ function pluginTsProblems(text: string, core: ReadonlySet<string>, opts: { regis
     const spec = m[1];
     const allowed = opts.registry
       ? spec === "../server-portable/plugin-sdk.ts" || /^\.\/[a-z0-9-]+\/index\.ts$/.test(spec)
-      : spec === PLUGIN_SDK || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
-    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK} and its own directory's .ts files alone` });
+      : spec === PLUGIN_SDK || spec === `./${DECLARATIONS_FILE}` || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
+    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK}, its own directory's .ts files and its ${DECLARATIONS_FILE} alone` });
     else if (!opts.testFile && PLUGIN_TEST_FILE.test(spec)) hits.push({ line: lineAt(m.index!), what: `imports the test file ${spec} from code that runs in the server` });
   }
   for (const m of code.matchAll(PLUGIN_GLOBALS)) {
@@ -10869,6 +10986,10 @@ const PLUGIN_PROBES: [string, "sql" | "ts", boolean][] = [
   ["export * from \"../../server-portable/root.ts\";", "ts", true],
   ["import { definePlugin, z } from \"../../server-portable/plugin-sdk.ts\";\nimport { helper } from \"./helper.ts\";", "ts", false],
   ["import { helper } from \"./helper.js\";", "ts", true],
+  // The declarations of its workflows (SMD-5503), and no other JSON: a name of its own directory's file alone.
+  ["import workflows from \"./workflows.json\";", "ts", false],
+  ["import workflows from \"../other/workflows.json\";", "ts", true],
+  ["import flow from \"./workflows/one.json\";", "ts", true],
   ["import { reset } from \"./test-backdoor.ts\";", "ts", true],
   ["import x from \"../other/index.ts\";", "ts", true],
   ["const r = await fetch(\"https://example.com\");", "ts", true],
@@ -10961,6 +11082,56 @@ function pluginPageProblems(declared: Record<string, string[]>, files: Record<st
   return problems;
 }
 
+/** What a file of a plugin's directory is, by its path there; null for one a plugin may not hold. */
+function pluginFileKind(rel: string): "migration" | "workflow" | "declarations" | "text" | "ts" | null {
+  if (/^migrations\/[^/]+\.sql$/.test(rel)) return "migration";
+  if (rel === DECLARATIONS_FILE) return "declarations";
+  if (rel === "README.md" || rel === "metadata.json") return "text";
+  if (rel.startsWith("workflows/") && WORKFLOW_FILE.test(rel.slice("workflows/".length))) return "workflow";
+  return rel.endsWith(".ts") && !rel.endsWith(".d.ts") ? "ts" : null;
+}
+const PLUGIN_FILE_PROBES: [string, ReturnType<typeof pluginFileKind>][] = [
+  ["index.ts", "ts"], ["lib/x.ts", "ts"], [".helper.ts", "ts"], ["types.d.ts", null], ["x.js", null], ["README.md", "text"], ["metadata.json", "text"], ["lib/README.md", null],
+  ["migrations/001_a.sql", "migration"], ["migrations/old/001_a.sql", null], ["workflows.json", "declarations"], ["lib/workflows.json", null], ["workflows/workflows.json", "workflow"],
+  ["workflows/one-thought.json", "workflow"], ["workflows/One.json", null], ["workflows/a/b.json", null], ["workflow/a.json", null],
+];
+
+/**
+ * What is wrong with a plugin's workflows and their declarations (SMD-5503):
+ * `declarations` is workflows.json's text, `files` each workflow file's by
+ * its name; null for either where it is no regular file, and `declarations`
+ * undefined for a plugin that has none. Pure.
+ */
+function pluginWorkflowProblems(plugin: string, declarations: string | null | undefined, files: Record<string, string | null>): { file: string; what: string }[] {
+  const declared = declarations === null ? NOT_A_FILE : declaredWorkflows(declarations ?? null);
+  const hits = declared.problems.map((what) => ({ file: DECLARATIONS_FILE, what }));
+  for (const [file, text] of Object.entries(files)) {
+    const at = `workflows/${file}`;
+    if (text === null) { hits.push({ file: at, what: "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\")" }); continue; }
+    const flow = file.slice(0, -".json".length);
+    const declaration = Object.hasOwn(declared.workflows, flow) ? declared.workflows[flow] : undefined;
+    for (const h of pluginFileProblems(text, plugin, flow, declaration, DEFAULT_DEADLINE_S)) hits.push({ file: at, what: problemText(h) });
+  }
+  for (const u of unmatchedWorkflows(plugin, declared, Object.keys(files))) hits.push({ file: u.file === null ? DECLARATIONS_FILE : `workflows/${u.file}`, what: u.what });
+  return hits;
+}
+/** The rules' own passing workflow, for the example plugin, its execution timeout `s` seconds and its brain call retrying or not. */
+const flowOf = (s = 20, retries = false) => { const w = keepsEveryRule("example", null); w.settings.executionTimeout = s; if (retries) w.nodes[2].retryOnFail = true; return JSON.stringify(w); };
+const PLUGIN_WORKFLOW_PROBES: [string, string | null | undefined, Record<string, string | null>, [string, RegExp][]][] = [
+  ["a plugin with neither", undefined, {}, []],
+  ["a declared workflow at the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S) }, []],
+  ["one past the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S + 1) }, [["workflows/one-thought.json", /past the declaration's deadline of 30 s/]]],
+  ["one within a longer deadline", '{ "one-thought": { "deadlineSeconds": 60 } }', { "one-thought.json": flowOf(60) }, []],
+  ["one that retries, not declared idempotent", '{ "one-thought": {} }', { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /its declaration is not idempotent/]]],
+  ["one that retries, declared idempotent", '{ "one-thought": { "idempotent": true } }', { "one-thought.json": flowOf(20, true) }, []],
+  ["a workflow and no declarations", undefined, { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /is not declared/]]],
+  ["a declaration with no file", '{ "one-thought": {} }', {}, [["workflows.json", /"one-thought", which has no file/]]],
+  ["a file under another's name", '{ "other": {} }', { "other.json": flowOf() }, [["workflows/other.json", /its path is "example\/one-thought"/]]],
+  ["an unsound declaration", '{ "one-thought": { "deadlineSeconds": 0 } }', { "one-thought.json": flowOf(20, true) }, [["workflows.json", /its deadlineSeconds/]]],
+  ["declarations that are a link", null, { "one-thought.json": flowOf() }, [["workflows.json", /is not a regular file/]]],
+  ["a workflow that is a link", '{ "one-thought": {} }', { "one-thought.json": null }, [["workflows/one-thought.json", /is not a regular file/]]],
+];
+
 /** pluginPageProblems' probes: each declared, files and how many problems. */
 const GATED = "import { fail } from '@sveltejs/kit';\nimport { base } from '$app/paths';\nimport type { PageServerLoad } from './$types';\nimport { oneLine } from '$lib/format';\nimport { pluginAccess } from '$lib/server/plugins';\nexport const load = async (event) => { const ex = await pluginAccess(event); return {}; };";
 const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, number][] = [
@@ -11039,6 +11210,11 @@ async function checkPlugins() {
     const found = pluginPageProblems(declared, files);
     if (found.length !== n) fail(SELF, `check 31's page rule finds ${found.length} problem(s), not ${n}, in its probe ${JSON.stringify(files)}: ${found.map((h) => h.what).join("; ")}`);
   }
+  for (const [rel, want] of PLUGIN_FILE_PROBES) if (pluginFileKind(rel) !== want) fail(SELF, `check 31 takes plugins/<name>/${rel} for ${pluginFileKind(rel)}, not ${want} (its own probe)`);
+  for (const [name, declarations, files, want] of PLUGIN_WORKFLOW_PROBES) {
+    const found = pluginWorkflowProblems("example", declarations, files);
+    if (found.length !== want.length || want.some(([file, re], i) => found[i].file !== file || !re.test(found[i].what))) fail(SELF, `check 31's read of a plugin's workflows, for ${name}, finds [${found.map((h) => `${h.file}: ${h.what}`).join("; ")}] (its own probe, SMD-5503)`);
+  }
   // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
   for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
   // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to the one the REST core declares. The read is
@@ -11074,10 +11250,13 @@ async function checkPlugins() {
       if (found.length !== want) fail(SELF, `check 31's reading of the README's table of lists: ${what} draws ${found.length} problem(s), not ${want} — ${found.join("; ")}`);
     }
   }
+  if (WORKFLOW_FILE.source !== WORKFLOW_NAME.source.replace(/\$$/, "\\.json$")) fail(SELF, `a workflow file's name (workflow-rules.ts, WORKFLOW_FILE) is not a declared name (plugin-workflows.ts, WORKFLOW_NAME) and .json: a file could be one no manifest can declare (check 31, SMD-5503)`);
   for (const problem of workflowListProblems(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"), WORKFLOW_LISTS)) fail("plugins/README.md", `"A plugin's workflows" ${problem} (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
-  const dirs = readdirSync(base).filter((d) => statSync(join(base, d)).isDirectory() && !d.startsWith(".") && d !== "node_modules");
+  // A link to nothing or a loop of links has no stat: passed over here, named by the shared walk (SMD-5674).
+  const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+  const dirs = readdirSync(base).filter((d) => isDir(join(base, d)) && !d.startsWith(".") && d !== "node_modules");
   /** Each plugin's GUI page paths, read from its manifest (`gui: { pages: [{ path: "…", … }] }`). */
   const declared: Record<string, string[]> = {};
   // The registry: exactly the directories, each by its index.ts, each in PLUGINS; held to the plugin rules itself.
@@ -11109,22 +11288,22 @@ async function checkPlugins() {
     // Finder's .DS_Store alone is passed over: no runtime imports it as code (review pass 5).
     const files = walk(join(base, d), [], /^(?!\.DS_Store$)/).filter((f) => !f.includes(`${sep}node_modules${sep}`));
     const migrationFiles: string[] = [];
+    // Its workflows and their declarations (SMD-5503), read together below.
+    let declarations: string | null | undefined;
+    const flowFiles: Record<string, string | null> = {};
     for (const f of files) {
       const rel = relative(join(base, d), f).split(sep).join("/");
-      if (/^migrations\/[^/]+\.sql$/.test(rel)) { migrationFiles.push(rel.slice("migrations/".length)); continue; }
-      if (rel === "README.md" || rel === "metadata.json") continue;
-      // A workflow (SMD-5502), read under the declaration that says least until a manifest names its own (above).
-      if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
-        // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
-        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\"; check 31, SMD-5502)"); continue; }
-        const text = readFileSync(f, "utf8");
-        for (const h of workflowFileProblems(text, leastFacts(d))) fail(`${where}/${rel}`, `${problemText(h)} (check 31, SMD-5502)`);
-        try { workflows.push({ file: `${where}/${rel}`, workflow: JSON.parse(text) }); } catch { /* not JSON: said above */ }
-        continue;
-      }
-      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
-      for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      const kind = pluginFileKind(rel);
+      // A workflow or the declarations is read where it is a regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
+      const text = () => (lstatSync(f).isFile() ? readFileSync(f, "utf8") : null);
+      if (kind === "migration") migrationFiles.push(rel.slice("migrations/".length));
+      else if (kind === "declarations") declarations = text();
+      else if (kind === "workflow") flowFiles[rel.slice("workflows/".length)] = text();
+      else if (kind === "ts") for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      else if (kind === null) fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens) and the workflows.json that declares them, a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)");
     }
+    for (const h of pluginWorkflowProblems(d, declarations, flowFiles)) fail(`${where}/${h.file}`, `${h.what} (check 31, SMD-5502)`);
+    for (const [f, text] of Object.entries(flowFiles)) try { workflows.push({ file: `${where}/workflows/${f}`, workflow: JSON.parse(text ?? "") }); } catch { /* not JSON, or no file: said above */ }
     const problem = migrationNameProblem(migrationFiles);
     if (problem) fail(`${where}/migrations`, problem);
     for (const f of migrationFiles) {
@@ -12162,7 +12341,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
-  "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/round-push-check.ts", "scripts/agent-runner/round-run-check.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle, run, round and round's push harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
+  "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/round-fixture.ts", "scripts/agent-runner/round-run-check.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle, run, round and round's push harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
   "SETUP.md": { by: ["deploy/operator-key.ts", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/approve.ts", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages, by the hook's test (repo-consistency), and in the operator-key command's and approve.ts's words, which point the operator to its \"Configure\" (SMD-5658)" },
   "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight/data-layer.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/runs.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
@@ -12177,7 +12356,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight/provider.ts", "server-portable/preflight/tier.ts"], why: "named in preflight's and decide mode's messages" },
   "recipes/gmail-smart-pull/README.md": { by: ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs"], why: "named by the recipe's own script, which no job runs" },
   "recipes/session-capture-hook/README.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs"], why: "named by the hook's test, which repo-consistency runs" },
-  "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/round-push-check.ts", "scripts/agent-runner/round-run-check.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle, run, round and round's push harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
+  "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/round-fixture.ts", "scripts/agent-runner/round-run-check.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle, run, round and round's push harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
 };
 /** The tracked files a token in a code file can name: the token from the root, its leading ./, ../ and / taken off, and the token from the file's own directory. */
 function docsNamed(text: string, file: string, docs: ReadonlySet<string>): Set<string> {
@@ -12352,10 +12531,17 @@ checkJobTimeouts();
  * scanner `blanked` uses, regex literals kept (on each of the repo's .ts files it reads the names the TypeScript
  * parser does, within the limits its docblock gives: a regex right after `<`, say), is its section's
  * — the section's own number, its base, or a sub-check of it — so a renumber that moved the headers and missed a code
- * line fails, even where the old number is still listed because another check took it: some 320 names today, all in
- * their own section but the eight pairs CROSS_SECTION_MESSAGES names with why (an entry no line needs fails), and
- * none outside every section; a line that opens with no comment marker yet reads as all comment fails, once for each
- * run of them, so a misread that blanks code lines fails rather than hiding them; a comment names none, being no
+ * line fails, even where the old number is still listed because another check took it. A lettered check whose base is
+ * listed with a section of its own, a header naming the base alone (22b, 28b, or the newer of two 47s renumbered
+ * 47a), is a check of its own and owns only its own number, so a line there naming its base fails, as the line a
+ * renumber to a letter missed would; only a lettered family under a base with no section of its own owns its base:
+ * 17a–17e, 17 headed only in the `16–17` separator it shares with 16 (SMD-3717). Some 320 names
+ * today, all in their own section but the eight pairs CROSS_SECTION_MESSAGES names with why (an entry no line needs
+ * fails), and none outside every section. An entry names the check its lines mean by its number and by the slug of
+ * its header's title, and fails where no header of that number has that title: a collision's renumber that moved the
+ * check and kept the entry and its line at the old number, which another check still holds, fails there, as the number
+ * alone could not show (SMD-3717). A line that opens with no comment marker yet reads as all comment fails, once for
+ * each run of them, so a misread that blanks code lines fails rather than hiding them; a comment names none, being no
  * message (so a stale mention in a comment is not read, as comments name other checks freely), and a name in other
  * words (`check-50`, `check #50`, a number built at runtime) is not read. It reads this file's own text, and not any
  * other file that cites a check by number; prose that reads as a citation or a header fails loudly and is reworded,
@@ -12367,16 +12553,23 @@ const checkBase = (n: string) => n.replace(/[a-z]$/, "");
 /** A check cited, alone or as a list or range: `check N`, `checks N, M, and K` (or `or K`), `N to M`, `N through M`,
  * `N–M`, `N – M`, `N-M`. */
 const CHECK_CITATION = /\bchecks? (\d+[a-z]?(?:(?:, and |, or |, | and | or | to | through | – |–|-)\d+[a-z]?)*)\b/gi;
-/** [the section, the check a line in it names, why]: code lines that name a check other than their section's. A why
- * names no check by `check N`, which would read as a line naming it. */
-const CROSS_SECTION_MESSAGES: [string, string, string][] = [
-  ["13", "14", "deploy/.env.example missing: the message names what each reads from it, 13's _BIND knobs and 14's settings"],
-  ["14", "13", "a required knob's message sends its fix to 13's ENV_EXAMPLE_LIVE"],
-  ["19", "1", "a non-probe entry: a directory with no metadata.json is 1's to report, so 19 waits on it"],
-  ["26", "10", "a trust exception and its fixture name the insert 10 counts as well"],
-  ["28", "13", "the release assets' message names the env asset 13 holds"],
-  ["36", "28", "its character and tag refusals in compose.yaml are 28's rule, which its messages name"],
-  ["37", "38", "lgtm's labels, the alert rules' sha among them, are 37's: its report of their file missing is 38's, and its inline copies' failure names both"],
+/** A header's title as an entry names it: lowercased, each run of anything but a letter or digit one `-`, none at
+ * either end (`// ── 13: a compose file publishes … ──` is `a-compose-file-publishes-…`). */
+const titleSlug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** [the section, the check a line in it names, that check's header title as titleSlug gives it, why]. */
+type CrossSectionEntry = [string, string, string, string];
+/** Code lines that name a check other than their section's. The named check's title holds the entry to the check it
+ * means, as its number alone cannot once a collision's renumber left two checks with it (SMD-3717). A why names no
+ * check by `check N`, which would read as a line naming it. */
+const CROSS_SECTION_MESSAGES: CrossSectionEntry[] = [
+  ["13", "14", "every-knob-the-server-reads-reaches-the-container-smd-1843", "deploy/.env.example missing: the message names what each reads from it, 13's _BIND knobs and 14's settings"],
+  ["14", "13", "a-compose-file-publishes-a-port-on-loopback-by-a-knob-or-not-at-all", "a required knob's message sends its fix to 13's ENV_EXAMPLE_LIVE"],
+  ["19", "1", "metadata-validity-and-category-directory-agreement", "a non-probe entry: a directory with no metadata.json is 1's to report, so 19 waits on it"],
+  ["26", "10", "a-thought-s-content-or-vector-is-written-only-through-the-functions", "a trust exception and its fixture name the insert 10 counts as well"],
+  ["28", "13", "a-compose-file-publishes-a-port-on-loopback-by-a-knob-or-not-at-all", "the release assets' message names the env asset 13 holds"],
+  ["28b", "28", "the-proxy-s-route-tables-are-held-byte-for-byte-and-only-its-backends-answer-it-smd-2658-smd-2685", "the path table is the operator's reading of 28's route tables, which its failure names as where a route changes"],
+  ["36", "28", "the-proxy-s-route-tables-are-held-byte-for-byte-and-only-its-backends-answer-it-smd-2658-smd-2685", "its character and tag refusals in compose.yaml are 28's rule, which its messages name"],
+  ["37", "38", "the-provisioned-alert-rules-read-what-the-stack-writes-and-send-only-names-and-numbers-smd-3050", "lgtm's labels, the alert rules' sha among them, are 37's: its report of their file missing is 38's, and its inline copies' failure names both"],
 ];
 /** The checks a range or list names: `16–17` and `6 to 8` each number from one end to the other, `17a–17e` each letter
  * of one number, `1 + 2` each named. */
@@ -12401,7 +12594,7 @@ const codeOf = (lines: string[]) => scan(lines.join("\n"), 0, false, false, true
 function checksNamed(code: string): string[] {
   return [...new Set([...code.matchAll(CHECK_CITATION)].flatMap((m) => namedChecks(m[1])))];
 }
-function checkNumberProblems(text: string, crossSection: [string, string, string][] = []): [number, string][] {
+function checkNumberProblems(text: string, crossSection: CrossSectionEntry[] = []): [number, string][] {
   const lines = text.split("\n");
   const problems: [number, string][] = [];
   const listEnd = lines.findIndex((l) => /^ \* Run: /.test(l));
@@ -12414,20 +12607,38 @@ function checkNumberProblems(text: string, crossSection: [string, string, string
   });
   if (!listed.size) return [[1, "no numbered list of checks above ` * Run:` to read the numbers from (SMD-3658)"]];
   const isListed = (n: string) => listed.has(n) || listed.has(checkBase(n));
+  // The headers first: each check's header lines and their titles' slugs, the checks a header names alone, and the
+  // section each line sits in.
   const sites = new Map<string, number[]>();
-  const used = new Set<string>();
-  // A line in 17a's section is 17a's, or names 17, its base; one in 22's names 22 or a sub-check of it, 22b.
-  const owns = (section: string[], n: string) => section.some((x) => x === n || checkBase(x) === n || x === checkBase(n));
-  const code = codeOf(lines);
-  let section: string[] = [], blankedRun = false;
+  const titles = new Map<string, Set<string>>();
+  const headedAlone = new Set<string>();
+  const sectionAt: string[][] = [];
+  let section: string[] = [];
   lines.forEach((l, i) => {
-    const separator = l.match(/^\/\/ (?:──|----)\s*(?:Check\s+)?(\d+[a-z]?(?:\s*(?:[+–-]|to)\s*\d+[a-z]?)*)\s*[:.]/);
-    const docblock = i > 0 && /^\/\*\*\s*$/.test(lines[i - 1]) ? l.match(/^ \* (\d+[a-z]?(?:\s*[+–-]\s*\d+[a-z]?)*): /) : null;
-    const spec = separator?.[1] ?? docblock?.[1];
-    if (spec) {
-      section = namedChecks(spec);
-      for (const n of section) (sites.get(n) ?? sites.set(n, []).get(n)!).push(i + 1);
+    const separator = l.match(/^\/\/ (?:──|----)\s*(?:Check\s+)?(\d+[a-z]?(?:\s*(?:[+–-]|to)\s*\d+[a-z]?)*)\s*[:.](.*)$/);
+    const docblock = i > 0 && /^\/\*\*\s*$/.test(lines[i - 1]) ? l.match(/^ \* (\d+[a-z]?(?:\s*[+–-]\s*\d+[a-z]?)*): (.*)$/) : null;
+    const header = separator ?? docblock;
+    if (header) {
+      section = namedChecks(header[1]);
+      if (section.length === 1) headedAlone.add(section[0]);
+      for (const n of section) {
+        (sites.get(n) ?? sites.set(n, []).get(n)!).push(i + 1);
+        (titles.get(n) ?? titles.set(n, new Set()).get(n)!).add(titleSlug(header[2]));
+      }
     } else if (/^\/\/ (?:──|----)/.test(l)) section = []; // a separator naming no check ends the section
+    sectionAt.push(section);
+  });
+  const used = new Set<string>();
+  // A lettered check whose base is listed with a section of its own — a header naming the base alone — is a check of
+  // its own (22b beside 22, or the newer of two checks 47 renumbered 47a), so it owns only its own number. A lettered
+  // family under a base with no section of its own owns its base: 17a–17e, 17 headed only in the separator it shares
+  // with 16 (`16–17`). A line in 17a's section is 17a's, or names 17; one in 22's names 22 or 22b.
+  const ownsOnlyItself = (x: string) => x !== checkBase(x) && listed.has(checkBase(x)) && headedAlone.has(checkBase(x));
+  const owns = (section: string[], n: string) => section.some((x) => x === n || (checkBase(x) === n && !ownsOnlyItself(x)) || x === checkBase(n));
+  const code = codeOf(lines);
+  let blankedRun = false;
+  lines.forEach((l, i) => {
+    const section = sectionAt[i];
     // A line that opens with no comment marker but has no code is reported once for each run of them.
     const blankedLine = l.trim() !== "" && !/^\s*(?:\/\/|\/\*|\*)/.test(l) && !code[i].trim();
     if (blankedLine && !blankedRun) problems.push([i + 1, "a line that opens with no comment marker reads as all comment, as may lines after it — a block comment's later line wants a leading ` * `, or the comment scan misread the code above it, which would hide those lines from this check (SMD-3658)"]);
@@ -12436,12 +12647,20 @@ function checkNumberProblems(text: string, crossSection: [string, string, string
       if (!section.length) { problems.push([i + 1, `a line names check ${speaks} outside any check's section — move it under its check's header, give its section a check header, or reword it (SMD-3658)`]); continue; }
       if (owns(section, speaks)) continue;
       const allowed = crossSection.find(([s, c]) => owns(section, s) && speaks === c);
-      if (allowed) used.add(`${allowed[0]}>${allowed[1]}`);
+      if (allowed) { used.add(`${allowed[0]}>${allowed[1]}`); continue; }
+      const lettered = section.find((x) => ownsOnlyItself(x) && checkBase(x) === speaks);
+      if (lettered) problems.push([i + 1, `a line in check ${lettered}'s section names check ${speaks}, its base — ${speaks} is listed with a section of its own (a header names it alone), so ${lettered} is a check of its own and owns only its own number: a renumber to ${lettered} that missed this line, or a line that means ${speaks} and goes in CROSS_SECTION_MESSAGES, with why (SMD-3717)`]);
       else problems.push([i + 1, `a line in check ${section.join(" + ")}'s section names check ${speaks} — a renumber that moved the headers and missed this line, a line in the wrong section, or prose that reads as a citation and wants rewording; a line that means the other check goes in CROSS_SECTION_MESSAGES, with why, and a fixture builds its number (\`check \${N}\`) (SMD-3658)`]);
     }
   });
   const crossAt = lines.findIndex((l) => /^const CROSS_SECTION_MESSAGES\b/.test(l)) + 1 || 1;
   for (const [s, c] of crossSection) if (!used.has(`${s}>${c}`)) problems.push([crossAt, `CROSS_SECTION_MESSAGES names a line in check ${s}'s section naming check ${c}, and none does now — take it off (SMD-3658)`]);
+  // An entry names its check by number and by its header's title, so an entry kept at a number a renumber moved its
+  // check off, while another check holds that number, fails here: the number now heads another title.
+  for (const [s, c, slug] of crossSection) {
+    const held = [...(titles.get(c) ?? [])];
+    if (!held.includes(slug)) problems.push([crossAt, `CROSS_SECTION_MESSAGES's entry for check ${s}'s section names check ${c} as "${slug}", but ${held.length ? `check ${c}'s header${held.length > 1 ? "s read" : " reads"} ${held.map((t) => `"${t}"`).join(" and ")}` : `no header names check ${c}`} — a renumber that moved the check the entry means and kept its number, so its line names a check it does not mean too, or a retitled header: give the entry, and the line, the check's number and its header title's slug (SMD-3717)`]);
+  }
   for (const [n, at] of sites) {
     if (!isListed(n)) problems.push([at[0], `a header names check ${n}, which the list above \` * Run:\` does not hold — list it, or give it the number its list entry holds (SMD-3658)`]);
     const elsewhere = at.find((l) => l - at[0] > HEADER_SITE);
@@ -12465,10 +12684,12 @@ function checkCheckNumbers() {
   const message = (n: string) => `fail(x, "it is wrong (check ${n}, SMD-1)");\n`;
   // A separator, then its docblock `gap` lines below it: 10 lines apart one site, 11 two, which pins HEADER_SITE at 10.
   const site = (gap: number) => `// ── 1: a check ──\n${"\n".repeat(gap - 2)}/**\n * 1: what it holds\n */\n`;
-  const crossProbe: [string, string, string][] = [["37", "38", "the probe's own"]];
+  // A section under a separator alone, titled: two checks that took one number have two titles.
+  const titled = (n: string, title: string) => `\n// ── ${n}: ${title} ──\nfunction f() {}\n`;
+  const crossProbe: CrossSectionEntry[] = [["37", "38", "a-check", "the probe's own"]];
   // [why, text, what each problem it reports says, the CROSS_SECTION_MESSAGES the case reads]: none for a pass.
-  const TWICE = "the list holds check", SITES = "has a header here and another", UNLISTED_HEADER = "a header names check", NO_HEADER = "but no header names it", UNLISTED_CITE = "a renumbered or mistyped check", WRONG_SECTION = "a renumber that moved the headers and missed this line", OUTSIDE = "outside any check's section", STALE = "and none does now", NO_LIST = "no numbered list of checks", ALL_COMMENT = "reads as all comment";
-  const cases: [string, string, string[], [string, string, string][]?][] = [
+  const TWICE = "the list holds check", SITES = "has a header here and another", UNLISTED_HEADER = "a header names check", NO_HEADER = "but no header names it", UNLISTED_CITE = "a renumbered or mistyped check", WRONG_SECTION = "a renumber that moved the headers and missed this line", OUTSIDE = "outside any check's section", STALE = "and none does now", NO_LIST = "no numbered list of checks", ALL_COMMENT = "reads as all comment", LETTERED = "owns only its own number", TITLE = "and kept its number";
+  const cases: [string, string, string[], CrossSectionEntry[]?][] = [
     ["a list, a section for each, and citations of each", `${list("1", "2", "2b")}${section("1")}${section("2")}${section("2b")}// cites check ${1}, checks ${1} and ${2}, and check ${"2b"}\n`, []],
     ["a docblock alone as a check's header", `${list("3")}/**\n * 3: what it holds\n */\n`, []],
     ["one separator naming two checks, a range, and a range written with to", `${list("1", "2", "16", "17", "18", "20", "21")}// ── 1 + 2: both ──\n// ── 16–18: each ──\n// ── 20 to 21: each ──\n`, []],
@@ -12484,7 +12705,13 @@ function checkCheckNumbers() {
     ["an entry-shaped line below the list, which is no entry", `${list("1")}/**\n *  5. a numbered note\n */\n${section("1")}`, []],
     ["headers 10 lines apart, one site", `${list("1")}${site(10)}`, []],
     ["each section's lines naming its own check, mid-message too", `${list("1", "2")}${section("1")}${message("1")}fail(SELF, \`check ${1} no longer finds it\`);\n${section("2")}fail(rel, "no file found — check ${2} reads each one");\n`, []],
-    ["a line naming its base in a lettered section, and a sub-check in its base's", `${list("22", "22b")}${section("22")}fail(rel, "see check ${"22b"}");\n${section("22b")}fail(rel, "check ${22} said it");\n`, []],
+    ["a line naming a lettered check in its base's section, and its own number in the lettered one's", `${list("22", "22b")}${section("22")}fail(rel, "see check ${"22b"}");\n${section("22b")}fail(rel, "check ${"22b"} said it");\n`, []],
+    ["a line naming its base in a lettered family's section, the base listed with no header at all", `${list("17")}/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it");\n/**\n * 17b: a part\n */\nfail(rel, "checks ${"17b"} and ${17} said it");\n`, []],
+    ["a line naming its base in a lettered family's section, the base headed only in a separator it shares, as 17a–17e under 16–17", `${list("16", "17")}// ── 16–17: both ──\nfunction f() {}\n/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it");\n/**\n * 17b: a part\n */\nfail(rel, "checks ${"17b"} and ${17} said it");\n`, []],
+    ["a line naming its base in a lettered section, the base headed in a shared separator and alone too", `${list("16", "17")}// ── 16–17: both ──\nfunction f() {}\n${section("17")}/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it ← here");\n`, [LETTERED]],
+    ["a line naming its base in a lettered check's section, the base listed with a section of its own", `${list("22", "22b")}${section("22")}${section("22b")}fail(rel, "check ${22} said it ← here");\n`, [LETTERED]],
+    ["the newer of two checks numbered 47 renumbered 47a, a union merge, one of its messages left at 47", `${list("46", "47", "47a", "48")}${section("46")}${message("46")}${section("47")}${message("47")}${section("47a")}${message("47a")}fail(x, "it is wrong too (check ${47}, SMD-2) ← here");\n${section("48")}`, [LETTERED]],
+    ["a line for a lettered check's base a cross-section entry names", `${list("22", "22b")}${section("22")}${section("22b")}${message("22")}`, [], [["22b", "22", "what-it-holds", "the probe's own"]]],
     ["other checks named in a comment line and in a comment trailing code", `${list("1", "2")}${section("1")}// as \`check ${2}\` reads it\nconst x = 1; // check ${2} reads it too\n${section("2")}`, []],
     ["a line for another check a cross-section entry names", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [], crossProbe],
     ["a number listed twice", `${list("1", "1")}${section("1")}`, [TWICE]],
@@ -12510,8 +12737,11 @@ function checkCheckNumbers() {
     ["a line after a ---- separator naming no check", `${list("1")}${section("1")}\n// ---- shared helpers ----\n${message("1")}`, [OUTSIDE]],
     ["a cross-section entry's check named in another section", `${list("35", "37", "38")}${section("35")}${message("38")}${section("37")}${message("38")}${section("38")}`, [WRONG_SECTION], crossProbe],
     ["another check named in the cross-section entry's section", `${list("37", "38", "39")}${section("37")}${message("38")}${message("39")}${section("38")}${section("39")}`, [WRONG_SECTION], crossProbe],
-    ["a cross-section entry no line needs", `${list("1")}${section("1")}`, [STALE], crossProbe],
-    ["one entry used and one stale", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [STALE], [...crossProbe, ["1", "2", "the probe's stale one"]]],
+    ["a cross-section entry no line needs", `${list("37", "38")}${section("37")}${section("38")}`, [STALE], crossProbe],
+    ["one entry used and one stale", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [STALE], [...crossProbe, ["38", "37", "a-check", "the probe's stale one"]]],
+    ["an entry naming its check by its docblock's title", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [], [["37", "38", "what-it-holds", "the probe's own"]]],
+    ["a cross-section entry left at 50 with its line after its check went 50 → 51, the other 50 kept", `${list("13", "50", "51")}${titled("13", "a compose file publishes a port")}${message("50")}${titled("50", "the older fifty (SMD-2)")}${titled("51", "the newer one (SMD-3)")}`, [TITLE], [["13", "50", "the-newer-one-smd-3", "the probe's own"]]],
+    ["a cross-section entry naming its check by a title no header of it holds", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [TITLE], [["37", "38", "a-check-retitled", "the probe's own"]]],
     ["a sub-check of a cross-section entry's check, which the entry does not name", `${list("37", "38", "38b")}${section("37")}${message("38")}${message("38b")}${section("38")}${section("38b")}`, [WRONG_SECTION], crossProbe],
     ["comments naming another check: a trailing one holding quotes, a block line, a docblock line", `${list("1", "2")}${section("1")}const x = 1; // the \`_BIND\` knob "check ${2}" reads\n/* as check ${2} reads it */\n/**\n * as check ${2} reads it\n */\n${section("2")}`, []],
     ["a // in a string, double- or single-quoted, before a mention of another check", `${list("1", "2")}${section("1")}fail(rel, "a // b — check ${2}");\nfail(rel, 'a // b — check ${2}');\n${section("2")}`, [WRONG_SECTION, WRONG_SECTION]],
@@ -12549,7 +12779,7 @@ function checkCheckNumbers() {
     return { why, says, here, got: problems.map((p) => p[1]), at: problems.map((p) => p[0]) };
   }).filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)) || (c.here.length > 0 && c.at.join() !== c.here.join()));
   if (wrong.length) fail(SELF, `check 49 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-3658)`);
-  for (const [line, msg] of checkNumberProblems(readFileSync(join(ROOT, SELF), "utf8"), CROSS_SECTION_MESSAGES)) fail(`${SELF}:${line}`, `${msg.replace(/ \(SMD-3658\)$/, "")} (check 49, SMD-3658)`);
+  for (const [line, msg] of checkNumberProblems(readFileSync(join(ROOT, SELF), "utf8"), CROSS_SECTION_MESSAGES)) fail(`${SELF}:${line}`, msg.replace(/ \((SMD-\d+)\)$/, " (check 49, $1)"));
 }
 checkCheckNumbers();
 
@@ -13168,7 +13398,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/agent-runner/brief.ts": names("the worker's, the review's and the resume's briefs name the ticket's change record by its path (SMD-5295); it opens no file"),
     "scripts/agent-runner/gate-check.ts": names("its fixture branches add a change record, and its rows name record paths for the gate's record check (SMD-5295); it opens no file under the checkout's changes/"),
     "scripts/agent-runner/gate.ts": names("the record check's name and its test of a path git's diff of the branch gives (SMD-5295); it opens no file"),
-    "scripts/agent-runner/round-push-check.ts": names("its fixture PR's first run writes a change record into GitHub's stand-in repository (SMD-5327 PR 2c-3a); it opens no file of the checkout's"),
+    "scripts/agent-runner/round-fixture.ts": names("its fixture PR's first run writes a change record into GitHub's stand-in repository (SMD-5327 PR 2c-3a, moved here from round-push-check.ts by PR 2d); it opens no file of the checkout's"),
     "scripts/agent-runner/round-run-check.ts": names("its fixture PR's first run writes a change record into GitHub's stand-in repository, and a stand-in worker deletes it (SMD-5327 PR 2c-1); it opens no file of the checkout's"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record, and its stand-in worker writes one into its fixture clone (SMD-5295); it opens no file of the checkout's"),
     "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
@@ -15131,7 +15361,7 @@ const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string
 async function checkEdge() {
   const dir = join(ROOT, "deploy", "edge");
   if (!existsSync(join(dir, "compose.yaml")) || !existsSync(join(dir, "edge.ts")) || !existsSync(join(dir, "brains.example.yaml"))) { fail("deploy/edge", "compose.yaml, edge.ts or brains.example.yaml is missing — check 36 holds the edge proxy (SMD-2876)"); return; }
-  const files = readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile());
+  const files = readdirSync(dir).filter((f) => statFile(join(dir, f)));
   const compose = readFileSync(join(dir, "compose.yaml"), "utf8");
   const edgeTs = readFileSync(join(dir, "edge.ts"), "utf8");
   const example = readFileSync(join(dir, "brains.example.yaml"), "utf8");
@@ -18153,7 +18383,4 @@ if (violations.length === 0) {
   process.exit(0);
 }
 
-console.error(`\nFAIL — ${violations.length} violation(s):\n`);
-for (const v of violations) console.error(`  ${v.where}\n    ${v.msg}`);
-console.error("");
-process.exit(1);
+endFailed();
