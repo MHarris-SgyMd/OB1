@@ -455,7 +455,9 @@ that writes its version as the last file of the range it freezes: 048 writes
 `2.0.0`, the eleventh (`104..121`), the first plain version (SMD-3317), and 146 writes
 `2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`), and 178 writes `2.4.0`, the fifteenth (`169..178`), and 186 writes `2.5.0`, the sixteenth (`179..186`). `preflight` prints the
 value beside the ledger's highest migration and warns when a server is older than
-the brain, or a brain has run past its version's range. Both are introduced by a
+the brain, or a brain has run past its version's range and the server's own tree;
+past the range within the tree, between cuts, it names the unreleased tail and is
+ok (SMD-2070). Both are introduced by a
 fragment or a cut rather than a hand-numbered change, so they are named here by
 their ticket (MAINTAINING.md's "Versioning" and "Cutting a release", SMD-1804, SMD-1860).
 

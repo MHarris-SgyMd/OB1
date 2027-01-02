@@ -8,8 +8,9 @@
  * MCP handshake, and failed only on the first real tool call.
  *
  * Runs preflight as a subprocess so real exit codes are observed; [1k] and [1l]
- * run check modules and the report in-process instead (SMD-4720), and [1m]
- * reads the restart commands the workers rows print (SMD-4584). The
+ * run check modules and the report in-process instead (SMD-4720), [1m]
+ * reads the restart commands the workers rows print (SMD-4584), and [1n]
+ * judges the schema version row in-process (SMD-2070). The
  * connectivity cases need DATABASE_URL; without one they are skipped, not
  * silently passed.
  *
@@ -42,6 +43,7 @@ import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
 import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
 import { COORDINATOR_UP, RUNNER_UP, retagFollowerStart } from "./preflight/schema/workers.ts";
+import { schemaVersionRow } from "./preflight/schema/ledger.ts";
 import { check as checkDeep } from "./preflight/deep.ts";
 import { check as checkTier } from "./preflight/tier.ts";
 import { report as preflightReport } from "./preflight/report.ts";
@@ -367,6 +369,41 @@ if (want("1m")) {
     assert(commands.length === 1 && refused.length === 0 && up.startsWith(`${commands[0]}, with `),
            `${what} restart is one command, which passes bash -n (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((r) => r.said).join(" | ")}` : ""})`);
   }
+}
+
+if (want("1n")) {
+  console.log("\n[1n] The schema version row past the release range: the tree's unreleased tail is ok and named, a brain past the tree warns, and no remedy rolls migrations back (SMD-2070)");
+  // schemaVersionRow is the row's judgement once the stamp is read, in-process: the server's version, the ledger's
+  // highest, releases.json's highest (186 here) and this server's tree. The live block below reads the same row from a
+  // planted ledger.
+  const rolls = (r: { fix?: string }) => /roll the extra|roll .*migrations back/i.test(r.fix ?? "");
+  const atTree = schemaVersionRow("2.5.0", "2.5.0", 190, 186, 190);
+  assert(atTree.status === "ok" && atTree.detail === "2.5.0 + 187–190 unreleased · highest migration 190 — this server's tree carries them" && atTree.fix === undefined,
+         `a brain at the tree's last migration, past the release range, is ok with the tail named (${atTree.detail})`);
+  const one = schemaVersionRow("2.5.0", "2.5.0", 187, 186, 187);
+  assert(one.status === "ok" && one.detail === "2.5.0 + 187 unreleased · highest migration 187 — this server's tree carries it",
+         `…a tail of one migration named alone (${one.detail})`);
+  const short = schemaVersionRow("2.5.0", "2.5.0", 188, 186, 190);
+  assert(short.status === "ok" && /^2\.5\.0 \+ 187–188 unreleased · highest migration 188 — /.test(short.detail),
+         `…a brain behind the tree but past the range names its own tail, the ledger row saying behind (${short.detail})`);
+  const newer = schemaVersionRow("2.4.0", "2.5.0", 190, 186, 190);
+  assert(newer.status === "ok" && newer.detail.endsWith("carries them (server 2.5.0 is newer)"), `…and a server newer than the stamp still says so (${newer.detail})`);
+  const ahead = schemaVersionRow("2.5.0", "2.5.0", 191, 186, 190);
+  assert(ahead.status === "warn" && ahead.detail === "the brain reports 2.5.0 but its ledger reaches migration 191, past this server's tree (190) and that release's range (…186) — migrations applied beyond the version it names"
+           && /Deploy the server built from the tree that migrated it/.test(ahead.fix ?? "") && !rolls(ahead),
+         `a brain past the tree's last migration still warns, its remedy the server that migrated it, not a roll-back (${ahead.detail} → ${ahead.fix})`);
+  const released = schemaVersionRow("2.5.0", "2.5.0", 190, 186, 186);
+  assert(released.status === "warn" && /reaches migration 190, past this server's tree \(186\) and that release's range \(…186\)/.test(released.detail) && !rolls(released),
+         `…as a released image, its tree ending at the range's top, warns for a brain past it (${released.detail})`);
+  const exact = schemaVersionRow("2.5.0", "2.5.0", 186, 186, 186);
+  const none = schemaVersionRow("2.5.0", "2.5.0", 190, 0, 190);
+  const unknown = schemaVersionRow("2.5.0", "2.5.0", null, 186, 190);
+  assert(exact.status === "ok" && exact.detail === "2.5.0 · highest migration 186" && none.detail === "2.5.0 · highest migration 190"
+           && unknown.status === "ok" && unknown.detail === "2.5.0 · highest migration unknown",
+         `a brain at the range's top, one with no releases recorded and one whose ledger records none read as before (${[exact.detail, none.detail, unknown.detail].join(" | ")})`);
+  const older = schemaVersionRow("9.9.9", "2.5.0", 190, 186, 190);
+  assert(older.status === "warn" && /^the brain is at 9\.9\.9 but this server is 2\.5\.0 — a server older than the brain it serves$/.test(older.detail),
+         `a stamp newer than the server warns first, as before (${older.detail})`);
 }
 
 if (want("2")) {
@@ -6186,6 +6223,19 @@ else {
     // The file before the last, read from the tree: a number may be skipped while a branch in review holds it
     // (SMD-3306's 120 was numbered past SMD-3778's 119, in review then).
     const prev = String(Math.max(...treeNumbers.filter((n) => n < treeLast))).padStart(3, "0");
+    // The version row at a ledger's highest (SMD-2070): past releases.json's
+    // range and within this server's tree it is ok, the unreleased tail named;
+    // at or below the range's top, the plain row. A merge of main or a cut
+    // moves the range's top under this test, so both are read from the tree.
+    const { highestReleasedMigration, readReleases } = await import("../db/version.mjs");
+    const releasedHi = highestReleasedMigration(readReleases());
+    const pad = (n: number) => String(n).padStart(3, "0");
+    const versionOk = (hi: string) => {
+      const n = Number(hi);
+      if (releasedHi <= 0 || n <= releasedHi) return new RegExp(`✓\\s+schema version\\s+\\S+ · highest migration ${hi}\\b`);
+      const tail = n === releasedHi + 1 ? pad(n) : `${pad(releasedHi + 1)}–${pad(n)}`;
+      return new RegExp(`✓\\s+schema version\\s+\\S+ \\+ ${tail} unreleased · highest migration ${hi} — this server's tree carries (?:it|them)\\b`);
+    };
     const [{ v: extversion }] = await claims`SELECT extversion AS v FROM pg_extension WHERE extname = 'vector'`;
     const bare = await run(SQL_ENV);
     assert(new RegExp(`✓\\s+vector extension\\s+the vector type resolves \\(pgvector ${rx(String(extversion))} in schema public\\)`).test(bare.out),
@@ -6199,25 +6249,33 @@ else {
     assert(planted === migrationFiles().length, `the planted ledger records every file (${planted} rows)`);
     const current = await run(SQL_ENV);
     assert(new RegExp(`✓\\s+migration ledger\\s+schema_migrations present, highest ${last} — this server's tree ends there too`).test(current.out)
-             // Between releases the tree's last file is past the release range,
-             // which the version row warns about in its own words (SMD-1804).
-             && new RegExp(`schema version\\s+(?:\\S+ · highest migration|.* ledger reaches migration) ${last}\\b`).test(current.out),
-           `a ledger at the tree's last file is current, and both rows read the same highest migration (${row(current.out, "migration ledger")} | ${row(current.out, "schema version")})`);
+             // Between releases the tree's last file is past the release range:
+             // the tree's own unreleased tail, ok and named, not a warning
+             // (SMD-2070).
+             && versionOk(last).test(current.out),
+           `a ledger at the tree's last file is current, and the version row is ok at the same highest migration, the unreleased tail named past the range (…${pad(releasedHi)}) (${row(current.out, "migration ledger")} | ${row(current.out, "schema version")})`);
 
     await claims.unsafe(`DELETE FROM schema_migrations WHERE name LIKE '${last}%'`);
     const behind = await run(SQL_ENV);
     assert(behind.code === 0 && new RegExp(`!\\s+migration ledger\\s+the ledger reaches ${prev} but this server's tree ends at ${last} — the brain is behind`).test(behind.out)
              && /bun migrate\.ts --url \$DATABASE_URL\. Its --dry-run lists them\./.test(behind.out)
              // As in the current case: past the release range the version row
-             // warns in its own words, and a merge of main moves the range's
+             // names the brain's own tail, and a merge of main moves the range's
              // top under this test (review pass 5: 052 behind 053 is past 051).
-             && new RegExp(`schema version\\s+(?:\\S+ · highest migration|.* ledger reaches migration) ${prev}\\b`).test(behind.out),
-           `a ledger short of the tree's last file warns, with the migrate remedy, and the version row agrees (${row(behind.out, "migration ledger")})`);
+             && versionOk(prev).test(behind.out),
+           `a ledger short of the tree's last file warns, with the migrate remedy, and the version row reads the same highest migration (${row(behind.out, "migration ledger")} | ${row(behind.out, "schema version")})`);
 
     await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${last}_x.sql', 'baseline'), ('999_from_a_newer_tree.sql', 'baseline')`);
     const ahead = await run(SQL_ENV);
     assert(new RegExp(`!\\s+migration ledger\\s+the ledger reaches 999, past this server's tree \\(${last}\\) — a newer tree migrated this brain`).test(ahead.out),
            `a ledger past the tree's last file warns the other way (${row(ahead.out, "migration ledger")})`);
+    // Past this server's tree the version row still warns (SMD-2070), and its
+    // remedy is the server that migrated the brain, not a roll-back.
+    assert(releasedHi <= 0
+             ? versionOk("999").test(ahead.out)
+             : new RegExp(`!\\s+schema version\\s+the brain reports \\S+ but its ledger reaches migration 999, past this server's tree \\(${last}\\) and that release's range \\(…${pad(releasedHi)}\\) — migrations applied beyond the version it names`).test(ahead.out)
+               && /→ Deploy the server built from the tree that migrated it/.test(fix(ahead.out, "schema version")) && !/roll/i.test(fix(ahead.out, "schema version")),
+           `…and the version row warns past the tree too, its remedy no roll-back (${row(ahead.out, "schema version")} ${fix(ahead.out, "schema version").trim()})`);
 
     // Refused before any query (SMD-2238): a database that is not there
     // (3D000) names the connection string, not the migrations alone; a role

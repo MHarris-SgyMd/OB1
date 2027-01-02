@@ -21,6 +21,35 @@ import type { Out as CaptureOut } from "./capture.ts";
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
 export const CHECKS = ["migration ledger", "plugin tables", "schema version", "query log", "tier"];
 
+/**
+ * The schema version row for a brain whose schema_version was read (SMD-1804),
+ * judged against this server's version, the highest migration releases.json
+ * records (0 with none) and the tree this server was built from. A stamp newer
+ * than the server warns. A ledger past the release range is two cases
+ * (SMD-2070): within this server's tree it is the tree's unreleased tail,
+ * named and ok, as on every brain between cuts; past the tree it is a brain a
+ * newer tree migrated, which the migration ledger row calls ahead, and warns.
+ * Neither remedy rolls migrations back. `highest` null is a ledger recording
+ * none, or one not read: ok here, and check() puts the unread row over it.
+ */
+export function schemaVersionRow(brain: string, server: string, highest: number | null, releasedHi: number, tree: number): { status: "ok" | "warn"; detail: string; fix?: string } {
+  // semverCompare ignores build metadata, so 0.0.0+upstream.<a> and
+  // 0.0.0+upstream.<b> compare equal — a fresh brain at the baseline is ok.
+  const cmp = semverCompare(server, brain);
+  if (cmp < 0)
+    return { status: "warn", detail: `the brain is at ${brain} but this server is ${server} — a server older than the brain it serves`,
+             fix: "Deploy the server for the brain's release (its tag names the server commit), or roll the brain back to a server that matches." };
+  const newer = cmp > 0 ? ` (server ${server} is newer)` : "";
+  if (highest === null || releasedHi <= 0 || highest <= releasedHi)
+    return { status: "ok", detail: `${brain} · highest migration ${highest === null ? "unknown" : pad3(highest)}${newer}` };
+  if (highest > tree)
+    return { status: "warn",
+             detail: `the brain reports ${brain} but its ledger reaches migration ${pad3(highest)}, past this server's tree (${pad3(tree)}) and that release's range (…${pad3(releasedHi)}) — migrations applied beyond the version it names`,
+             fix: "Deploy the server built from the tree that migrated it, as the migration ledger row says, or a release that closes the new range once one is cut; releases.json maps versions to ranges." };
+  const tail = highest === releasedHi + 1 ? pad3(highest) : `${pad3(releasedHi + 1)}–${pad3(highest)}`;
+  return { status: "ok", detail: `${brain} + ${tail} unreleased · highest migration ${pad3(highest)} — this server's tree carries ${highest === releasedHi + 1 ? "it" : "them"}${newer}` };
+}
+
 /** A plugin's migrations directory, in the image's plugins/ as in a checkout (SMD-2310). */
 const pluginMigrationsDir = (name: string) => join(import.meta.dir, "..", "..", "..", "plugins", name, "migrations");
 
@@ -227,6 +256,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
   // The server carries its own BRAIN_VERSION (db/version.mjs). A mismatch is a
   // named warning, never a refusal — a brain and a server at different
   // releases still serve; the operator decides whether that is intended.
+  // Between cuts a brain this server's tree migrated is past the release
+  // range, and that is ok, its unreleased tail named (SMD-2070):
+  // schemaVersionRow above.
   try {
     const highestApplied = facts.highestMigration;
     const highest = highestApplied === null ? "unknown" : pad3(highestApplied);
@@ -239,19 +271,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
         `ob1_config records no schema_version — this brain predates migration 044 (highest migration ${highest}); the server runs ${BRAIN_VERSION}`,
         "Apply the migrations: cd db && bun migrate.ts --url $DATABASE_URL — a plain run applies 044, or --reapply if the ledger already records it.");
     } else {
-      const releasedHi = highestReleasedMigration(readReleases());
-      // semverCompare ignores build metadata, so 0.0.0+upstream.<a> and
-      // 0.0.0+upstream.<b> compare equal — a fresh brain at the baseline is ok.
-      const cmp = semverCompare(BRAIN_VERSION, brain);
-      if (cmp < 0) {
-        add("schema version", "warn",
-          `the brain is at ${brain} but this server is ${BRAIN_VERSION} — a server older than the brain it serves`,
-          "Deploy the server for the brain's release (its tag names the server commit), or roll the brain back to a server that matches.");
-      } else if (highestApplied !== null && releasedHi > 0 && highestApplied > releasedHi) {
-        add("schema version", "warn",
-          `the brain reports ${brain} but its ledger reaches migration ${highest}, past that release's range (…${pad3(releasedHi)}) — migrations applied beyond the version it names`,
-          "Cut a release that closes the new range, or roll the extra migrations back; releases.json maps versions to ranges.");
-      } else if (highestApplied === null && ledgerUnread && ledgerUnread.reason !== "refused") {
+      const judged = schemaVersionRow(brain, BRAIN_VERSION, highestApplied, highestReleasedMigration(readReleases()), LATEST_MIGRATION);
+      if (judged.status === "ok" && highestApplied === null && ledgerUnread && ledgerUnread.reason !== "refused") {
         // The range check needs the ledger's highest; a ledger held by a
         // migration, or off this role's path, is not "unknown and fine"
         // (review pass 3: a locked ledger turned this row's warning into ✓).
@@ -265,9 +286,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
             : ledgerUnread.reason === "timeout"
               ? "A migration or a long transaction holds the ledger; run preflight again once it has finished."
               : "See the migration ledger row for why the ledger could not be read.");
-      } else {
-        add("schema version", "ok", `${brain} · highest migration ${highest}${cmp > 0 ? ` (server ${BRAIN_VERSION} is newer)` : ""}`);
-      }
+      } else add("schema version", judged.status, judged.detail, judged.fix);
     }
   } catch (e) {
     add("schema version", "warn", `could not verify: ${(e as Error).message}`,
