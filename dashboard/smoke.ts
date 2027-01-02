@@ -266,7 +266,13 @@ const listedIds = (html: string, testid: string) => {
   const end = html.indexOf("</ul>", at);
   return [...html.slice(at, end < 0 ? undefined : end).matchAll(/href="\/dashboard\/thoughts\/([0-9a-f-]{36})"/g)].map((m) => m[1]);
 };
-/** A link's address under the base, by its testid, as the page wrote it (attributes unescaped); "" when there is none. */
+/**
+ * A link's address under the base, by its testid, as the page wrote it (attributes unescaped); "" when there is none.
+ * It takes the base off the front, and get() puts it back, so a link the page wrote outside the base is followed all
+ * the same. Each list's load holds its links under the base offline instead (SMD-4710): test-approvals-page.ts for
+ * browse, search, the change feed and the proposals page, test-parts-page.ts for the settled parts page and its link
+ * to a proposal.
+ */
 const linkOf = (html: string, testid: string) => {
   const m = new RegExp(`<a href="([^"]+)"[^>]*data-testid="${testid}"`).exec(html);
   return m ? m[1].replaceAll("&amp;", "&").replace(/^\/dashboard/, "") : "";
