@@ -941,7 +941,8 @@ export function metaList(v: unknown, max: number): string[] {
  * after the split so a VT or FF still breaks), and so are the characters no
  * reply quotes (one-line.ts's HIDDEN, part of UNSHOWN: zero-width, private-use
  * and tag characters, a joiner outside emoji or a joining script's word;
- * SMD-5257), each line read as oneLine reads its text. `indent` is what each
+ * SMD-5257; a variation selector that chooses nothing, SMD-5789), each line
+ * read as oneLine reads its text. `indent` is what each
  * line takes before the fence (list_thoughts' three spaces). Exported for the
  * unit test.
  */
@@ -1512,7 +1513,9 @@ function providerUnavailable(r: Extract<Refusal, { code: "EMBEDDING_PROVIDER_UNA
  * search_thoughts_keyword matches its query exactly, whitespace and all, so its reply shows the query exactly. The
  * characters no reply quotes (one-line.ts's HIDDEN: zero-width, private-use and tag characters, a joiner outside
  * emoji or a joining script's word; SMD-5257) are UNSHOWN's too, so a query's are escaped here, where a quoted text's
- * are dropped.
+ * are dropped. A variation selector that chooses nothing is HIDDEN's too (SMD-5789), read here in the JSON text: one
+ * that follows the opening quote or an escape's last letter is read as following a visible character, as a quoted
+ * text's is not. The query is the caller's own words, which the reply shows back.
  */
 // One code point a match: JSON has escaped every CR and LF, so LINE_BREAK's CRLF never matches here. A tag or a
 // private-use character past the Basic Multilingual Plane is two UTF-16 units, each escaped, as JSON writes a pair.
