@@ -9,6 +9,7 @@ import { log } from "./state.mjs";
 import { scanForSecrets } from "./secrets.mjs";
 import { eventSpec } from "./hook.mjs";
 import { LIMITS, chainOf } from "./episode.mjs";
+import { shownUrl } from "./util.mjs";
 
 // ── The opt-in model summary (SMD-2014) ──────────────────────────────────────
 
@@ -39,13 +40,31 @@ export function egressRefusalForModel(cfg) {
   return `egress policy "${cfg.egress}" and the model endpoint is not declared local — set "model_local": true in the config for a model on this machine, or "egress" to "allow"`;
 }
 
-/** One line for --check and --dry-run: what the summary will be, and if a model is configured, whether egress would let it run — without calling it. */
+/**
+ * One line for --check and --dry-run: what the summary will be, and if a model
+ * is configured, whether egress would let it run — without calling it. The url
+ * is printed as shownUrl prints the brain's, each query value masked: a value
+ * there may be the endpoint's credential (SMD-2759).
+ */
 export function modelStatusLine(cfg) {
   if (cfg.summary !== "model") return `summary: derived (the default; set "summary": "model" for a local model to write what was decided)`;
   if (!cfg.modelUrl || !cfg.model) return `summary: model — but no model_url/model is configured, so the derived summary is sent`;
   const refusal = egressRefusalForModel(cfg);
-  if (refusal) return `summary: model at ${cfg.modelUrl} (${cfg.model}) — but egress would refuse it (${refusal}), so the derived summary is sent`;
-  return `summary: model at ${cfg.modelUrl} (${cfg.model}); egress ${cfg.egress}${cfg.modelLocal ? ", endpoint declared local" : ""}`;
+  if (refusal) return `summary: model at ${shownUrl(cfg.modelUrl)} (${cfg.model}) — but egress would refuse it (${refusal}), so the derived summary is sent`;
+  return `summary: model at ${shownUrl(cfg.modelUrl)} (${cfg.model}); egress ${cfg.egress}${cfg.modelLocal ? ", endpoint declared local" : ""}`;
+}
+
+/**
+ * The url a model call posts to (SMD-2759): the base's path, then
+ * `/chat/completions`, then the base's query as given. Built on the parse,
+ * not the string, whose end is the query when the url has one
+ * (`…/deployments/d?api-version=…`).
+ */
+export function completionsUrl(base) {
+  const u = new URL(base);
+  u.pathname = `${u.pathname.replace(/\/*$/, "")}/chat/completions`;
+  u.hash = "";
+  return u.href;
 }
 
 /**
@@ -88,7 +107,7 @@ export async function modelSummary(cfg, payload, fetchImpl = fetch) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), cfg.modelTimeout ?? MODEL_TIMEOUT_MS);
   try {
-    const r = await fetchImpl(`${cfg.modelUrl}/chat/completions`, {
+    const r = await fetchImpl(completionsUrl(cfg.modelUrl), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(cfg.modelKey ? { Authorization: `Bearer ${cfg.modelKey}` } : cfg.modelBasic ? { Authorization: `Basic ${cfg.modelBasic}` } : {}) },
       body: JSON.stringify({
