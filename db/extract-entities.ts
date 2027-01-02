@@ -1595,7 +1595,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   let lastBlock: MalformedBlock | null = null;
   // A follower's heartbeat, and the passes it stamps and polls (db/claim-run.ts's followerStamper and FollowedPasses),
   // each stamp carrying the last judged block. Bun's pool reconnects on the next query after a database outage.
-  const stamper = followerStamper({ sql, worker: "extract", job: JOB, follow: FOLLOW, stamper: opts.stamper, err });
+  const stamper = followerStamper({ sql, worker: "extract", job: JOB, follow: FOLLOW, stamper: opts.stamper, err, answered: start.providerAnswered });
   const passes = new FollowedPasses<Counts>({
     stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
     providerStops: () => providerStops, idle: () => lastPassIdle, block: () => lastBlock, admit: ADMIT, gateEachPass: !!ADMIT,

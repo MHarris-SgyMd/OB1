@@ -212,6 +212,27 @@ export const problemText = (p: WorkflowProblem) => `${p.where}: ${p.what} (${p.r
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const object = (v: unknown): Record<string, unknown> => (isObject(v) ? v : {});
 const show = (v: unknown): string => { if (v === undefined) return "nothing"; try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } };
+/** A length of time as rule 7 reads one: a positive, finite number, or undefined. */
+const positive = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
+
+/** A workflow's own execution timeout in milliseconds (`settings.executionTimeout`, which n8n reads in seconds), where it is a positive number (rule 7). */
+export const executionTimeoutMs = (workflow: unknown): number | undefined => {
+  const s = positive(object(object(workflow).settings).executionTimeout);
+  return s === undefined ? undefined : s * 1000;
+};
+
+/**
+ * Each HTTP Request node's own timeout in milliseconds (`options.timeout`),
+ * by the node's name; undefined where the node sets none that is a positive
+ * number (rule 7). The longest is the hold grace: how long the coordinator's
+ * dispatch holds a run's place past an end that may leave a node running
+ * (docs/brain-coordinator.md, "Failure and limits").
+ */
+export function nodeTimeoutsMs(workflow: unknown): { name: string; ms: number | undefined }[] {
+  const nodes = isObject(workflow) && Array.isArray(workflow.nodes) ? workflow.nodes : [];
+  return nodes.filter((n): n is Record<string, unknown> => isObject(n) && n.type === HTTP_REQUEST)
+    .map((n) => ({ name: typeof n.name === "string" ? n.name : "", ms: positive(object(object(n.parameters).options).timeout) }));
+}
 const strangers = (v: unknown, known: readonly string[]) => Object.keys(object(v)).filter((k) => !known.includes(k));
 
 /** Every expression under a value: n8n evaluates a string parameter that begins with `=`, and no other. */
@@ -457,7 +478,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     else say(0, "settings", `hold ${show(k)}, a setting these rules do not read: a workflow's settings are ${SETTING_KEYS.join(", ")}`);
   }
   if (facts.deadlineMs !== undefined && !(Number.isFinite(facts.deadlineMs) && facts.deadlineMs > 0)) say(7, "the declaration", `gives a deadline of ${show(facts.deadlineMs)} ms, which is no length of time`);
-  const executionMs = typeof settings.executionTimeout === "number" && Number.isFinite(settings.executionTimeout) && settings.executionTimeout > 0 ? settings.executionTimeout * 1000 : undefined;
+  const executionMs = executionTimeoutMs(workflow);
   if (executionMs === undefined) say(7, "settings", `executionTimeout is ${show(settings.executionTimeout)}, not a positive number of seconds: the workflow sets its own execution timeout`);
   else if (facts.deadlineMs !== undefined && executionMs > facts.deadlineMs) say(7, "settings", `executionTimeout is ${settings.executionTimeout} s, past the declaration's deadline of ${facts.deadlineMs / 1000} s`);
 
@@ -603,8 +624,8 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
 
     // Rule 7.
     const timeout = options.timeout;
-    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) say(7, where, `its timeout (options.timeout) is ${show(timeout)}, not a positive number of milliseconds: n8n's execution timeout does not stop a node mid-request, so each node bounds its own wait for an answer`);
-    else if (executionMs !== undefined && timeout > executionMs) say(7, where, `its timeout is ${timeout} ms, past the execution timeout of ${executionMs} ms`);
+    if (positive(timeout) === undefined) say(7, where, `its timeout (options.timeout) is ${show(timeout)}, not a positive number of milliseconds: n8n's execution timeout does not stop a node mid-request, so each node bounds its own wait for an answer`);
+    else if (executionMs !== undefined && (timeout as number) > executionMs) say(7, where, `its timeout is ${timeout} ms, past the execution timeout of ${executionMs} ms`);
 
     // Rules 3 and 4: the fetch itself. The handle travels in its body and nowhere else, and it reads nothing more of the request it is handed.
     if (isFetch) {

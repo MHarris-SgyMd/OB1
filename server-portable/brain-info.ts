@@ -289,6 +289,12 @@ export interface WorkerHeartbeat {
    */
   waitingMidPass?: SleepPass[];
   /**
+   * By pass, when that pass's provider last answered a probe and refused nothing: at a start, or as a wait ended
+   * (SMD-5704). The coordinator's outage notice reads it, by whether it changed, to know a pass that waited is
+   * back (db/outage-notice.ts); left off when not of the shape.
+   */
+  answered?: Partial<Record<SleepPass, string>>;
+  /**
    * The sleep scheduler's re-embed left waiting mid-pass on an outage that made a thought a suspect (SMD-4254): the
    * wait's start, the period's isolation before it, and the bound and cap past which it is set down. On a live sleep
    * row naming re-embed in `waitingMidPass` alone; absent otherwise, and when not of the shape.
@@ -1019,6 +1025,13 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       ? (mid as SleepPass[])
       : undefined;
     const refused = typeof v!.refused === "string" && (SLEEP_REFUSALS as readonly string[]).includes(v!.refused) ? (v!.refused as SleepRefusal) : undefined;
+    // When each pass's provider last answered a probe and refused nothing (SMD-5704): a pass by name, a time of the
+    // stamp's shape; anything else leaves the block off.
+    const ans = v!.answered as Record<string, unknown> | undefined;
+    const answered = ans !== null && typeof ans === "object" && !Array.isArray(ans) && Object.keys(ans).length > 0
+        && Object.entries(ans).every(([p, t]) => (SLEEP_PASSES as readonly string[]).includes(p) && typeof t === "string" && UTC_INSTANT.test(t))
+      ? (ans as Partial<Record<SleepPass, string>>)
+      : undefined;
     // Its model calls by pass (SMD-3379 PR 2b-2a), left off whole when any part is not of the shape.
     const models = parseModels(v!.models);
     // The supervisor's next try (SMD-3214), on an ended row alone and left off when not of the shape.
@@ -1074,6 +1087,7 @@ export function parseHeartbeats(rows: { key: unknown; value: unknown; at: unknow
       ...(slept ? { slept } : {}),
       ...(waiting ? { waiting } : {}),
       ...(waitingMidPass ? { waitingMidPass } : {}),
+      ...(answered ? { answered } : {}),
       ...(reembedWait ? { reembedWait } : {}),
       ...(reembedBackoff ? { reembedBackoff } : {}),
       ...(refused ? { refused } : {}),
@@ -2454,6 +2468,50 @@ export type DatabaseSummary = Omit<DatabaseFacts, "ledger"> & {
   tasks?: TaskStatus[];
 };
 
+/*
+ * The record as a client reads it (SMD-4780). The MCP server's brain_info and the operator GUI's status page render
+ * the record the REST core sends, and the core can be older than its client: after an upgrade of one and not the
+ * other, the record lacks every fact added since the core was built. BrainInfo is the record this tree's core sends,
+ * every fact present; BrainRecord is what its clients read, the floor release's keys present and every later key
+ * optional. So a row that reads a later fact unguarded is a type error (the fact possibly undefined), not a throw
+ * over an older core's record (`undefined is not an object`), which the status page's 500 and brain_info's fault
+ * were for both facts v2.3.0 added, each found by a review. A fact added to DatabaseFacts or to BrainInfo is later
+ * than the floor by construction: it is optional here with no edit, and its row reads it behind carriesFact.
+ *
+ * The floor is v2.2.0, the release the rows' guards were written for (it was the last release then; v2.3.0 added
+ * settledParts and subjectRepo, and v2.4.0 and v2.5.0 no key). Its keys are the record's at that release's server
+ * commit (releases.json's `server`), the database's as the summary has them. A record from a core before the floor
+ * can throw: the rows of the facts v2.1.0 and v2.2.0 added read them unguarded, as v2.2.0's own table does. Raising
+ * the floor drops the cores below it. RECORD_FLOOR and both lists change together, and the facts the new floor's
+ * record holds become required, so their guards must go: carriesFact takes a later key alone, and refuses a floor
+ * key (TS2345). test-server's [13a] changes with them, since its row and its @ts-expect-error lines name the two
+ * facts v2.3.0 added.
+ */
+
+/** The release whose record is the least a client of this tree renders (see above). */
+export const RECORD_FLOOR = "2.2.0";
+/** The brain's own keys of the floor release's record, the database's apart. `provider` was optional there already. */
+export const RECORD_FLOOR_KEYS = ["version", "releaseRange", "latestMigration", "commit", "store", "tier", "embedding", "provider", "unreleased", "ledgerStatus"] as const satisfies readonly Exclude<keyof BrainInfo, "database">[];
+/** The database's keys of the floor release's record: DatabaseFacts' at that release, `ledger` as the summary has it, and `tasks`. */
+export const RECORD_FLOOR_DATABASE_KEYS = ["postgres", "pgvector", "schemaVersion", "embedding", "ledger", "highestMigration", "counts", "databaseBytes", "vectorless", "boardSync", "workers", "proposals",
+  "relations", "threads", "priorityWeights", "workClaimCap", "priorityFindings", "findings", "hnsw", "unread", "tasks"] as const satisfies readonly (keyof DatabaseSummary)[];
+type FloorKey = (typeof RECORD_FLOOR_KEYS)[number];
+type FloorDatabaseKey = (typeof RECORD_FLOOR_DATABASE_KEYS)[number];
+/** A database fact added since the floor release. */
+export type LaterDatabaseKey = Exclude<keyof DatabaseSummary, FloorDatabaseKey>;
+
+/** The database's facts as a client reads them: the floor release's present, every later one possibly absent. */
+export type DatabaseRecord = Pick<DatabaseSummary, FloorDatabaseKey> & Partial<Pick<DatabaseSummary, LaterDatabaseKey>>;
+/** The brain's record as a client reads it: the floor release's keys present, every later one possibly absent. */
+export type BrainRecord = Pick<BrainInfo, FloorKey> & Partial<Omit<BrainInfo, FloorKey | "database">> & { database: DatabaseRecord | { error: string } };
+
+/**
+ * Whether the record carries a fact added since the floor release: a core older than the fact sends none, and its
+ * row is left out, as the Provider row is. Not read as its null, whose words say what the database holds (no table, a
+ * migration not applied), which an older core's record does not say.
+ */
+export const carriesFact = <K extends LaterDatabaseKey>(db: DatabaseRecord, key: K): db is DatabaseRecord & Pick<DatabaseSummary, K> => db[key] !== undefined;
+
 export type LedgerStatus = "current" | "behind" | "ahead" | null;
 
 /**
@@ -2862,7 +2920,7 @@ export function limitWords(h: Pick<WorkerHeartbeat, "at" | "ageS">, l: BoardLimi
 }
 
 /** The Workers row: each heartbeat's state, none, or why it was not read. */
-function workersLine(db: DatabaseSummary): string {
+function workersLine(db: DatabaseRecord): string {
   if (db.workers === null) return "workers" in db.unread ? `? (ob1_config ${unreadWords(db.unread.workers)})` : "no ob1_config";
   // The status surface's words (taskStates): each row's heartbeatState, and the coordinator's own word on its children.
   const { tasks, ignored } = taskStates(db.workers);
@@ -2876,7 +2934,7 @@ function workersLine(db: DatabaseSummary): string {
  * on average and how many failed, and their asks for a slot — how many, their time in all and the longest, how many
  * waited, ran without a slot or were stopped. Null where no worker's stamp carries any.
  */
-function modelCallsLine(db: DatabaseSummary): string | null {
+function modelCallsLine(db: DatabaseRecord): string | null {
   return modelCallsWords(db.workers?.heartbeats ?? []);
 }
 
@@ -2918,7 +2976,7 @@ const boardTail = (n: number | null, unread: Unread | undefined) =>
     : n ? `; ${n} pair two tickets the board does not link` : "";
 
 /** The Proposals row: the queue, none, or why it was not read (SMD-2680). */
-function proposalsLine(db: DatabaseSummary): string {
+function proposalsLine(db: DatabaseRecord): string {
   const p = db.proposals;
   if (p === null) return "proposals" in db.unread ? `? (${deniedObject(db.unread.proposals.message)?.name ?? "supersession_proposals"} ${unreadWords(db.unread.proposals)})` : "no table — migration 029 is not applied";
   const stale = p.stale ? `; ${p.stale} stale` : "";
@@ -2968,7 +3026,7 @@ export function vectorsLine(db: Pick<DatabaseSummary, "vectorless" | "unread">):
 }
 
 /** The Relations row: the standing judged relations by word, none, or why they were not read (SMD-2680). */
-function relationsLine(db: DatabaseSummary): string {
+function relationsLine(db: DatabaseRecord): string {
   const r = db.relations;
   if (r === null) return "relations" in db.unread ? `? (${deniedObject(db.unread.relations.message)?.name ?? "thought_facets"} ${unreadWords(db.unread.relations)})` : "no table — migration 042 is not applied";
   const n = r.related + r.evolves + r.duplicate;
@@ -3167,8 +3225,8 @@ export function providerWords(p: NonNullable<ServerFacts["provider"]>): string {
   return `${lead}; ${ends}`;
 }
 
-/** The record as the tool's short table: one fact per line, a label and a value. */
-export function renderBrainInfo(info: BrainInfo): string {
+/** The record as the tool's short table: one fact per line, a label and a value. A client's read of an older core's record renders too (BrainRecord). */
+export function renderBrainInfo(info: BrainRecord): string {
   return brainInfoRows(info).map(([label, value]) => `${`${label}:`.padEnd(16)} ${value}`).join("\n");
 }
 
@@ -3176,9 +3234,10 @@ export function renderBrainInfo(info: BrainInfo): string {
  * The record's facts as [label, value] rows, in the tool's order and words:
  * the one wording of each judgement (ledger current or behind, a worker's
  * state, the proposal queue, a size), which the operator GUI renders as a
- * table of its own (SMD-2280) and renderBrainInfo lays out as text.
+ * table of its own (SMD-2280) and renderBrainInfo lays out as text. Typed as a client reads the record (BrainRecord):
+ * a fact added since the floor release is read behind carriesFact, and its row left out where the core sent none.
  */
-export function brainInfoRows(info: BrainInfo): [label: string, value: string][] {
+export function brainInfoRows(info: BrainRecord): [label: string, value: string][] {
   const row = (label: string, value: string): [string, string] => [label, value];
   const tail = info.unreleased ? `; this tree adds ${info.unreleased[0] === info.unreleased[1] ? pad3(info.unreleased[0]) : `${pad3(info.unreleased[0])}–${pad3(info.unreleased[1])}`}, unreleased` : "";
   const release = info.releaseRange ? `release range ${pad3(info.releaseRange[0])}–${pad3(info.releaseRange[1])}${tail}` : "no release range recorded";
@@ -3233,17 +3292,15 @@ export function brainInfoRows(info: BrainInfo): [label: string, value: string][]
     );
   }
   lines.push(row("Proposals", proposalsLine(db)));
-  // A record from a REST core of v2.2.0, the release before this row, carries no such fact (a GUI or an MCP server
-  // from this tree over that core): the row is left out, as Provider's is. Read as a fact, the absent key threw for
-  // the whole table (review pass 1). The subject repository's row below is left out the same way (review pass 2):
-  // v2.2.0 sends neither fact, so with this row alone guarded the table still threw there, four lines on. The two
-  // guards reach that release and no further back (review pass 3: this said "an older core"): the rows of the facts
-  // v2.1.0 and v2.2.0 added read theirs unguarded, as v2.2.0's own table does, and a record from before them throws.
-  if (db.settledParts !== undefined) lines.push(row("Settled parts", settledPartsLine(db)));
+  // A record from a REST core of the floor release (v2.2.0) carries neither the settled parts' fact nor the subject
+  // repository's (a GUI or an MCP server from this tree over that core): each row is left out, as Provider's is. Read
+  // as a fact, the absent key threw for the whole table, the status page's 500 (SMD-4446 PR 3a-3, review passes 1
+  // and 2). Each is a later key of BrainRecord, so the row's line without carriesFact is a type error (SMD-4780).
+  if (carriesFact(db, "settledParts")) lines.push(row("Settled parts", settledPartsLine(db)));
   lines.push(row("Threads", threadsLine(db)));
   lines.push(row("Priority weights", priorityWeightsLine(db)));
   lines.push(row("Work-claim cap", workClaimCapLine(db)));
-  if (db.subjectRepo !== undefined) lines.push(row("Subject repository", subjectRepoLine(db)));
+  if (carriesFact(db, "subjectRepo")) lines.push(row("Subject repository", subjectRepoLine(db)));
   lines.push(row("Priority findings", priorityFindingsLine(db)));
   if (counts) lines.push(row("Findings", findingsLine(db)));
   lines.push(row("Workers", workersLine(db)));

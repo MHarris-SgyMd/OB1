@@ -370,12 +370,15 @@ export function drainOnSignal(opts: DrainOptions): { stopped: Promise<number> } 
         const until = performance.now() + HELD_CLOSE_MS;
         while (!hurried && (heldNow() > 0 || server.pendingRequests > before - closing) && performance.now() < until) await Promise.race([pause(HELD_ENDED_POLL_MS), hurry]);
         seen = server.pendingRequests <= before - closing;
-        server.stop(true).catch(() => {});
       }
+      // How many the close left open, read before the connections are closed: closing them gives back each
+      // stream's place, with no closing frame, so a count read after it is 0 and says dropped streams were closed
+      // (SMD-4482, measured on the entry with a close that hangs or throws).
+      const left = Math.min(closing, heldNow());
+      server?.stop(true).catch(() => {});
       // What became of them. Closed, each with its last word. Closed, their answers not seen to end before the
       // connections were closed on them: the last word may not have left. Or not closed, and then dropped with
       // their connections, with none.
-      const left = Math.min(closing, heldNow());
       if (closing === 0) return "";
       const why = hurried ? ": a second signal" : " in time";
       if (left > 0) return `; ${left === closing ? "" : `${left} of `}${closedStreams(closing)} not closed${why}, dropped`;
