@@ -77,7 +77,7 @@ import { databaseUrl, openSql, closeThenExit, reachedDatabaseRefusal } from "./c
 import { providerCall, providerEndpoint, refuseRedirect, resolveEmbedConfig, baseUrlOr, type EmbedConfig, type EmbedEnv, type ProviderEndpoint } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { mayLeaveBox, flagOn, type EgressPolicy, type EgressSubject, type EgressUnit } from "../server-portable/egress.ts";
-import { egressDescription, egressRefusal, unparsedRemedy, workerIdentity, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
+import { egressDescription, egressRefusal, unparsedRemedy, workerIdentity, classifyError, withProviderRetry } from "./worker-bootstrap.ts";
 import { normaliseEffectivePriority, type EffectivePriority } from "../server-portable/store.ts";
 // The scale's own module, not render.ts: the import runner's image copies server-portable/*.ts alone, not core/,
 // which render.ts imports (SMD-4112, the first push's CI).
@@ -456,23 +456,6 @@ export async function readPriorities(
 
 // ── Synthesis (gated) + delivery ────────────────────────────────────────────
 
-/** Retry a provider hop while its failure is transient (429/5xx/connection). */
-async function withProviderRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await fn();
-    } catch (e) {
-      if (classifyError(e) === "transient" && attempt < TRANSIENT_PAUSES_MS.length) {
-        const pause = TRANSIENT_PAUSES_MS[attempt];
-        console.error(`  ${label}: transient failure (${(e as Error).message}); retrying in ${pause / 1000}s`);
-        await Bun.sleep(pause);
-        continue;
-      }
-      throw e;
-    }
-  }
-}
-
 async function synthesize(cfg: EmbedConfig, model: string, userPrompt: string, keyName: string | undefined): Promise<string> {
   const subject = digestSubject(userPrompt, keyName);
   const body = {
@@ -485,7 +468,7 @@ async function synthesize(cfg: EmbedConfig, model: string, userPrompt: string, k
       { role: "user", content: userPrompt },
     ],
   };
-  const d = await withProviderRetry("synthesis", () => providerCall<ChatCompletion>(cfg, "/chat/completions", body, subject));
+  const d = await withProviderRetry("synthesis", cfg.chat.base, () => providerCall<ChatCompletion>(cfg, "/chat/completions", body, subject));
   const text = d.choices?.[0]?.message?.content?.trim() ?? "";
   if (!text) throw new Error("the model returned an empty digest");
   return text;
@@ -499,7 +482,7 @@ export async function deliverTelegram(at: ProviderEndpoint, token: string, chatI
   const url = `${at.base}/bot${token}/sendMessage`;
   const ids: number[] = [];
   for (const chunk of chunkForTelegram(text)) {
-    const res = await withProviderRetry("telegram", async () => {
+    const res = await withProviderRetry("telegram", at.base, async () => {
       const r = await fetch(url, {
         method: "POST",
         headers: at.headers,

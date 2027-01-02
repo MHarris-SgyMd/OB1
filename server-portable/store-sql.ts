@@ -38,6 +38,7 @@ import { normaliseProvenanceRead, normaliseRecordTextAnswer, normaliseWithdrawTe
 import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normaliseApprovalsRead, normaliseApproveAnswer, normaliseWithdrawAnswer, type ApprovalsRead, type ApproveAnswer, type TextSource, type WithdrawAnswer } from "./approvals.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { normaliseImpact, type ImpactRead } from "./impact.ts";
+import { noThoughtProvenance, normaliseThoughtProvenance } from "./thought-provenance.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { normaliseUpstreamsRead, normaliseUpstreamsWrite, normaliseWithdrawUpstream, type UpstreamInput, type UpstreamsRead, type UpstreamsWrite, type WithdrawUpstreamAnswer } from "./upstreams.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
@@ -157,6 +158,8 @@ async function ticketCall<T>(what: string, run: () => Promise<Record<string, unk
 const WAITING_READABLE_MS = 60_000;
 
 const textOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+/** A thought id's shape as SQL reads it: support_of's and thought_impact's ids filtered by it before the cast (SMD-3895 PR 3). */
+const UUID_SHAPE_SQL = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 /**
  * The fields 167's fill names as not recorded, and why (SMD-5193 review pass 3), or null where it names none. Only
@@ -2336,7 +2339,23 @@ export class SqlStore implements ThoughtStore {
     return normaliseUpstreamsRead(rows[0]?.r, "thought_upstreams");
   }
 
-  async supportOf(thought: string): Promise<SupportRead> {
+  async supportOf(thought: string, opts: { provenance?: boolean } = {}): Promise<SupportRead> {
+    if (opts.provenance) {
+      // SMD-3895 PR 3: the sources' provenance in the same statement, one snapshot; a brain before 191 reads without it.
+      try {
+        const rows = await this.sql`
+          SELECT s AS r, thought_provenance(ARRAY(
+                   SELECT (e->>'source_id')::uuid FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s->'entries') = 'array' THEN s->'entries' ELSE '[]'::jsonb END) WITH ORDINALITY x(e, n)
+                    WHERE e->>'source_id' ~* ${UUID_SHAPE_SQL} ORDER BY n)) AS p
+            FROM support_of(${thought}::uuid) s`;
+        const read = normaliseSupportOf(rows[0]?.r, "support_of");
+        return read.found ? { ...read, provenance: normaliseThoughtProvenance(rows[0]?.p, "thought_provenance") } : read;
+      } catch (e) {
+        if (!noThoughtProvenance(e)) throw e;
+        const read = await this.supportOf(thought);
+        return read.found ? { ...read, provenance: null } : read;
+      }
+    }
     const rows = await this.sql`SELECT support_of(${thought}::uuid) AS r`;
     return normaliseSupportOf(rows[0]?.r, "support_of");
   }
@@ -2349,10 +2368,25 @@ export class SqlStore implements ThoughtStore {
   }
 
   // SMD-3897 PR 2: 177's report, one statement; the walk runs again for every page (177's COST).
+  // SMD-3895 PR 3: the page's thought rows' provenance in the same statement, one snapshot; a brain before 191 reads
+  // without it (provenance null).
   async thoughtImpact(thought: string, opts: { fingerprint: string | null; maxDepth: number; workCap: number; after: string | null; limit: number }): Promise<ImpactRead> {
-    const rows = await this.sql`
-      SELECT thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) AS r`;
-    return normaliseImpact(rows[0]?.r);
+    let rows;
+    let fellBack = false;
+    try {
+      rows = await this.sql`
+        SELECT r, thought_provenance(ARRAY(
+                 SELECT (e->>'id')::uuid FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r->'entries') = 'array' THEN r->'entries' ELSE '[]'::jsonb END) WITH ORDINALITY x(e, n)
+                  WHERE e->>'class' = 'thought' AND e->>'id' ~* ${UUID_SHAPE_SQL} ORDER BY n)) AS p
+          FROM thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) r`;
+    } catch (e) {
+      if (!noThoughtProvenance(e)) throw e;
+      fellBack = true;
+      rows = await this.sql`
+        SELECT thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) AS r`;
+    }
+    const read = normaliseImpact(rows[0]?.r);
+    return read.found ? { ...read, provenance: fellBack ? null : normaliseThoughtProvenance(rows[0]?.p, "thought_provenance") } : read;
   }
 
   async derivedFromOf(id: string): Promise<string[] | null> {

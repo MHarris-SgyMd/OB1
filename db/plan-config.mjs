@@ -155,8 +155,8 @@ export async function setPathWithoutTemp(tx) {
  * where a schema on the path other than public holds this migrator's ledger —
  * `schema_migrations` of its shape, with `name` and `sha256` — and public
  * holds no brain: that ledger and `thoughts` beside it. An empty ledger
- * alone in public, which --dry-run or a first run failed at 001 leaves, is
- * no brain. `viaUser` is true where the schema is the role's own and
+ * alone in public, which a first run failed at 001 leaves (and --dry-run did
+ * until SMD-2291), is no brain. `viaUser` is true where the schema is the role's own and
  * the path names it as `"$user"`, which the operator does not see spelled. Building on would start a second brain in public. Every schema
  * the path resolves to (current_schemas: those this role may use) is read,
  * not the first ledger a name resolves to, so another tool's
