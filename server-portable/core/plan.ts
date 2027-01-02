@@ -149,15 +149,16 @@ const shortTitle = (t: string, n = BOARD_TITLE): { title: string; cut: boolean }
   t.length <= n ? { title: t, cut: false } : { title: `${headOf(t, n - 1)}…`, cut: true };
 /**
  * A kept part with its statement as its line reads it, held to HIT_STATEMENT characters: the line's own function
- * (consolidate.ts's snipText: one line, then a cut by code point), the cut shown by the ellipsis after HIT_STATEMENT
+ * (one-line.ts's snipText: one line, then a cut by code point), the cut shown by the ellipsis after HIT_STATEMENT
  * characters. Review pass 2 folded before it cut, where the cut was of the raw characters and a statement wrapped
  * over indented lines lost words its line had room for. Review pass 3: that fold was `\s+` and the cut in UTF-16
  * units, so it held for spaces alone. A statement wrapped by a next-line mark or a control, which a line reads as a
  * space, was still cut where the line shows it whole, and one of 45 emoji, under the bound in characters, was cut
  * to 39. Review pass 4: one of HIT_STATEMENT characters or fewer was given as stored, line breaks and all, so REST's
  * value had three forms and said which of none. Every kept statement is one line now, cut or whole.
- * Review pass 5: it is the line's function that cuts it (snipText, in consolidate.ts since that pass). The three
- * steps were written out here, a copy that passes 2, 3 and 4 each brought back to the line's.
+ * Review pass 5: it is the line's function that cuts it (snipText, in consolidate.ts from that pass and in
+ * one-line.ts since SMD-4787, consolidate.ts exporting it as before). The three steps were written out here, a copy
+ * that passes 2, 3 and 4 each brought back to the line's.
  */
 const shortStatement = <P extends { statement: string }>(part: P): P => ({ ...part, statement: snipText(part.statement, HIT_STATEMENT) });
 
