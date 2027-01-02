@@ -233,12 +233,12 @@ That said: check your usage tier in your provider's console, make sure your agen
 
 ### Export your debugging sessions
 
-At the end of a session where you've built something or solved a problem, ask whatever AI you're working with: "Please export a summary of what we did, why we did it, and frame it in a way that will help other people solve the same problem." Then share it in the chat. Everyone benefits.
+At the end of a session where you've built something or solved a problem, ask whatever AI you're working with: "Please export a summary of what we did, why we did it, and frame it in a way that will help other people solve the same problem." Then share it in [this repository's issues](https://github.com/MHarris-SgyMd/OB1/issues). Everyone benefits.
 
 ### Post problems publicly, not in DMs
 
-If you run into a blocker, post it in the Substack chat thread — not in someone's DMs. Other people are hitting the same issues and the answers help everyone.
+If you run into a blocker, [open an issue](https://github.com/MHarris-SgyMd/OB1/issues) in this repository — not a message in someone's DMs. Other people are hitting the same issues and the answers help everyone.
 
 ---
 
-*This FAQ is based on real community questions from the Substack chat and YouTube comments. If you run into something not covered here, [open an issue](https://github.com/NateBJones-Projects/OB1/issues) or post in the [Substack community](https://natesnewsletter.substack.com/) so everyone benefits from the answer.*
+*This FAQ began as upstream's, drawn from real questions in its community's chat and comments. If you run into something not covered here, [open an issue](https://github.com/MHarris-SgyMd/OB1/issues) in this repository so everyone benefits from the answer.*

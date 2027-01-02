@@ -13,6 +13,7 @@
  */
 
 import { isoDay } from "./store.ts";
+import { oneLine } from "./one-line.ts";
 
 /**
  * The `type` field is a closed set, but only the prompt says so — nothing enforced
@@ -89,8 +90,14 @@ export function displayDate(v: string | null | undefined): string | null {
   return isoDay(v);
 }
 
+/**
+ * A thought's title: its day and the first 80 characters of its text on one line, through the replies' cleaner
+ * (one-line.ts's oneLine), so a title drops what a model reads and a person never sees, as every other quoted text
+ * does (SMD-5789: search's and fetch's titles, and the related thoughts', the settled parts' and the work threads'
+ * on fetch, are the value as JSON and never met the cleaner). fetch's `text` is the thought as written.
+ */
 export function thoughtTitle(content: string, createdAt?: string | null): string {
-  const firstLine = content.replace(/\s+/g, " ").trim().slice(0, 80);
+  const firstLine = oneLine(content).slice(0, 80);
   const datePrefix = displayDate(createdAt) ?? "Daemonic Brain";
   return firstLine ? `${datePrefix} - ${firstLine}` : `${datePrefix} thought`;
 }
