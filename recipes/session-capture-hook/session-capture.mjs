@@ -95,12 +95,12 @@ import { shellWord, shownUrl } from "./lib/util.mjs";
 import { CONFIG_PATH, SELF, STATE_BASE, STATE_DIR, readState, useSelf, useStateRoot } from "./lib/state.mjs";
 import { SECRET_MODES, SECRET_PATTERNS, describeRedactions, redactSecrets, redactionMarker, scanForSecrets, secretMode } from "./lib/secrets.mjs";
 import { CaptureError, REFUSAL_RE, SDK_ERROR_RE, parseRpcBody, providerMends, resultText, rpc, verdictOf } from "./lib/rpc.mjs";
-import { endpointOf, loadBrains, loadConfig, splitUserinfo } from "./lib/config.mjs";
+import { endpointOf, loadBrains, loadConfig, modelEndpointOf, splitUserinfo } from "./lib/config.mjs";
 import { CLAIMS_DIRNAME, NO_STAMP_TOOL_MS, PLACE_BOUNDS, STAMP_BUDGET_MS, STAMP_EVERY_MS, STAMP_RETRY_MS, branchNamesTicket, branchOf, claimFiles, placeOf, renewClaim, renewClaims, renewEveryMs, stampClaim, worktreeRoot } from "./lib/claims.mjs";
 import { DEFAULT_EVENTS, EVENTS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, TRIGGERS, TRIGGER_EVENTS, VERSION_RE, checkpointOf, eventSpec } from "./lib/hook.mjs";
 import { LIMITS, NOT_TICKETS, assistantExcerpt, cleanEpisode, episodeChain, gateFindings, headerTickets, provenanceOf, readVersions, versionsOf, redactEpisode, renderSummary, scanSummary, segment, stripInjected, ticketsIn } from "./lib/episode.mjs";
 import { parseClaudeCode, parseCodex, sniffHarness, summariseTranscript } from "./lib/transcript.mjs";
-import { egressRefusalForModel, modelStatusLine, modelSummary } from "./lib/model.mjs";
+import { completionsUrl, egressRefusalForModel, modelStatusLine, modelSummary } from "./lib/model.mjs";
 import { RUN_MAX, aheadOf, landedAfter, landedBefore, newerInFlight, pointerFor, postCapture, postPending, prepare } from "./lib/post.mjs";
 import { FANOUT_TOOLS, drainWrites, dropCopiesOf, enqueueWrite, fanOutPlan, lostForget, pendingWrites, postWrite, queueForget, resultIsError } from "./lib/writes.mjs";
 import { claimsHookJson, fanOutHookJson, hookJson, main, restoreHookJson } from "./lib/cli.mjs";
@@ -111,6 +111,8 @@ import { RESTORE_BUDGET_MS, RESTORE_LIMITS, RESTORE_TIMEOUT_S, WINDOW_MAX_BYTES,
 // SMD-5217's restore after a compaction (lib/restore.mjs, and restoreHookJson) is new here too, for the suite.
 // SMD-5645 PR 2's versions a session read (readVersions, versionsOf) are new here too, for the suite and server-portable's
 // test-server.
+// SMD-2759's model url as the hook keeps it and posts to (modelEndpointOf, completionsUrl) are new here too, for the suite.
+export { completionsUrl, modelEndpointOf };
 export { RESTORE_BUDGET_MS, RESTORE_LIMITS, RESTORE_TIMEOUT_S, WINDOW_MAX_BYTES, brainClaims, cleanText, ghPr, ghPrsIn, liveClaims, namesOf, repoOfCheckout, ticketClaims, renderRestore, restore, restoreHookJson, ticketOfBranch, whoseClaim, windowLines, worktreeOfLabel };
 export { CLAIMS_DIRNAME, NO_STAMP_TOOL_MS, PLACE_BOUNDS, STAMP_BUDGET_MS, STAMP_EVERY_MS, STAMP_RETRY_MS, stampClaim, CONFIG_PATH, CaptureError, DEFAULT_EVENTS, EVENTS, FANOUT_TOOLS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, LIMITS, NOT_TICKETS, REFUSAL_RE, RUN_MAX, SDK_ERROR_RE, SECRET_MODES, SECRET_PATTERNS, STATE_BASE, STATE_DIR, TRIGGERS, TRIGGER_EVENTS, VERSION_RE, aheadOf, assistantExcerpt, branchNamesTicket, branchOf, checkpointOf, claimFiles, claimsHookJson, cleanEpisode, describeRedactions, drainWrites, dropCopiesOf, egressRefusalForModel, endpointOf, enqueueWrite, episodeChain, eventSpec, fanOutHookJson, fanOutPlan, gateFindings, headerTickets, hookJson, landedAfter, landedBefore, loadBrains, loadConfig, lostForget, main, modelStatusLine, modelSummary, newerInFlight, parseClaudeCode, parseCodex, parseRpcBody, pendingWrites, placeOf, pointerFor, postCapture, postPending, postWrite, prepare, provenanceOf, readVersions, versionsOf, providerMends, queueForget, readState, redactEpisode, redactSecrets, redactionMarker, renderSummary, renewClaim, renewClaims, renewEveryMs, resultIsError, resultText, rpc, scanForSecrets, scanSummary, secretMode, segment, shellWord, shownUrl, sniffHarness, splitUserinfo, stripInjected, summariseTranscript, ticketsIn, useStateRoot, verdictOf, worktreeRoot };
 
