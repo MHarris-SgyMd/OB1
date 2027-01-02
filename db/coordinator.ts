@@ -51,6 +51,13 @@
  * ended or stale; one of the same host (a container restarted after a hard
  * stop) at once.
  *
+ * An outage said (SMD-5704). Every MIN_STAMP_EVERY_S it reads the passes'
+ * rows, and a pass that has waited on its model server or decision tier for
+ * OB1_OUTAGE_NOTICE_MINUTES (15) is said by an open item in the brain, closed
+ * once the pass is back: db/outage-notice.ts, which keeps the count in
+ * ob1_config so a restart goes on from it. 0 opens none. With no database
+ * there is no watch.
+ *
  * Output. Each child's lines go to this process's, after `[<name>] `.
  *
  * Signals. Its handlers are installed before anything else. Each SIGTERM or
@@ -83,6 +90,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { followerKey, STAMP_TIMEOUT_MS, supervise, type FollowerState, type Supervisor } from "./supervise.ts";
 import { RELAY_PATH, RELAY_PORT, serveRelay, startRelay, type Relay, type RelayListener } from "./slot-relay.ts";
+import { NOTICE_SETTING, noticeSeconds, watchOutages } from "./outage-notice.ts";
 import { API_ORIGIN, dispatchSettings, N8N_ORIGIN, readWorkflows, startDispatch, TRIGGER_KEY_ENV, type Dispatcher } from "./dispatch.ts";
 import { COORDINATE_KEY_ENV, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT, offProxy } from "../server-portable/dispatch.ts";
 import { pluginNames } from "../server-portable/plugin-names.ts";
@@ -204,13 +212,14 @@ export const SYNC_WAIT_MS = 2500;
  * The coordinator's own settings, handed to no child. PORT is the server's, which no pass reads. The slot broker's URL
  * and key are the brain's own to the host's broker (SMD-3379 PR 3b-1): only the coordinator holds them, and its
  * children ask through it (docs/brain-coordinator.md, row 2); OB1_SLOT_RELAY_KEY is its listener's and the api's
- * (PR 3b-2), no pass's. The dispatch's settings (SMD-5504) are its own as well: the dispatch key its listener
+ * (PR 3b-2), no pass's; the outage notice's set time is the watch's, which only the coordinator keeps (SMD-5704).
+ * The dispatch's settings (SMD-5504) are its own as well: the dispatch key its listener
  * checks, the trigger key it sends to n8n, the `coordinate` key it reports a run's end with, and OB1_PLUGINS, whose
  * workflow files it reads: no pass runs a plugin, and compose hands the passes no plugin setting. So is
  * BUN_CONFIG_MAX_HTTP_REQUESTS, how many calls this process's fetch makes at once, which the dispatch's calls to n8n
  * need above Bun's own 256 (compose sets it; a pass keeps Bun's).
  */
-export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY", DISPATCH_KEY_ENV, TRIGGER_KEY_ENV, COORDINATE_KEY_ENV, "OB1_PLUGINS", "BUN_CONFIG_MAX_HTTP_REQUESTS"];
+export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY", DISPATCH_KEY_ENV, TRIGGER_KEY_ENV, COORDINATE_KEY_ENV, "OB1_PLUGINS", "BUN_CONFIG_MAX_HTTP_REQUESTS", NOTICE_SETTING];
 
 /**
  * The relay's settings, where both are set: the broker's WebSocket URL and the brain's key to it; null where neither
@@ -490,6 +499,8 @@ export type CoordinatorOptions = {
   relay?: Relay | null;
   /** The port the api's listener takes, where OB1_SLOT_RELAY_KEY is set: RELAY_PORT unless a test asks for another (0, any free). */
   relayPort?: number;
+  /** The outage watch's period: MIN_STAMP_EVERY_S unless a test drives it faster. */
+  noticeEveryS?: number;
   /** The dispatch's own, where OB1_DISPATCH_KEY is set: its port (DISPATCH_PORT; 0, any free), n8n's and the REST core's origins, the plugins' directory and the waits of the start's ask, each the stack's unless a test plants another. */
   dispatch?: { port?: number; n8n?: string; api?: string; pluginsDir?: string; probeWaitsMs?: readonly number[] };
 };
@@ -524,6 +535,11 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
     err: writer.err,
     value: (ended) => coordinatorValue({ id, host, passes, children: plan.children, keys, states, now: Date.now(), everyS, ended, relay: relayMark(relay, listener) }),
   });
+  // A pass that has waited on its model server or decision tier past the set time, said by an open item (SMD-5704).
+  const notice = opts.sql === null ? null : noticeSeconds(env[NOTICE_SETTING]);
+  if (notice?.line) writer.err(notice.line);
+  const outages = opts.sql === null || !notice || notice.seconds === null ? null
+    : watchOutages({ sql: opts.sql, noticeS: notice.seconds, everyS: opts.noticeEveryS ?? MIN_STAMP_EVERY_S, err: writer.err, timeoutMs: opts.stampTimeoutMs ?? STAMP_TIMEOUT_MS });
   // The host's slot broker, through this process alone (SMD-3379 PR 3b-1): each child started with a channel to it,
   // and, where OB1_SLOT_RELAY_KEY is set, the api with a socket to it on the brain's network (PR 3b-2).
   const listenKey = env.OB1_SLOT_RELAY_KEY?.trim() || null;
@@ -574,7 +590,7 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
   // reach within (review pass 2 of 3b-2: the row's write after it lengthened that gap).
   // The dispatch is the first thing stopped once the passes have ended: what still waits then is answered
   // COORDINATOR_STOPPED. It took no new run from the moment the stop was asked for (below).
-  const done = ended.then(() => dispatcher?.stop()).then(() => listener?.stop()).then(() => row.end()).then(() => relay?.stop()).then(() => 0);
+  const done = ended.then(() => dispatcher?.stop()).then(() => listener?.stop()).then(() => outages?.stop()).then(() => row.end()).then(() => relay?.stop()).then(() => 0);
   return {
     done,
     stop(signal) {

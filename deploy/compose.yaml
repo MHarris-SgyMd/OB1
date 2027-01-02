@@ -1549,6 +1549,11 @@ services:
       # api keep their own shares (OB1_BACKGROUND_SLOTS), as before.
       OB1_SLOT_BROKER_URL: ${OB1_SLOT_BROKER_URL:-}
       OB1_SLOT_BROKER_KEY: ${OB1_SLOT_BROKER_KEY:-}
+      # How long a pass may wait on its model server or decision tier before
+      # the coordinator opens an item in the brain to say so, in whole minutes
+      # (15; 0 for none), closed once the pass is back (SMD-5704,
+      # db/outage-notice.ts). The coordinator's alone.
+      OB1_OUTAGE_NOTICE_MINUTES: ${OB1_OUTAGE_NOTICE_MINUTES:-}
       # The dispatch (SMD-5504; docs/brain-coordinator.md, "The dispatch").
       # The dispatch key: set, the coordinator listens on the brain's own
       # networks (coordinator:8097) for the REST core's requests to start a
