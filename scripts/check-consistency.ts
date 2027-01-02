@@ -13392,7 +13392,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "dashboard/src/routes/changes/+page.server.ts": names("\"changes\" is the change feed route's name"),
     "dashboard/src/routes/+layout.svelte": names("the change feed's nav entry"),
     "dashboard/src/routes/changes/+page.svelte": names("PageData['changes'] and a test id, the page's data key"),
-    "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default, so every gated job running it is charged, its --self-check too"),
+    "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default when no adapter flag is given (SMD-2221), so every gated job running it is charged, its --self-check too"),
     "releases.json": names("a release's \"changes\" key, the change numbers it carries"),
     "scripts/agent-runner/brief-check.ts": names("its rows hold the briefs' words naming the ticket's change record by its path (SMD-5295); it opens no file"),
     "scripts/agent-runner/brief.ts": names("the worker's, the review's and the resume's briefs name the ticket's change record by its path (SMD-5295); it opens no file"),

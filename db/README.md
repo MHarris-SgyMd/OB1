@@ -10050,8 +10050,9 @@ memory files and git. It is a *derived view* over the records, never the record
 itself, so a wipe costs one re-ingest, and that re-ingest is two commands:
 
 ```bash
-# 1. the records → rows (bare: no vectors, no chunks yet)
-bun ingest-records.ts --url postgres://… \
+# 1. the records → rows (bare: no vectors, no chunks yet); --source all, since
+#    --linear alone would read the dump alone (SMD-2221)
+bun ingest-records.ts --url postgres://… --source all \
   --linear /tmp/linear-corpus-full.json --allow linear:corpus \
   --memory-dir ~/.claude/projects/<project>/memory
 # 2. rows → vectors + chunks, through the owned embedding path (below)
@@ -10066,14 +10067,25 @@ agent-written capture is one source among several):
 | --- | --- | --- |
 | `fork` | Daemonic Brain's changes, one `changes/*.md` file each (SMD-1917) | in the tree |
 | `commit` | git commit messages since the upstream pin (Daemonic Brain's whole delta) | in the tree; `--since <ref>` to move the range start |
-| `linear` | a corpus dump built by `evals/build-linear-corpus.ts` — each record's `issue`, through the Linear adapter: the row the board sync writes (SMD-1958) | `--linear <dump.json>` and `--allow linear:corpus` |
+| `linear` | a corpus dump built by `evals/build-linear-corpus.ts` — each record's `issue`, through the Linear adapter: the row the board sync writes (SMD-1958) | `--linear <dump.json>` and `--allow linear:corpus`; the flag with no `--source` takes the dump alone |
 | `memory` | the `*.md` memory files (`MEMORY.md`, the index, excluded) | `--memory-dir <path>` or `OB1_MEMORY_DIR` |
-| `markdown` | a Markdown / Obsidian vault, through the Markdown adapter: every `.md` (any case) at any depth, a `Templates/` folder and dot-folders included and a symlink followed; only `.obsidian/`, `.trash/`, `.git/` and `node_modules/` are skipped, by name at any depth. One vault per brain: the identity is the note's name and the vault root is stored nowhere, so a second vault's note of the same name overwrites the first's across runs (SMD-2228) | `--markdown <root>` or `OB1_MARKDOWN_DIR`, and `--allow <root>` as a path (a bare name is not resolved — SMD-2221); `--source markdown` takes the vault alone |
-| `items` | ingestion-contract items from a file, one JSON object per line, emitted by a parser in any language — the import recipes' seam (SMD-2136); each row labelled with the item's own system | `--items <file.jsonl>` (`-` reads stdin) and `--allow <scope>`; `--source items` takes the file alone |
+| `markdown` | a Markdown / Obsidian vault, through the Markdown adapter: every `.md` (any case) at any depth, a `Templates/` folder and dot-folders included and a symlink followed; only `.obsidian/`, `.trash/`, `.git/` and `node_modules/` are skipped, by name at any depth. One vault per brain: the identity is the note's name and the vault root is stored nowhere, so a second vault's note of the same name overwrites the first's across runs (SMD-2228) | `--markdown <root>` or `OB1_MARKDOWN_DIR`, and `--allow <root>` spelled as the root is (`--markdown vault --allow vault`, `./vault`, or the absolute path: an entry byte for byte the root, or holding a `/`, is resolved as the root is — SMD-2221); the flag with no `--source` takes the vault alone, the variable does not |
+| `items` | ingestion-contract items from a file, one JSON object per line, emitted by a parser in any language — the import recipes' seam (SMD-2136); each row labelled with the item's own system | `--items <file.jsonl>` (`-` reads stdin) and `--allow <scope>`; the flag with no `--source` takes the file alone |
 
-`--source all` (the default) ingests every source it has an input for and says on
-stderr which it skipped; `--source <one>` restricts it; `--dry-run` counts per
-source and writes nothing. The write is idempotent on the deterministic id: an
+Which sources a run reads (SMD-2221): `--source all` or `--source <one>` means
+what it says, whatever flags stand beside it. With no `--source`, a run that gives
+one or more adapter inputs by flag (`--linear`, `--markdown`, `--items`) reads
+those sources alone, so `--markdown ~/vault --allow ~/vault` imports the vault
+and not the repository's change records and every commit since the pin; a run that
+gives none reads every source (`all`, as before, `OB1_MARKDOWN_DIR`'s vault
+included) and says on stderr which it skipped for lack of an input. A flag
+beside a `--source` that leaves its source out is said on stderr and not read.
+The count line says which sources ran and why (`sources: markdown — named by its
+flag`, `— named by --source`, `all — by default`). A rebuild of every source
+beside a flag spells `--source all`, as the command above does. `--dry-run`
+counts per source and writes nothing. A source whose every record the allowlist
+refuses (below) ends the run before any write, dry or not, exit 2, naming the
+allowlist as it resolved: zero written with exit 0 read as an import done. The write is idempotent on the deterministic id: an
 unchanged record is a no-op, an edited one updates in place, a new one inserts, a
 different record whose content is byte-identical to one already stored is skipped
 (the partial-unique fingerprint index) rather than crashing the run — so a rebuild
@@ -10286,7 +10298,8 @@ for a **scope** the operator cleared: `--allow <scope,scope>` or
 `linear:corpus`; a vault: its resolved root path; an item: the `scope` its
 emitter wrote, an export or a workspace), never a prefix and never "the
 whole workspace". The default is nothing; a record refused is counted per source
-and the refusal names the knob that clears it. Daemonic Brain's own records
+and the refusal names the knob that clears it; a source refused whole exits 2
+before any write (SMD-2221). Daemonic Brain's own records
 (`fork`, `commit`, `memory`) are not external and are not gated.
 
 **The brain reports its tier.** `OB1_TIER` (`stable` | `canary` | `working`,
