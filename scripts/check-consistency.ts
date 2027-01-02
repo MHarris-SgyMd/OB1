@@ -114,7 +114,9 @@
  *      CHANGE_CAP_LINES lines, the files over it at the split listed in
  *      OVERSIZE_AT_SPLIT with a ceiling they may only shrink under (held stale
  *      two ways); MAINTAINING.md and FORK.md are each under FRONT_CEILING_BYTES
- *      and carry neither a `### N.` section (at any heading level) nor the
+ *      and carry neither a `### N.` section (at any heading level, a
+ *      procedure's step too, read as CommonMark reads a heading, outside
+ *      fenced blocks of backticks or tildes: SMD-3795) nor the
  *      index's markers, and changes/README.md's index block equals what
  *      scripts/changes-index.ts renders from the directory (SMD-3765 moved it
  *      there from FORK.md); and every "FORK.md change N" / "FORK change N" /
@@ -4699,6 +4701,34 @@ type LayoutArgs = { entries: ChangeEntry[]; indexText: string; frontText: string
 /** A probe's arguments: the two texts default to empty, which the live call may not leave them. */
 type LayoutProbeArgs = Omit<LayoutArgs, "frontText" | "forkText"> & Partial<Pick<LayoutArgs, "frontText" | "forkText">>;
 /**
+ * A Markdown text's numbered headings (`#{1,6} N.`), each with its 1-based line, the heading as written, its number
+ * and its words. A heading is read as CommonMark reads an ATX one: up to three spaces before its #s (four make a
+ * line of code), one or more spaces or tabs after them, and after the number's dot a space, a tab or the line's end.
+ * A fenced block is not read (CommonMark, "Fenced code blocks"): from a line of three or more backticks or tildes
+ * set in up to three spaces, where a backtick's opener holds no other backtick (that is a code span), to a line of
+ * as many or more of the same characters and nothing else, set in up to three spaces, or to the text's end, so a
+ * `# 1. fetch` comment in a snippet is no heading. Not read (SMD-3795): a heading in a quotation or on a list item's
+ * line (`> ### 1.`, `- ### 1.`). A fence set in four spaces or more, as a list item's may be, is read as no fence,
+ * and its lines, set in as far, as no heading.
+ */
+function numberedHeadings(text: string): { line: number; heading: string; n: string; words: string }[] {
+  const found: { line: number; heading: string; n: string; words: string }[] = [];
+  let fence: { ch: string; len: number } | null = null;
+  text.split("\n").forEach((raw, i) => {
+    const l = raw.replace(/\r$/, "");
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(l);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      return;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(l);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) { fence = { ch: open[1][0], len: open[1].length }; return; }
+    const h = /^ {0,3}#{1,6}[ \t]+(\d+)\.(?:[ \t]+(.*))?$/.exec(l);
+    if (h) found.push({ line: i + 1, heading: l.trim(), n: h[1], words: (h[2] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim() });
+  });
+  return found;
+}
+/**
  * The layout decision, pure: what changes/ holds (as `{ name, text }` entries),
  * changes/README.md's text (the index), MAINTAINING.md's and FORK.md's, the
  * citations found in the tree, and the constants. Returns [{ where, kind, msg }];
@@ -4751,8 +4781,9 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
   for (const n of Object.keys(ceilings).map(Number)) if (!byN.has(n)) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${n}, which has no file — drop the entry`);
   for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)`);
   for (const [where, text] of [[FRONT_DOOR, frontText], [FORK_RECORD, forkText]] as const) {
-    const sec = /^(#{1,6}) (\d+)\. /m.exec(text.replace(/^```[\s\S]*?^```/gm, "")); // a `# 1. fetch` comment in a fenced snippet is not a section
-    if (sec) at(where, "section-in-fork", `carries a \`${sec[1]} ${sec[2]}.\` section — a numbered change is a file, ${CHANGES_DIR}/${String(sec[2]).padStart(3, "0")}-<slug>.md, and ${INDEX_FILE} lists it`);
+    // Every numbered heading, a procedure's step too (decided 2027-01-01, SMD-3795): the one rule needs no guess at
+    // whether a heading's words look like a change's record.
+    for (const h of numberedHeadings(text)) at(`${where}:${h.line}`, "section-in-fork", `carries the numbered heading \`${h.heading}\` — a numbered change is a file under ${CHANGES_DIR}/ (${CHANGES_DIR}/${h.n.padStart(3, "0")}-<slug>.md, which ${INDEX_FILE} lists), not a section here, and a procedure's steps are a plain numbered list (\`${h.n}. ${h.words || "<step>"}\`), not headings`);
     // A second index here would go stale unseen, its links relative to changes/ (a merge
     // of a branch whose changes-index.ts still wrote FORK.md could keep one).
     if (text.includes(INDEX_START) || text.includes(INDEX_END)) at(where, "index-elsewhere", `carries the changes index's markers — the index is ${INDEX_FILE}'s alone; delete the block here`);
@@ -4838,6 +4869,16 @@ const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   ["a duplicated end marker", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en, INDEX_END + "\n"), ceilings: {} }; }, ["index-missing"]],
   ["a `## N.` section left in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "\n## 19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
   ["a change file's own `# N.` heading pasted into MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "\n# 19. Pasted\n", ceilings: {} }; }, ["section-in-fork"]],
+  // A heading and a fence as CommonMark reads them, and a procedure's step refused as a change's record is (SMD-3795).
+  ["a `# 1.` comment in a fence of tildes in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "~~~bash\n# 1. fetch\n~~~\n", ceilings: {} }; }, []],
+  ["`# N.` comments in a fence set in three spaces, one of four backticks around a line of three, and one of tildes around a line of backticks, in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "1. Fetch:\n\n   ```sh\n   # 1. fetch\n   ```\n\n````\n```\n# 2. build\n````\n\n~~~\n```\n# 3. run\n~~~ \n", ceilings: {} }; }, []],
+  ["a `# 1.` comment in a fence never closed, which runs to the text's end, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "```sh\n# 1. fetch\n", ceilings: {} }; }, []],
+  ["a numbered heading after a line that opens with a code span of three backticks, which opens no fence, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "```--flag``` is the switch.\n\n### 19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["numbered headings set in one space and in three in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: " # 19. One\n\n   ### 20. Three\n", ceilings: {} }; }, ["section-in-fork", "section-in-fork"]],
+  ["a numbered line set in four spaces, which is code, and `#19.` and `1.` lines, which are no heading, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "Prose.\n\n    ### 19. Code\n\n#19. x\n\n1. Stop the stack\n", ceilings: {} }; }, []],
+  ["a numbered heading with a tab after its #s in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "###\t19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading with spaces after its #s and a tab after its dot in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "##   19.\tLeft behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a procedure's numbered heading in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "## Restoring\n\n### 1. Stop the stack\n", ceilings: {} }; }, ["section-in-fork"]],
   ["a leading zero in the heading", () => { const en = LAYOUT_ENTRIES(["018-a-thing.md", "# 018. A thing\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["heading"]],
   ["a stray file of another extension", () => { const en = LAYOUT_ENTRIES(CH(18), ["notes.txt", "x"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
   ["a directory (or symlink, or pipe) under changes/", () => { const en = LAYOUT_ENTRIES(CH(18), ["drafts", null]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
@@ -4949,6 +4990,14 @@ function checkForkLayout() {
     "changes/smd-9-pr-2.md is 201 lines; a fragment becomes a change file and is held to the same 150 — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)",
   ];
   if (JSON.stringify([...said].sort()) !== JSON.stringify([...mustSay].sort())) fail(SELF, `check 15's refusals of four faulty fragments are ${JSON.stringify(said)}, expected ${JSON.stringify(mustSay)} (its own probe)`);
+  // What the refusal of a numbered heading says, whole: a procedure's step is refused as a change's record is, and
+  // each is told where it belongs (decided 2027-01-01, SMD-3795).
+  const headingSaid = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18)), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "# MAINTAINING.md\n\n### 1. Stop the stack\n", forkText: "# FORK.md\n\n## 19. A thing — a consequence (SMD-1) ##\n", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
+  const headingMustSay = [
+    "MAINTAINING.md:3 carries the numbered heading `### 1. Stop the stack` — a numbered change is a file under changes/ (changes/001-<slug>.md, which changes/README.md lists), not a section here, and a procedure's steps are a plain numbered list (`1. Stop the stack`), not headings",
+    "FORK.md:3 carries the numbered heading `## 19. A thing — a consequence (SMD-1) ##` — a numbered change is a file under changes/ (changes/019-<slug>.md, which changes/README.md lists), not a section here, and a procedure's steps are a plain numbered list (`19. A thing — a consequence (SMD-1)`), not headings",
+  ];
+  if (JSON.stringify(headingSaid) !== JSON.stringify(headingMustSay)) fail(SELF, `check 15's refusals of a procedure's numbered heading and a change's are ${JSON.stringify(headingSaid)}, expected ${JSON.stringify(headingMustSay)} (its own probe, SMD-3795)`);
   const ruleInWords = "smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes, a letter first, as pr-3c-2; no number with a leading zero";
   if (FRAGMENT_NAME_RULE !== ruleInWords) fail(SELF, `the name's rule in words is "${FRAGMENT_NAME_RULE}", expected "${ruleInWords}": two refusals quote it (check 15's own probe)`);
 
@@ -13897,7 +13946,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
-  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 55 }, name: { why: KEPT.SELF, lines: 2 } }],
+  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 60 }, name: { why: KEPT.SELF, lines: 2 } }],
   ["scripts/ci-step-times.ts", { fork: { why: KEPT.SENSE, lines: 2 } }],
   ["scripts/fragments.ts", { fork: [{ why: KEPT.HISTORY, lines: 8 }, { why: KEPT.IDENT, lines: 5 }] }],
   ["scripts/mechanism-yield.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],

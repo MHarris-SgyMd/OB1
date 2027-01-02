@@ -150,7 +150,10 @@ release step assigns the numbers once, at assembly, writing each fragment as the
 edit to the index, which lists numbered changes alone, so adding a fragment
 never moves it — a cut does, or a numbered record's retitle (SMD-2084).
 Changes 1–103 keep their numbers — the code comments cite them — as FORK.md's
-table and the files they are.
+table and the files they are. This file and FORK.md hold no numbered heading
+(`### 1.`), a procedure's included: a numbered change is a file under
+`changes/`, and a procedure's steps are a plain numbered list (check 15,
+SMD-3795).
 
 `CHANGELOG.md` (root, **Keep a Changelog 1.1.0**) is the short page beside the
 record in `changes/`: `## [Unreleased]` first, one dated section per release with
