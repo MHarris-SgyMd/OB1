@@ -17,8 +17,8 @@
  *     1 MB but a regular file the base holds over it, grown within its bound (size.ts fileCapProblem, SMD-4967), none
  *     of a refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or
  *     textconv driver), the size cap; no secret in any commit's added lines or names, its whole object, or any
- *     model text bound for the PR, but a string the base already holds, or a password's type or name, in an added line
- *     or the report (SMD-5314, secretsNew); and none of this host's own paths in any commit's added lines, names or object
+ *     model text bound for the PR, but a string the base already holds, a password's type or name, or a call that gives
+ *     it no new string, in an added line or the report (SMD-5314, SMD-5796, secretsNew); and none of this host's own paths in any commit's added lines, names or object
  *     (SMD-5199: the PR body's are replaced instead, publish.ts);
  *   - the change record: on the net diff, the branch adds or edits its ticket's fragment, `changes/smd-<n>.md` or a
  *     piece's `changes/smd-<n>-<piece>.md` (SMD-5295; checkFragment);
@@ -901,13 +901,15 @@ const NAMED = new Set([...ASSIGNED, "password flag", "credential flag", "url wit
 /** The name such a value stands under, at the end of the line's text before it: `scheme://user:`, `name:` or `name =` and a quote, `--flag `, `Bearer `, `?key=`. */
 const LEAD = /(?:[A-Za-z][\w.-]*:\/\/[^\s/:@]*:|[?&][\w-]+=|--[\w-]+(?:\s+|=)["'`]?|[\w$-]+["'`]?\s*[:=]\s*["'`]?|\b[Bb]earer\s+)$/;
 /** What follows a name or a type, to the end of its own part of the line, gives a value after all: a default, a fallback, a ternary's or a concatenation's quoted text, or an operator whose right side is on the next line. */
-const GIVES_A_VALUE = /(?:(?<![=!<>])=(?![=>])|\?|\|\||:|\+)\s*["'`]|(?:(?<![=!<>])=|\?|\|\||:|\+)\s*$/;
+const GIVES_A_VALUE = /(?:(?<![=!<>])=(?![=>])|\?|\|\||&&|:|\+)\s*["'`]|(?:(?<![=!<>])=|\?|\|\||&&|:|\+)\s*$/;
 const BASIC_TYPE = "(?:string|number|boolean|unknown|any|null|undefined|never|void|Buffer|Uint8Array)(?:\\[\\])?";
 const TYPE = new RegExp(`^${BASIC_TYPE}(?:\\|${BASIC_TYPE})*$`);
 /** A path of names whose last names a credential: `input.password`, `process.env.DB_PASSWORD`. */
 const PATH = /^(?:[A-Za-z_$][\w$]*[?!]?\.)+(?=[\w$]*(?:pass|pwd|secret|token|key|cred))[A-Za-z_$][\w$]*[?!]?$/i;
 /** A reference by name with no default of its own: `${NAME}`, `${opts.password}`, `${NAME:-}`, or a shell's `$NAME` in capitals (`$ecret1` is a password). */
 const REFERENCE = /^(?:\$\{[A-Za-z_$][\w$]*(?:\.[\w$]+)*(?::?-)?\}|\$[A-Z][A-Z0-9_]{2,})$/;
+/** A call by a dotted name, the value a line of code gives: `atCut.child(`, `this.#vault.read(`, `a?.b(`. A bare one (`decrypt(`) is none: a password may read so. */
+const CALL = /^(?:#?[A-Za-z_$][\w$]*[?!]?\.)+#?[A-Za-z_$][\w$]*(?:\?\.)?(?=\()/;
 /** How many strings one gate looks for in the base; past it, each stays a finding. */
 const BASE_LOOKUPS = 200;
 
@@ -926,24 +928,93 @@ export function heldByBase(input: GateInput): (s: string) => boolean {
 }
 
 /**
+ * What a piece of one line of code quotes, each string on its own (a template's text between its `${…}`, and what is
+ * quoted inside one), and its numbers of six digits or more: what could be a value given there. `after` is the place
+ * past the bracket that closes the first one opened. Null when the line doesn't hold the whole of it: a bracket or a
+ * quote is left open. A quote in a comment is read as any other, so an apostrophe there reads as one left open.
+ */
+export function quotedIn(code: string): { strings: string[]; after: number } | null {
+  const found: string[] = [];
+  /** What is open: `(`, `[`, `{`, or `$` for a template's `${`. */
+  const open: string[] = [];
+  let after = -1;
+  /** Reads a quoted text from just past its quote, or a template's rest from just past a `${…}`; the place after its end or its next `${`, -1 when neither comes. */
+  const text = (from: number, quote: string): number => {
+    let said = "";
+    for (let i = from; i < code.length; i++) {
+      if (code[i] === "\\") { said += code.slice(i, i + 2); i++; continue; }
+      if (code[i] === quote) { found.push(said); return i + 1; }
+      if (quote === "`" && code[i] === "$" && code[i + 1] === "{") { found.push(said); open.push("$"); return i + 2; }
+      said += code[i];
+    }
+    return -1;
+  };
+  for (let i = 0; i < code.length;) {
+    const c = code[i];
+    if (c === '"' || c === "'" || c === "`") { i = text(i + 1, c); if (i < 0) return null; continue; }
+    if (c === "(" || c === "[" || c === "{") open.push(c);
+    else if (c === ")" || c === "]" || c === "}") {
+      const was = open.pop();
+      if (was === "$") { i = text(i + 1, "`"); if (i < 0) return null; continue; }
+      // With none open, it ends what holds the line (`{ password: a.b(c) }`), and the rest is still read.
+      if (was !== undefined && open.length === 0 && after < 0) after = i + 1;
+    }
+    const digits = /^\d[\d_]{5,}/.exec(/[\w$]/.test(code[i - 1] ?? "") ? "" : code.slice(i, i + 200));
+    if (digits) { found.push(digits[0]); i += digits[0].length; continue; }
+    i++;
+  }
+  return after >= 0 && open.length === 0 ? { strings: found, after } : null;
+}
+
+/**
+ * Whether the value at `at` is a call's result and the line gives no value of its own (SMD-5796): a call by a dotted
+ * name (CALL), whole on its line, with every string and long number from there to the line's end held by the base. A
+ * call alone isn't enough, since its arguments or what is joined to it can be the password. A text joined to the call
+ * or given in its place (`+ "…"`, `?? "…"`) is a value of the line's own, held or not. In a text's inline code (an odd
+ * backtick before it) the line ends with the code.
+ */
+function callOfHeldStrings(text: string, at: number, held: (s: string) => boolean): boolean {
+  const start = text.lastIndexOf("\n", Math.max(0, at - 1)) + 1;
+  const eol = text.indexOf("\n", at);
+  let line = text.slice(at, eol < 0 ? text.length : eol);
+  const ticks = text.slice(start, at).match(/`/g)?.length ?? 0;
+  if (ticks % 2 === 1 && line.includes("`")) line = line.slice(0, line.indexOf("`"));
+  if (line.length > 5000 || !CALL.test(line)) return false; // a minified line is not read: its finding stays
+  const quoted = quotedIn(line);
+  if (quoted === null) return false;
+  // What follows the call, to the end of its own part of the line, the calls chained to it taken out.
+  let rest = line.slice(quoted.after);
+  for (let was = ""; was !== rest;) { was = rest; rest = rest.replace(/\([^()]*\)/g, ""); }
+  if (GIVES_A_VALUE.test(/^[^,;)}]*/.exec(rest)?.[0] ?? "")) return false;
+  return quoted.strings.every((s) => !/[\p{L}\p{N}]/u.test(s) || held(s));
+}
+
+/**
  * Whether a finding is no secret of the branch's (SMD-5314, decided 2026-12-31): the base already holds the flagged
  * string, with the name it stands under, so it is public; or a password's or a credential's name is given a type or
  * another name and no value (`password: string;`, `password: input.password,`, `PGPASSWORD=${PGPASSWORD}`, and
  * `scheme://user:${NAME}@`). A bare word is no such name: `password=hunter` and a constant's name read alike. The scan
  * flags the first thing after the name alone, so in either case a line that goes on to give a value
  * (`password: string = "…"`, `env.DB_PASSWORD ?? "…"`) stays a finding: it is the only sign of the value beside it.
+ * Two more under a password's or a credential's name (SMD-5796): a call whose line gives no value the base doesn't
+ * hold (callOfHeldStrings), and a value another rule flags for its own shape (`shaped`), which the base holds whole.
+ * Such a value is public under any name; one flagged for its name alone (`postgres`) is not.
  */
-export function publicOrName(text: string, f: SecretAt, held: (s: string) => boolean): boolean {
+export function publicOrName(text: string, f: SecretAt, held: (s: string) => boolean, shaped = false): boolean {
   let value = text.slice(f.at, f.end);
   // The scan leaves a closing brace out of a value that runs to a space.
   const end = value.startsWith("${") && !value.endsWith("}") && text[f.end] === "}" ? f.end + 1 : f.end;
   value = text.slice(f.at, end);
   const before = text.slice(text.lastIndexOf("\n", Math.max(0, f.at - 1)) + 1, f.at);
   const rest = /^[^,;)}\n]*/.exec(text.slice(end, end + 1000))?.[0] ?? "";
-  if (ASSIGNED.has(f.reason) && GIVES_A_VALUE.test(rest)) return false;
   const quoted = /["'`]$/.test(before);
+  // Before the look at what follows the name: the scan flags a call's own text as far as its first quote, so what
+  // follows is the call's arguments, which callOfHeldStrings reads whole.
+  if (ASSIGNED.has(f.reason) && !quoted && callOfHeldStrings(text, f.at, held)) return true;
+  if (ASSIGNED.has(f.reason) && GIVES_A_VALUE.test(rest)) return false;
   if ((ASSIGNED.has(f.reason) || f.reason === "url with a password") && REFERENCE.test(value)) return true;
   if (ASSIGNED.has(f.reason) && !quoted && (TYPE.test(value) || PATH.test(value))) return true;
+  if (ASSIGNED.has(f.reason) && shaped && held(value)) return true;
   if (!NAMED.has(f.reason)) return held(value);
   const lead = LEAD.exec(before)?.[0];
   return lead !== undefined && held(lead + value);
@@ -958,16 +1029,19 @@ export function secretsNew(text: string, scan: ScanSecrets, held: (s: string) =>
   const reasons = scan(text);
   if (reasons.length === 0) return reasons;
   const all = scanForSecrets(text, { every: true }) as SecretAt[];
+  /** Whether a rule that flags a value for its own shape flags the same characters. */
+  const shaped = (f: SecretAt): boolean => all.some((g) => !NAMED.has(g.reason) && g.at === f.at && g.end === f.end);
   return reasons.filter((r) => {
     const of = all.filter((f) => f.reason === r);
-    return of.length === 0 || !of.every((f) => publicOrName(text, f, held));
+    return of.length === 0 || !of.every((f) => publicOrName(text, f, held, shaped(f)));
   });
 }
 
 /**
  * The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and
  * the worker's report, each scanned with the session hook's scanner. In the added lines and the report, what the base
- * already holds and a password's type or name are let by (secretsNew, SMD-5314); a commit's object has no such allowance.
+ * already holds, a password's type or name, and a call that gives it no new string are let by (secretsNew, SMD-5314,
+ * SMD-5796); a commit's object has no such allowance.
  */
 export function checkSecrets(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
   const { deps } = input;
