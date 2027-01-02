@@ -110,6 +110,8 @@ db/*.ts
 !db/coordinator.ts
 !db/supervise.ts
 !db/slot-relay.ts
+!db/outage-notice.ts
+!db/dispatch.ts
 !db/sleep.ts
 !db/extract-entities.ts
 !db/extract-status.ts

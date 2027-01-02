@@ -4996,15 +4996,19 @@ console.log("\n[28] thought_impact over MCP, backed by SQL (SMD-3897 PR 2, migra
     // The real server over MCP: the item first, then the two thoughts; the mention left out; the coverage said.
     const text = await call("thought_impact", { id: root });
     const lines = text.split("\n");
-    const entries = lines.filter((l) => l.startsWith("- "));
+    // The entries end where the provenance block begins (SMD-3895 PR 3): its lines are each listed thought's.
+    const block = lines.findIndex((l) => l.startsWith("How the thoughts were obtained"));
+    const entries = lines.slice(0, block < 0 ? undefined : block).filter((l) => l.startsWith("- "));
+    const provenance = block < 0 ? [] : lines.slice(block + 1).filter((l) => l.startsWith("- "));
     assert(lines[0] === `What correcting ${root} touches: 3 rows — 1 item (1 open or proposed), 2 thoughts, 0 relations, 0 artifacts; 3 thoughts walked, this one among them, to depth 1.`
         && lines[1] === "Complete: walked to its end, every record kind read."
         && lines[2].startsWith("Recorded dependencies only")
         && entries[0] === `- item ${item} (open), raised from ${root} (depth 1)` && entries.length === 3
         && entries.some((l) => l === `- thought ${summary} rests on ${root} by its derived_from (depth 1)`)
         && entries.some((l) => l.startsWith(`- thought ${note} cites ${root} by citation `) && l.endsWith("(stated) (depth 1)"))
-        && !text.includes(`- thought ${mention}`),
-      `the real server lists the item first, then the summary and the citing note, and not the note that only names the thought; the coverage line is said (${lines.slice(0, 4).join(" | ")})`);
+        && !text.includes(`- thought ${mention}`)
+        && provenance.length === 2 && provenance.includes(`- ${summary}: no acquisition declared; no upstream entry`) && provenance.includes(`- ${note}: no acquisition declared; no upstream entry`),
+      `the real server lists the item first, then the summary and the citing note, and not the note that only names the thought; the coverage line is said; each listed thought's provenance after the entries (${lines.slice(0, 4).join(" | ")} | ${provenance.join(" | ")})`);
 
     // A role holding the capture and server groups, not items: the walk answers, the item left out and named.
     await sql.unsafe(`DROP ROLE IF EXISTS e2e_impact_server`);
