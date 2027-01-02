@@ -5,6 +5,7 @@
 // caller sees is core/list-cursor.ts's, which binds 177's key to its walk (core/impact.ts).
 
 import { isRecord } from "./is-record.ts";
+import type { ThoughtProvenanceRead } from "./thought-provenance.ts";
 import { PASS_KEY_CHARS } from "./pass-key.ts";
 import { UUID_RE } from "./store.ts";
 
@@ -70,6 +71,8 @@ export type ImpactRead =
     found: true; thoughtId: string; fingerprint: string | null; replaced: string | null; maxDepth: number; workCap: number;
     complete: boolean; cut: (typeof IMPACT_CUTS)[number]; reachedDepth: number; visited: number; rows: number;
     counts: ImpactCounts; unread: (typeof IMPACT_UNREAD)[number][]; entries: ImpactEntry[]; next: string | null;
+    /** Each standing thought the page lists: its acquisition and upstream entries (SMD-3895 PR 3, migration 191), read in the same statement; null on a brain before 191. */
+    provenance?: ThoughtProvenanceRead;
   }
   | { found: false; forgotten: boolean };
 
