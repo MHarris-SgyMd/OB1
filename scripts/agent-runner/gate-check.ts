@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import {
   AGAINST_MAIN, CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, RUNNER_MERGE_CHECK, RUNNER_MERGE_TREE_CHECK, checkDiff, checkFragment, checkWork, fragmentFor, gate, isFragmentOf, newerMainIn,
-  SCAN_WHERE, ciCheckSet, heldByBase, hostNamesToFind, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage, secretsNew,
+  SCAN_WHERE, ciCheckSet, heldByBase, hostNamesToFind, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage, quotedIn, secretsNew,
 } from "./gate.ts";
 // @ts-expect-error — secrets.mjs is plain JavaScript with no type declarations; its shape is asserted where it is read.
 import { scanForSecrets } from "../../recipes/session-capture-hook/lib/secrets.mjs";
@@ -1404,6 +1404,35 @@ export async function selfCheck(): Promise<number> {
       await ok(() => valuesWrong === "", `one that gives it a value fails: a bare word, a type's name in quotes, a shell's $ on a password, and a default, a fallback, a ternary, the next line's or a joined text after a name or a type${valuesWrong && `: not ${valuesWrong}`}`);
       await ok(() => secret(`${names[0]}\n${values[0]}`)?.pass === false && secret(`${held[2]}\n${news[1]}`)?.pass === false, "and a line let by hides no other of the same rule beside it");
       const clean = "const fine = 1;";
+      // SMD-5796: a call given to a password's name, and a key the base holds given a credential's. The base holds the
+      // strings the calls below quote, and the key whole (the lines' own base, so the rows above keep theirs).
+      const key = ["sk", "live", `${fresh}${fresh}PlantedKey0123456789`].join("-"), camel = `with${word[0].toUpperCase()}${word.slice(1)}`;
+      git(["switch", "-q", "-c", "call-base", heldBase], w);
+      writeFileSync(join(w, "calls.ts"), [`const ${camel} = Bun.spawn(["bun", "index.ts"], { env: { URL: "http://svc:planted9@api", KEY: "x".repeat(64) }, stdout: "pipe" });`, `for (const planted of ["${key}"]) use(planted);`, "const at = `http://127.0.0.1:${port}/v1`, pin = 12345678;", ""].join("\n"));
+      git(["add", "calls.ts"], w);
+      git(["commit", "-q", "-m", "[core] calls (SMD-1)"], w);
+      git(["push", "-q", "origin", "call-base"], w);
+      const callBase = git(["rev-parse", "HEAD"], w).stdout.trim();
+      const onCalls = (line: string, over: Partial<GateInput> = {}) => {
+        const branch = `agent/smd-9-call-${++n}`;
+        git(["switch", "-q", "-c", branch, callBase], w);
+        writeFileSync(join(w, "added.ts"), `${line}\n`);
+        git(["add", "added.ts"], w);
+        git(["commit", "-q", "-m", "[core] a line (SMD-9)"], w);
+        git(["push", "-q", "origin", branch], w);
+        return gate(input({ base: callBase, branch, deps: real, ...over })).checks.find((c) => c.name === "no secret in the commits, messages or report");
+      };
+      const wrongCalls = (lines: string[], pass: boolean): string => lines.filter((l) => !flagged(l) || onCalls(l)?.pass !== pass).join(" | ");
+      const calls = [`const ${camel} = atCut.child(Bun.spawn(["bun", "index.ts"], { env: { URL: "http://svc:planted9@api", KEY: "x".repeat(64) }, stdout: "pipe" }));`, `  ${word}: this.#held.read(name),`, `  { ${word}: a?.b!.c(k), at: 1 }`, `const ${word} = held.at(\`http://127.0.0.1:\${port}/v1\`, "", 12345678);`, `const ${word} = held.at(\`http://127.0.0.1:\${f({ a: "pipe" })}/v1\`);`];
+      const callsWrong = wrongCalls(calls, true);
+      await ok(() => callsWrong === "", `a password's name given a call by a dotted name passes where the base holds every string and long number on the line: SMD-5490's line, a private method's, an optional one's, a template's pieces and what its \${…} quotes${callsWrong && `: not ${callsWrong}`}`);
+      const gives = [`const ${word} = decrypt("${fresh}");`, `  ${word}: hunterhunter(k),`, `const ${word} = vault.read(k) && "pipe";`, `const ${word} = vault.read(k) &&\n  "${fresh}";`, `const ${word} = vault.decrypt("${fresh}");`, `const ${word} = vault.decrypt("${fresh.slice(0, 5)}" + "${fresh.slice(5)}");`, `const ${word} = vault.read("bun") + "${fresh}";`, `const ${word} = vault.read(k) ?? "${fresh}";`, `const ${word} = vault.read(k) ??\n  "${fresh}";`, `const ${word} = vault.read(k,\n  "${fresh}");`, `const ${word} = vault.read(\`\${f("${fresh}")}\`);`, `const ${word} = vault.read(\`pipe\${k}${fresh}\`);`, `const ${word} = vault.read(87654321);`, `const ${word} = vault.read(k); // it's ${fresh}`, `(${word} = vault.read(k)) || "${fresh}";`, `const ${word} = vault.read(k) ?? "pipe";`, `const ${word} = vault.read(k).trim() + "pipe";`, `const ${word} = "vault.read(k)";`, `const ${word} = "vault.read(k)"; // "`, `const ${word} = vault.read(k);${" ".repeat(5000)}`];
+      const givesWrong = wrongCalls(gives, false);
+      await ok(() => givesWrong === "", `and fails where the line gives a value the base lacks: a call by a bare name, a new string in the call, over a joined text, joined to it, as its fallback, on the next line, inside a template or its \${…}, a new number, one after a quote left open, one past the bracket that holds the call, a string the base holds joined to it or in its place, a call in quotes, and a line past 5,000 characters${givesWrong && `: not ${givesWrong}`}`);
+      await ok(() => onCalls(`const SECRET = "${key}";`)?.pass === true && onCalls(`const SECRET = "${key}" + more;\nconst SECRET2 = "${key.replace("Planted", "Another")}";`)?.pass === false && onCalls(`const SECRET = "${key}";`, { base: heldBase })?.pass === false, "a key the base holds whole passes under a credential's name new to it (SMD-3261's line); another key doesn't, nor the same one on a base without it");
+      await ok(() => onCalls(`const SECRET = "${key.replace("Planted", "Another")}";`)?.detail.includes("added: credential assignment") === true, "and a new key is named by both rules, the credential's with its shape's");
+      await ok(() => onCalls(clean, { workerReport: `The line is \`const ${camel} = atCut.child(Bun.spawn(["bun", "index.ts"]))\`, and the server's own.` })?.pass === true && onCalls(clean, { workerReport: `Ran \`const ${word} = vault.decrypt("${fresh}")\`.` })?.pass === false, "the report's inline code is read to its closing backtick, prose after it aside: a held call passes, one with a new string fails");
+      await ok(() => quotedIn('a.b("x\\"y", [`p${q("r")}s`], 1234567)')?.strings.join("|") === 'x\\"y|p|r|s|1234567' && quotedIn("a.b((c)).d(e)")?.after === 8 && quotedIn("a.b(c") === null && quotedIn('a.b("c)') === null && quotedIn("a.b(`c${d)") === null, "quotedIn: an escaped quote, a template's pieces and what it quotes, a long number; null where a bracket or a quote is left open");
       await ok(() => secret(clean, { workerReport: `Ran ${held[2]}.\nThe type is ${names[0].trim()}` })?.pass === true && secret(clean, { workerReport: `Ran ${news[1]}.` })?.detail === "report: password assignment", "the report is read alike: the base's assignment and a type pass, a new password fails");
       await ok(() => secret(clean, { workerReport: `${word[0].toUpperCase()}${word.slice(1)}: verified by the suite.` })?.pass === false, "and the word with a colon and prose after it still fails: a bare word may be the password");
       await ok(() => secret(clean, {}, `[core] a line (SMD-9)\n\nRan with ${held[2]}.`)?.detail === "message: password assignment", "a commit's message has no such allowance");

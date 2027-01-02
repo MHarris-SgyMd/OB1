@@ -112,11 +112,15 @@ export const load: PageServerLoad = async (event) => {
 	const session = event.locals.session!;
 	const flash = proposalsCookie(event.locals.sessionCookie);
 	const said = event.cookies.get(flash);
+	const q = filtersOf(event.url.searchParams);
+	const asked = await readOrRefused(event, session, 'list_supersession_proposals', inputOf(q), ['REFUSED_CURSOR']);
+	// Cleared once the list has answered, on the page that says it (SMD-5414, as the settled parts page's is since its
+	// review pass 1): it was cleared before the read, and a load that threw still sent the deletion, so the page a
+	// reload brought listed the rows with no word of the decision or of the pointers an accept cleared. Kept past a
+	// failed load, it is said by the next page within its minute.
 	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
 	// Said only to the session that decided (SMD-5420): one another session set, or one with no tag, is cleared and not said.
 	const mine = said ? flashOf(session.id, said) : null;
-	const q = filtersOf(event.url.searchParams);
-	const asked = await readOrRefused(event, session, 'list_supersession_proposals', inputOf(q), ['REFUSED_CURSOR']);
 	// A refused cursor lists nothing: the page says why, with the first page's link (SMD-3303).
 	const v: Pick<ProposalsResult, 'proposals' | 'cursor' | 'remaining' | 'reviewersRead'> = asked.ok ? (asked.body as ProposalsResult) : { proposals: [], cursor: null, remaining: 0, reviewersRead: true };
 	// Each side as the page shows it: its first line, its writer's marks (any write key writes them), what supersedes it.
@@ -211,9 +215,15 @@ function refusedWords(code: string | undefined, facts: Record<string, unknown>, 
  * (an undirected verdict's button names it) and force where the page offered "Accept anyway", or a reject; a note with
  * either. Done, the page again under the filters the form carried, its flash cookie saying what the decision did.
  */
-/** What a decision that did not land hands the page: the proposal it named (null for none), what it posted, whether force would waive it, and its words — one shape, so the page reads each. */
-type Refused = { id: string | null; direction: 'newer' | 'older' | null; note: string; forceable: boolean; gone: boolean; error: string };
-const refused = (status: number, r: Partial<Refused> & { error: string }) => fail(status, { id: null, direction: null, note: '', forceable: false, gone: false, ...r } satisfies Refused);
+/**
+ * What a decision that did not land hands the page: the proposal it named (null for none), what it posted, whether
+ * force would waive it, whether it may have been made all the same (the line at the top of the page says so, SMD-5414),
+ * and its words — one shape, so the page reads each.
+ */
+type Refused = { id: string | null; direction: 'newer' | 'older' | null; note: string; forceable: boolean; gone: boolean; unsure: boolean; error: string };
+const refused = (status: number, r: Partial<Refused> & { error: string }) => fail(status, { id: null, direction: null, note: '', forceable: false, gone: false, unsure: false, ...r } satisfies Refused);
+const SIDES = ['newer', 'older'] as const;
+type Side = (typeof SIDES)[number];
 
 async function decide(event: RequestEvent, decision: 'accept' | 'reject') {
 	const session = event.locals.session!;
@@ -223,11 +233,19 @@ async function decide(event: RequestEvent, decision: 'accept' | 'reject') {
 	const back = filtersOf(event.url.searchParams);
 	const id = field('id');
 	if (!THOUGHT_ID.test(id)) return refused(400, { error: 'Name the proposal to decide: its form carries it.' });
-	const direction = decision === 'accept' ? (wordOf(['newer', 'older'], field('direction')) as 'newer' | 'older' | null) : null;
+	// "Accept anyway" beside a row is a button of the row's own form (SMD-5414), so it posts the note as the row's field
+	// holds it: its `force` value is `1`, or, where the refused accept named the side that stands (an undirected
+	// verdict's), that side, since a button carries one value and the row's accept buttons carry `direction`. The form
+	// for a refusal with no row posts `force=1` and the side as `direction`. A post naming two sides is refused.
+	const forced = field('force');
+	const forcedSide = wordOf(SIDES, forced) as Side | null;
+	const postedSide = wordOf(SIDES, field('direction')) as Side | null;
+	const direction = decision === 'accept' ? (postedSide ?? forcedSide) : null;
 	// As typed, NUL out (no Postgres text holds one); the core trims it and holds it to 2,000 characters.
 	const note = field('note').replaceAll('\0', '').trim();
+	if (decision === 'accept' && forcedSide && postedSide && forcedSide !== postedSide) return refused(400, { id, note, error: 'Name one side that stands: this accept named both.' });
 	if (note.length > 2000) return refused(400, { id, direction, note, error: `A note is at most 2,000 characters; this one is ${note.length.toLocaleString('en-US')}.` });
-	const force = decision === 'accept' && field('force') === '1';
+	const force = decision === 'accept' && (forced === '1' || forcedSide !== null);
 	const answer = await write(event, session, 'review_supersession_proposal', {
 		id,
 		decision,
@@ -254,6 +272,10 @@ async function decide(event: RequestEvent, decision: 'accept' | 'reject') {
 		forceable: decision === 'accept' && !force && FORCEABLE.has(code ?? ''),
 		// No such proposal: no filter lists it, so the page says nothing of where to find it (review pass 2).
 		gone: code === 'NOT_FOUND',
+		// Whether it may have been made all the same, as the settled parts page tells it (part-decision.ts's partUnsure):
+		// a timeout, a connection lost after sending, or a fault the brain answered, each a 5xx; of the 5xx, one never
+		// sent (GUI_UNREACHABLE) was not made. The line at the top of the page says it (SMD-5414).
+		unsure: answer.status >= 500 && code !== 'GUI_UNREACHABLE',
 		error: notAnswered(code, decision) ?? refusedWords(code, facts, decision) ?? (answer.status === 403 ? notYours(decision) : answer.status >= 500 ? `The brain could not ${decision} the proposal${code ? ` (${code})` : ''}.` : `The brain refused the ${decision}${code ? ` (${code})` : ''}.`),
 	});
 }
