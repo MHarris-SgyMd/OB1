@@ -3672,6 +3672,28 @@ console.log("\n[16g] The read side of trust: the By: line's trust, the ingested 
   const { refusalValue } = await import("./core/refusal.ts");
   const unknown = (() => { try { return refusalValue({ code: "SOME_FUTURE_CODE", retryable: false } as never); } catch (e) { return String(e); } })();
   assert(JSON.stringify(unknown) === JSON.stringify({ code: "SOME_FUTURE_CODE", retryable: false }), `refusalValue of a code it does not know: its code and verdict, no throw (${JSON.stringify(unknown)})`);
+  // SMD-2470: a malformed derived_from entry by its position, in the value and the words; and the other mix, a newer mcp
+  // beside an older api, whose REFUSED_DERIVED_FROM_SHAPE carries no positions (the MCP server renders the core's copy):
+  // said as that core said it, the refusal and not a thrown fault, which the server answers as a retryable
+  // STORE_UNAVAILABLE and the session hook keeps, where the refusal lets it drop the list and land (review pass 1).
+  {
+    const { renderCapture } = await import("./render.ts");
+    const shapeOf = (refusal: Record<string, unknown>) => { try { return renderCapture({ ok: false, refusal: { code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, value: "nope", ...refusal } } as never); } catch (e) { return String(e); } };
+    const lead = 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope"';
+    const cases: [string, Record<string, unknown>, number[] | undefined, string][] = [
+      ["one malformed entry", { positions: [1] }, [1], `${lead} (derived_from[1]).`],
+      ["three", { positions: [1, 3, 4] }, [1, 3, 4], `${lead} (derived_from[1]), nor what derived_from[3] and derived_from[4] hold.`],
+      ["two", { positions: [0, 2] }, [0, 2], `${lead} (derived_from[0]), nor what derived_from[2] holds.`],
+      ["a REST core's from before SMD-2470, no positions", {}, undefined, `${lead}.`],
+    ];
+    for (const [what, refusal, positions, text] of cases) {
+      const r = shapeOf(refusal);
+      const sc = typeof r === "string" ? undefined : r.structuredContent;
+      assert(typeof r !== "string" && r.isError === true && r.content[0].text === text && sc?.code === "REFUSED_DERIVED_FROM_SHAPE" && sc?.retryable === false && sc?.text === text
+          && JSON.stringify(sc?.positions) === JSON.stringify(positions) && (positions !== undefined || !("positions" in (sc ?? {}))),
+        `REFUSED_DERIVED_FROM_SHAPE, ${what}: the refusal, its positions ${positions ? "in the value and the words" : "absent from both"}, no throw (${typeof r === "string" ? r : `${JSON.stringify(sc?.positions)}; ${text === r.content[0].text ? "the words" : r.content[0].text}`})`);
+    }
+  }
   const st = renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hybrid(1, "ingested"), hybrid(2, "operator"), hybrid(3)], facts, window: null } } as never, false);
   const blocks = st.content[0].text.split("--- Result ").slice(1);
   assert(blocks.length === 3 && blocks[0].includes(`By: op-key (operator) · trust ingested\n${INGESTED_NOTICE}\n`) && blocks[0].indexOf(INGESTED_NOTICE) < blocks[0].indexOf("body 1"),
