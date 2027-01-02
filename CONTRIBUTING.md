@@ -291,8 +291,11 @@ Commits to the project's own code follow a small grammar, checked by `commitlint
   warning).
 - On a review-pass commit, every finding bullet in the body carries a
   `(caught: <how it was found>)` tag — the `caught-tag` rule (a warning) — so
-  `scripts/mechanism-yield.ts` can count what each pass caught. Subjects have no
-  length limit; they are sentences by design.
+  `scripts/mechanism-yield.ts` can count what each pass caught. A tag is the
+  last thing on its bullet, a period at most after it, and names one of the
+  five mechanisms MAINTAINING.md gives — `caught-tag-last` and
+  `caught-tag-known`, errors (SMD-2076). Subjects have no length limit; they
+  are sentences by design.
 
 It runs in CI on every PR (the `commit-lint` job) and, opt-in, before each commit
 locally: `bun scripts/install-hooks.ts` (undo with `--uninstall`). Merge commits

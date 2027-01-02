@@ -8,7 +8,9 @@
  * a timer. Block [10] drives the durable sink (SMD-2318) through an in-memory
  * fake: write-through, the read-back a poll falls to when the Map no longer holds
  * the job (eviction, or a restart), the startup reconcile, and ownership on the
- * durable path. The HTTP and tool integration against a real database — a handle
+ * durable path. Block [11] drives a run's bound (`maxRunMs`, a short one): the
+ * timer's failure, `JOB_TIMEOUT`, and its message (SMD-2907). The HTTP and tool
+ * integration against a real database — a handle
  * from scan_thoughts, the keyed GET /jobs/<id> poll, the SSE route, restart
  * survival and prune_jobs — is test-e2e-sql's.
  */
@@ -292,6 +294,28 @@ console.log("[10] a durable sink (SMD-2318): write-through, read-back after a re
   assert(!subThrew && sub === null, "a durable subscribe read error degrades to null, never throws");
 
   setJobSink(null);
+  resetJobsForTest();
+}
+
+console.log("[11] a run past its bound fails JOB_TIMEOUT, its message the bound in seconds and no setting's name (SMD-2907)");
+{
+  resetJobsForTest();
+  let ran!: Promise<unknown>;
+  let aborted = false;
+  // A body that ends only when its signal aborts, as a scan's page loop does.
+  const handle = startJob(OWNER, "stuck", (ctx) => new Promise<never>((_, reject) => {
+    ctx.signal.addEventListener("abort", () => { aborted = true; reject(new Error("aborted")); });
+  }), { maxRunMs: 1_000, track: (run) => (ran = run()) });
+  const collected = drain((await subscribe(OWNER, handle.jobId))!);
+  assert((await readJob(OWNER, handle.jobId))?.status === "running", "the job runs until its bound");
+  await new Promise((r) => setTimeout(r, 1_100));
+  await ran;
+  const job = await readJob(OWNER, handle.jobId);
+  assert(job?.status === "failed" && job?.error?.code === "JOB_TIMEOUT", `a job past its bound is failed JOB_TIMEOUT (${job?.status}, ${JSON.stringify(job?.error)})`);
+  assert(job?.error?.message === "job exceeded 1 s", `its message says the bound in seconds and names no setting (${job?.error?.message})`);
+  assert(aborted, "the body's signal aborts as the timer fails it");
+  const text = await collected;
+  assert(/event: error\b/.test(text) && text.includes("job exceeded 1 s") && text.includes("JOB_TIMEOUT"), "the stream ends with the timer's error, its words and its code");
   resetJobsForTest();
 }
 

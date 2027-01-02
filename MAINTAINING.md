@@ -193,6 +193,23 @@ ship at any time for an urgent fix, but carries no migration.
    renumbers past it when it merges `main` after the cut; a stamp the cut's
    branch wrote with the wrong value, not yet on `main`, is changed in place
    (the dry run says which, against `main` as last fetched: fetch first).
+
+   **Read what the section names.** A fragment is written when its PR merges,
+   and nothing reads it again at the cut, so a later PR in the same cycle can
+   remove what an earlier fragment describes (SMD-4132). Below the CHANGELOG
+   section, the dry run lists every setting (`OB1_*`) and flag (`--flag`) the
+   section names. Beside each it says where the name stands in
+   `deploy/.env.example` (live, removed or absent) and whether an earlier
+   release's section names it. It also lists the fragments that name it and
+   the ones that remove it, and marks with `!` a name new in this release that
+   one fragment adds and another removes. Read the list before `--write`. If a
+   fragment describes something the release no longer ships, reword it
+   first: on `main`, as OB1 PRs 686 and 689 did for 2.0.0, or in the cut's
+   version commit. SMD-2679's entry had promised a 60-minute sleep clock
+   (`OB1_SLEEP_BUDGET`) that SMD-3379 removed in the same release. The mark is
+   a prompt, not a proof. It sees only a removal worded `removed` or
+   `retired`, and no change that names no setting (SMD-3050's entry named a
+   folder the same release renamed), so read the section itself too.
 2. **The release.** `bun scripts/assemble-release.ts --write`, which refuses a
    tree whose `BRAIN_VERSION` or highest migration does not say the version it is
    about to record, or one that is not clean. It writes each fragment as the next
@@ -346,7 +363,8 @@ failed a timing row that then passed alone.
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
-bullets) — `scripts/commitlint.config.ts`, which shares its tag parser with
+bullets, which, where a bullet carries one, must end it and name one of the five
+mechanisms, SMD-2076) — `scripts/commitlint.config.ts`, which shares its tag parser with
 `scripts/mechanism-yield.ts` through `scripts/commit-grammar.ts`, so the check
 and the yield count cannot disagree. `workflow-lint` runs `actionlint` (pinned by
 checksum) with `shellcheck` over `brain-checks.yml`'s `run:` steps; the workflow
@@ -670,16 +688,22 @@ commit body ends with a tag the script reads:
 ```
 
 `<mechanism>` is one of five: `cold-read` (a reviewer reading the diff or the
-record), `run-it` (running the suite, bench or tool and reading what it did),
-`mutant` (a deliberate break the suite should have failed on), `walkthrough`
-(following the documented procedure as an operator or deployer), `automated` (a
-gate fired on its own — CI, a check, preflight, typecheck; name it in `held`).
-Confirmations of no defect and record fixes carry the tag too: the mix per
-mechanism is the point. `held` is optional and names the test section, check
-or migration that now enforces the finding. An untagged bullet is counted as
-`implicit`, and the script says how many there were; a bullet that contains
-"(caught" but does not end in a readable tag is warned on, not counted as
-untagged. Bullets that only report a green run are not findings.
+record), `run-it` (running the suite, bench or tool and reading what it did —
+a purpose-built harness driving the mechanism too: write `run-it`, not
+`probe`), `mutant` (a deliberate break the suite should have failed on),
+`walkthrough` (following the documented procedure as an operator or deployer),
+`automated` (a gate fired on its own — CI, a check, preflight, typecheck; name
+it in `held`). A tag names one. Confirmations of no defect and record fixes
+carry the tag too: the mix per mechanism is the point. `held` is optional and
+names the test section, check or migration that now enforces the finding. An
+untagged bullet is counted as `implicit`, and the script says how many there
+were; a bullet that contains "(caught" but does not end in a readable tag is
+warned on, not counted as untagged. Bullets that only report a green run are
+not findings. **The tag ends the bullet, and the lint holds it:** commitlint
+fails a review-pass commit whose tag has anything but a period after it, or
+names a mechanism outside the five (`caught-tag-last`, `caught-tag-known`,
+errors since SMD-2076), where before it landed on `main` as `unparsed` or
+`unknown:<name>`; a bullet with no tag at all is still a warning.
 
 **Re-measure when ten tickets carry tags**: `bun scripts/mechanism-yield.ts
 --since <first tagged commit>` — that commit and everything committed at or

@@ -42,6 +42,28 @@ export function endpointOf(raw, where) {
 }
 
 /**
+ * The opt-in model's base url as the hook keeps it (SMD-2759): an http(s) URL
+ * whose PATH has its trailing slashes and a pasted `/chat/completions` trimmed,
+ * its query kept as given and a fragment dropped. modelSummary hangs
+ * `/chat/completions` off the path and puts the query back after it, so an
+ * endpoint that takes its version as a query (`…/deployments/d?api-version=…`)
+ * gets the right path. Trimmed as a string, the path went after the query.
+ * `where` names the url's source, and a refusal never names the url. One with no
+ * scheme (`localhost:11434/v1`, a host and a port) is read as http, as Bun's
+ * fetch read it. A word and a colon before anything but a digit is a scheme, so
+ * `http:/u:p@h/v1` stays http (SMD-2885's spelling) and `ftp:/h` is refused.
+ */
+export function modelEndpointOf(raw, where) {
+  const s = String(raw).trim();
+  let u = null;
+  try { u = new URL(/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s) ? s : `http://${s}`); } catch { /* refused below */ }
+  if (!u || !/^https?:$/.test(u.protocol)) throw new Error(`the model_url in ${where} is not an http(s) URL — write it as http://127.0.0.1:11434/v1`);
+  u.pathname = u.pathname.replace(/\/*$/, "").replace(/\/chat\/completions$/, "").replace(/\/*$/, "");
+  u.hash = "";
+  return u.href;
+}
+
+/**
  * A url's user and password, out of it: the url without them, and the Basic
  * credential they make (UTF-8), or none — server-portable/embed.ts's split,
  * copied since the hook runs alone, always rebuilt from the parse (the hook
@@ -205,9 +227,17 @@ function sharedSettings(cfg) {
   // hook-specific endpoint the server key was not minted for.
   const hookModelUrl = env.OB1_SESSION_CAPTURE_MODEL_URL || cfg.model_url;
   const hookModelKey = env.OB1_SESSION_CAPTURE_MODEL_KEY || cfg.model_key;
+  // The model url, parsed (SMD-2759): its path trimmed, its query kept. One that
+  // is not http(s) is refused at load when the model summary is on, naming where
+  // it came from; with it off the url is never used, so a stray one there (the
+  // server's own OB1_LLM_BASE_URL, a model_url left behind) stops no capture.
+  const modelUrlRaw = hookModelUrl || env.OB1_CHAT_BASE_URL || env.OB1_LLM_BASE_URL;
+  const modelUrlFrom = env.OB1_SESSION_CAPTURE_MODEL_URL ? "OB1_SESSION_CAPTURE_MODEL_URL" : hookModelUrl ? CONFIG_PATH : env.OB1_CHAT_BASE_URL ? "OB1_CHAT_BASE_URL" : "OB1_LLM_BASE_URL";
+  let modelBase;
+  if (modelUrlRaw) { try { modelBase = modelEndpointOf(modelUrlRaw, modelUrlFrom); } catch (e) { if (summary === "model") throw e; } }
   // A user and password in the model url are that endpoint's credential: sent
   // as Basic unless a key is set, whose Bearer takes their place (SMD-2885).
-  const modelSplit = splitUserinfo(String(hookModelUrl || env.OB1_CHAT_BASE_URL || env.OB1_LLM_BASE_URL || ""));
+  const modelSplit = modelBase ? splitUserinfo(modelBase) : {};
   const modelRaw = env.OB1_SESSION_CAPTURE_MODEL || cfg.model || env.OB1_METADATA_MODEL;
   const modelKey = hookModelKey || (hookModelUrl ? undefined : env.OB1_CHAT_API_KEY || env.OB1_LLM_API_KEY);
   const modelLocal = cfg.model_local ?? (env.OB1_CHAT_LOCAL === "1" || env.OB1_LLM_LOCAL === "1");
@@ -229,11 +259,11 @@ function sharedSettings(cfg) {
   const modelTimeout = Number.isFinite(modelTimeoutRaw) && modelTimeoutRaw > 0 ? Math.min(modelTimeoutRaw, modelTimeoutMax) : undefined;
   return {
     summary,
-    // The base the OpenAI path hangs off: trailing slashes stripped, and a
-    // trailing `/chat/completions` a user pasted from a full endpoint removed,
-    // so modelSummary's own `/chat/completions` is not doubled into a 404 that
-    // would silently fall back (review pass 2).
-    modelUrl: modelSplit.url ? modelSplit.url.replace(/\/*$/, "").replace(/\/chat\/completions$/, "") : undefined,
+    // The base the OpenAI path hangs off: modelEndpointOf trimmed its path's
+    // trailing slashes and a `/chat/completions` a user pasted from a full
+    // endpoint, so modelSummary's own is not doubled into a 404 that would
+    // silently fall back (review pass 2), and kept its query (SMD-2759).
+    modelUrl: modelSplit.url,
     model: modelRaw ? String(modelRaw) : undefined,
     modelKey: modelKey ? String(modelKey) : undefined,
     modelBasic: modelSplit.basic,

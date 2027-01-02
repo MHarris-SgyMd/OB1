@@ -681,7 +681,10 @@
  *      in type-enum and held to ticket-ref, which is on (level 1 or more,
  *      "always"), a contribution category not; a mis-cased, unspaced or colon
  *      header fails, and the rule is found by name. CI's commit-lint lints
- *      only a PR's own commits, so nothing else reads the config's categories
+ *      only a PR's own commits, so nothing else reads the config's categories.
+ *      The review-pass tag's two errors, caught-tag-last and caught-tag-known,
+ *      are found by name too, held at [2, "always"], and each fails its own
+ *      case alone — a tag with prose after it, an unknown mechanism (SMD-2076)
  *  53. .github/ci/changes.sh's CHARGES — the gated jobs a path off the docs
  *      allowlist can affect, which a pull request of only such paths runs —
  *      is held to what names each path: a gated job whose steps name it in
@@ -13386,7 +13389,8 @@ checkRunAllJobs();
 // commit-lint runs the config only over a PR's own commits, so a category
 // dropped from it, or one no longer held to ticket-ref, fails nothing until a
 // branch commits under it (a [fork] branch from before the rename, a quiet lost
-// warning). This reads the config itself.
+// warning). This reads the config itself — the review-pass tag's two errors
+// too (SMD-2076): one turned back into a warning would pass every PR.
 function checkCommitCategories() {
   const CONFIG = "scripts/commitlint.config.ts";
   const header = commitlintConfig.parserPreset.parserOpts.headerPattern;
@@ -13412,6 +13416,24 @@ function checkCommitCategories() {
     if (ticketRef({ type, header: `[${type}] A change (SMD-1)` })[0] !== true) fail(CONFIG, `ticket-ref warns on a [${type}] subject that ends in its ticket (check 52)`);
   }
   if (ticketRef({ type: "recipes", header: "[recipes] A recipe" })[0] !== true) fail(CONFIG, "ticket-ref holds a contribution category to an SMD ticket — a community PR carries none (check 52)");
+  // The review-pass tag's two errors (SMD-2076): found by name, each on at
+  // level 2, "always", and each failing its own case alone — a tag with prose
+  // after it, a mechanism outside the five — and passing a well-formed tag.
+  const PASS = "[core] Review pass 2: a finding (SMD-1)";
+  const cases = [
+    ["caught-tag-last", "- a finding (caught: cold-read). 758/758.", "a tag with prose after it"],
+    ["caught-tag-known", "- a finding (caught: cold-reed)", "a mechanism outside the five"],
+  ] as const;
+  for (const [name, body, what] of cases) {
+    const lint = commitlintConfig.plugins.find((pl) => name in pl.rules)?.rules[name];
+    const rule = rules[name];
+    const [lvl, always] = Array.isArray(rule) ? rule : []; // a bare number fails below, not as a throw
+    if (!lint) { fail(CONFIG, `no plugin defines ${name} — ${what} on a review-pass bullet lands on main unread by mechanism-yield (check 52, SMD-2076)`); continue; }
+    if (lvl !== 2 || always !== "always") fail(CONFIG, `${name} runs at ${JSON.stringify(rule ?? null)}, where [2, "always"] fails ${what} on a review-pass bullet — a warning lets it land (check 52, SMD-2076)`);
+    const other = cases.find(([n]) => n !== name)![1];
+    if (lint({ header: PASS, body })[0] !== false) fail(CONFIG, `${name} no longer fails ${what} on a review-pass bullet (check 52, SMD-2076)`);
+    if (lint({ header: PASS, body: other })[0] !== true || lint({ header: PASS, body: "- a finding, the tag last (caught: run-it)." })[0] !== true) fail(CONFIG, `${name} fails a bullet it does not hold: the other rule's case, or a well-formed tag with a period after it (check 52, SMD-2076)`);
+  }
 }
 checkCommitCategories();
 
