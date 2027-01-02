@@ -44,7 +44,7 @@ const {
   stripInjected, sniffHarness, summariseTranscript, renderSummary, headerTickets, provenanceOf, readVersions, versionsOf,
   scanForSecrets, scanSummary, SECRET_PATTERNS, redactSecrets, redactEpisode, cleanEpisode, secretMode, SECRET_MODES, redactionMarker, describeRedactions, parseRpcBody, postCapture, CaptureError, prepare, postPending, hookJson, shellWord, readState, LIMITS, checkpointOf, EVENTS, HOOK_EVENTS, DEFAULT_EVENTS, eventSpec, HARNESS, HARNESSES, TRIGGER_EVENTS, INTERVAL_EVENTS, aheadOf, newerInFlight, landedBefore, landedAfter, pointerFor, segment, ticketsIn, episodeChain, RUN_MAX, verdictOf,
   loadConfig, modelSummary, egressRefusalForModel, modelStatusLine, assistantExcerpt, endpointOf, shownUrl, gateFindings,
-  loadBrains, useStateRoot, HOOK_VERSION, VERSION_RE,
+  loadBrains, useStateRoot, HOOK_VERSION, VERSION_RE, modelEndpointOf, completionsUrl,
 } = await import(SCRIPT);
 /** The version metadata.json gives the hook (SMD-4378): the hook's own (lib/hook.mjs, re-exported by the script) must equal it. */
 const META_VERSION = JSON.parse(readFileSync(join(HERE, "metadata.json"), "utf8")).version;
@@ -3453,6 +3453,15 @@ console.log("\n[9] The printed hook carries no secret; --check tells a capture k
   const ftp = await spawnScript(["--check"]);
   assert(noScheme.code === 0 && noScheme.out.includes(`ok: ${URL_} answers`) && ftp.code === 2 && ftp.err.includes(`the url in ${CONFIG} is not an http(s) URL`),
     `through a real load: a url with no scheme:// answers as http, and one with another scheme is refused, exit 2 (review passes 1 and 2; ${(noScheme.out + ftp.err).trim().slice(0, 90)})`);
+  // The model url's status line masks each query value, as the brain url's lines do; a model url not http(s) is refused
+  // at load under summary: model, its source named (SMD-2759). Neither calls the model: --check never does.
+  writeFileSync(CONFIG, JSON.stringify({ url: URL_, key: "cap-key", summary: "model", model_url: "http://127.0.0.1:9/v1?token=SEKRET-Q&api-version=1", model: "test-model", model_local: true }), { mode: 0o600 });
+  const modelQ = await spawnScript(["--check"]);
+  writeFileSync(CONFIG, JSON.stringify({ url: URL_, key: "cap-key", summary: "model", model_url: "ftp://127.0.0.1:9/v1", model: "test-model" }), { mode: 0o600 });
+  const modelFtp = await spawnScript(["--check"]);
+  assert(modelQ.code === 0 && modelQ.out.includes("summary: model at http://127.0.0.1:9/v1?token=…&api-version=… (test-model); egress deny, endpoint declared local") && !(modelQ.out + modelQ.err).includes("SEKRET")
+      && modelFtp.code === 2 && modelFtp.err.includes(`the model_url in ${CONFIG} is not an http(s) URL`),
+    `--check with summary: model and a ?token= on model_url prints the model's line with the value masked; an ftp:// model_url is refused, exit 2 (SMD-2759; ${JSON.stringify([modelQ.out.split("\n").find((l) => l.startsWith("summary:")), modelFtp.err.trim().slice(0, 90)])})`);
   // A config the parser stops on at an unquoted key: the parser's message would quote it (review pass 1).
   writeFileSync(CONFIG, `{"url": "${URL_}", "key": SEKRETbarekey123}`, { mode: 0o600 });
   const badJson = await runHook({ session_id: "s-bad-json", transcript_path: CLAUDE_T, hook_event_name: "SessionEnd" }, { OB1_SESSION_CAPTURE_SYNC: "1" });
@@ -3596,6 +3605,26 @@ console.log("\n[3d] The opt-in model summary (SMD-2014)");
   const slashless = withEnv({ OB1_SESSION_CAPTURE_SUMMARY: "model", OB1_SESSION_CAPTURE_MODEL_URL: "http:/u:p@server/v1", OB1_SESSION_CAPTURE_MODEL: "m" }, loadConfig);
   assert(slashless.modelUrl === "http://server/v1" && slashless.modelBasic === btoa("u:p"),
          `…whatever the spelling the URL parser reads userinfo from — rebuilt from the parse (second review pass; ${slashless.modelUrl})`);
+  // The model url is parsed (SMD-2759): the path trimmed, the query kept, and the request's /chat/completions put on the
+  // path before the query. Trimmed as a string, a query's value took the path: `…?api-version=1/chat/completions`.
+  const modelOf = (url, summary = "model") => withEnv({ OB1_SESSION_CAPTURE_SUMMARY: summary, OB1_SESSION_CAPTURE_MODEL_URL: url, OB1_SESSION_CAPTURE_MODEL: "m" }, loadConfig).modelUrl;
+  const azure = modelOf("https://r.example/openai/deployments/d?api-version=2024-10-21");
+  const pastedQ = modelOf("https://r.example/v1/chat/completions?api-version=1");
+  assert(azure === "https://r.example/openai/deployments/d?api-version=2024-10-21" && completionsUrl(azure) === "https://r.example/openai/deployments/d/chat/completions?api-version=2024-10-21"
+      && pastedQ === "https://r.example/v1?api-version=1" && completionsUrl(pastedQ) === "https://r.example/v1/chat/completions?api-version=1",
+    `a model_url with a query keeps it, a pasted …/v1/chat/completions?api-version=1 is trimmed to its base with the query kept, and the request url is path, /chat/completions, then the query (SMD-2759; ${JSON.stringify([azure, completionsUrl(azure), pastedQ, completionsUrl(pastedQ)])})`);
+  const plainModel = [modelOf("http://h:11434/v1"), modelOf("http://h:11434/v1/"), modelOf("localhost:11434/v1"), modelOf("http://h/v1//chat/completions//#top"), modelOf("http://h:11434")];
+  assert(JSON.stringify(plainModel.map(completionsUrl)) === JSON.stringify(["http://h:11434/v1/chat/completions", "http://h:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions", "http://h/v1/chat/completions", "http://h:11434/chat/completions"]),
+    `…and one with no query posts where it did: a trailing slash, no scheme (read as http, as Bun's fetch read it), a doubled slash and a fragment, a bare origin (SMD-2759; ${JSON.stringify(plainModel)})`);
+  const modelThrown = (url, summary) => { try { modelOf(url, summary); return ""; } catch (e) { return e.message; } };
+  assert(["ftp://h/v1", "ws://h/v1", "ftp:/h/v1", "not a url"].every((u) => modelThrown(u, "model") === "the model_url in OB1_SESSION_CAPTURE_MODEL_URL is not an http(s) URL — write it as http://127.0.0.1:11434/v1")
+      && /the model_url in OB1_LLM_BASE_URL is not/.test((() => { try { withEnv({ OB1_SESSION_CAPTURE_SUMMARY: "model", OB1_LLM_BASE_URL: "ftp://h/v1" }, loadConfig); return ""; } catch (e) { return e.message; } })())
+      && modelThrown("ftp://h/v1", "derived") === "" && modelOf("ftp://h/v1", "derived") === undefined,
+    "a model url that is not http(s) is refused at load under summary: model, its source named and the url not; with the summary derived it is unused, so it stops no capture (SMD-2759)");
+  assert(modelEndpointOf("http://u:p@h/v1/?x=1#f", "f") === "http://u:p@h/v1?x=1", `modelEndpointOf leaves userinfo to splitUserinfo, which loadConfig runs after it (${modelEndpointOf("http://u:p@h/v1/?x=1#f", "f")})`);
+  const tokenLine = modelStatusLine({ summary: "model", modelUrl: modelOf("http://h/v1?token=SEKRET-Q"), model: "m", egress: "deny", modelLocal: true });
+  assert(tokenLine === "summary: model at http://h/v1?token=… (m); egress deny, endpoint declared local" && !/SEKRET/.test(modelStatusLine({ summary: "model", modelUrl: "http://h/v1?token=SEKRET-Q", model: "m", egress: "deny" })),
+    `the model status line masks each query value, refused by egress or not (SMD-2759; ${tokenLine})`);
 
   // A joined excerpt over the cap keeps the recent TAIL, where decisions land,
   // not the head; and the per-episode window keeps the most recent messages,
@@ -3653,9 +3682,9 @@ console.log("\n[3d] The opt-in model summary (SMD-2014)");
 
   // A fake OpenAI /chat/completions endpoint the child and modelSummary call.
   let modelReply = "DECIDED: ship it. OPEN: nothing. CHANGED: one file.";
-  let modelSeen = null, modelCalls = 0, modelAuth = null;
+  let modelSeen = null, modelCalls = 0, modelAuth = null, modelAsked = null;
   const modelSrv = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
-    modelCalls++; modelAuth = req.headers.get("authorization"); modelSeen = await req.json();
+    modelCalls++; modelAuth = req.headers.get("authorization"); modelAsked = req.url; modelSeen = await req.json();
     if (typeof modelReply === "number") return new Response("upstream", { status: modelReply });
     if (modelReply && typeof modelReply === "object") return Response.json(modelReply.json, { status: modelReply.status ?? 200 }); // an error STATUS with a valid-looking body
     return Response.json({ choices: [{ message: { content: modelReply } }] });
@@ -3687,6 +3716,14 @@ console.log("\n[3d] The opt-in model summary (SMD-2014)");
   await modelSummary(modelCfg({ modelBasic: btoa("u:p"), modelKey: "mk" }), { ...basePayload });
   assert(noAuth === null && basicAuth === `Basic ${btoa("u:p")}` && modelAuth === "Bearer mk",
          `the model call sends no Authorization by default, the url's userinfo as Basic, and a key as Bearer over it (${noAuth}, ${basicAuth}, ${modelAuth})`);
+  // The url the fake endpoint received (SMD-2759), each model_url loaded as a user writes it: a deployment's with its
+  // api-version query, a pasted full endpoint with one, and the bare origin the rest of this section uses.
+  const askedFor = async (url) => { modelAsked = null; await modelSummary({ ...withEnv({ OB1_SESSION_CAPTURE_SUMMARY: "model", OB1_SESSION_CAPTURE_MODEL_URL: url, OB1_SESSION_CAPTURE_MODEL: "test-model" }, loadConfig), modelLocal: true, egress: "deny" }, { ...basePayload }); return modelAsked; };
+  const askedAzure = await askedFor(`${MODEL_URL}/openai/deployments/d?api-version=2024-10-21`);
+  const askedPasted = await askedFor(`${MODEL_URL}/v1/chat/completions?api-version=1`);
+  const askedBare = await askedFor(MODEL_URL);
+  assert(askedAzure === `${MODEL_URL}/openai/deployments/d/chat/completions?api-version=2024-10-21` && askedPasted === `${MODEL_URL}/v1/chat/completions?api-version=1` && askedBare === `${MODEL_URL}/chat/completions`,
+    `the model endpoint receives …/deployments/d/chat/completions?api-version=…, a pasted full endpoint's query kept and its path not doubled, and a bare origin's /chat/completions (SMD-2759; ${JSON.stringify([askedAzure, askedPasted, askedBare])})`);
 
   // Egress refuses a non-local endpoint under deny — before the model is called.
   const beforeEgress = modelCalls;
