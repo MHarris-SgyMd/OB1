@@ -440,6 +440,7 @@ free_rows() {
   # while this reported all green.
   nodb .                 deploy/federated/test-broker.ts
   nodb db                 test-slot-relay.ts
+  nodb db                 test-dispatch.ts
   nodb .                 recipes/session-capture-hook/test-session-capture.mjs
   nodb server-portable    test-server.ts
   nodb .                 deploy/test-canary-upgrade.ts
