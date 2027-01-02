@@ -48,7 +48,7 @@ import type { SQL } from "bun";
 import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
 import { heldByPatterns, sensitivityColumn, tierExcluded } from "./sensitivity.ts";
-import { workerIdentity, egressDescription, classifyError, TRANSIENT_PAUSES_MS, unparsedRemedy } from "./worker-bootstrap.ts";
+import { workerIdentity, egressDescription, classifyError, unparsedRemedy, withProviderRetry } from "./worker-bootstrap.ts";
 import { createEmbedder, providerCall, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { decideCalls, mayLeaveBox, type EgressPolicy, type EgressSubject } from "../server-portable/egress.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
@@ -356,23 +356,6 @@ export async function judgeRows(
     held.has(r.id) ? "sensitive" : refusedWhole.has(r.id) || !leaves(rowSubject(r.sent, r.metadata, actor)) ? "egress" : "send"]));
 }
 
-/** Retry a provider hop while its failure is transient (429/5xx/connection), as weekly-digest does. */
-async function withProviderRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await fn();
-    } catch (e) {
-      if (classifyError(e) === "transient" && attempt < TRANSIENT_PAUSES_MS.length) {
-        const pause = TRANSIENT_PAUSES_MS[attempt];
-        console.error(`  ${label}: transient failure (${(e as Error).message}); retrying in ${pause / 1000}s`);
-        await Bun.sleep(pause);
-        continue;
-      }
-      throw e;
-    }
-  }
-}
-
 type ChatCompletion = { choices?: { message?: { content?: string } }[] };
 
 async function synthesize(cfg: EmbedConfig, model: string, user: string, subjects: readonly EgressSubject[]): Promise<string> {
@@ -383,7 +366,7 @@ async function synthesize(cfg: EmbedConfig, model: string, user: string, subject
     ...cfg.metadataReasoning,
     messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: user }],
   };
-  const d = await withProviderRetry("synthesis", () => providerCall<ChatCompletion>(cfg, "/chat/completions", body, subjects));
+  const d = await withProviderRetry("synthesis", cfg.chat.base, () => providerCall<ChatCompletion>(cfg, "/chat/completions", body, subjects));
   const text = d.choices?.[0]?.message?.content?.trim() ?? "";
   if (!text) throw new Error("the model returned an empty profile");
   return text;
