@@ -120,13 +120,13 @@ Bun.plugin({
 });
 const Page = (await import('./src/routes/parts/+page.svelte')).default;
 // The load and the actions, inside a guard: a module that cannot be loaded is its rows' failure, not the suite's end before any row.
-type Served = { load: (event: never) => Promise<unknown>; actions: Record<'accept' | 'reject', (event: never) => Promise<unknown>> };
+type Served = { load: (event: never) => Promise<unknown>; actions: Record<string, (event: never) => Promise<unknown>> };
 let load: Served['load'] | null = null;
 let actions: Served['actions'] | null = null;
 let loadFailed = '';
 try { ({ load, actions } = (await import('./src/routes/parts/+page.server.ts')) as Served); } catch (e) { loadFailed = (e as Error).message.split('\n')[0]; }
 // The error page, inside a guard too: review pass 6 renders it for the way back it offers.
-let ErrorPage: typeof Page | null = null;
+let ErrorPage: typeof import('./src/routes/+error.svelte').default | null = null;
 let errorFailed = '';
 try { ErrorPage = (await import('./src/routes/+error.svelte')).default; } catch (e) { errorFailed = (e as Error).message.split('\n')[0]; }
 
@@ -1028,7 +1028,7 @@ console.log('▸ the page around the list');
 	// What this load asks, and no load a row above made (PR 3d-2: the decision's rows run the load too).
 	core.asked = [];
 	let served = `the load was not loaded: ${loadFailed}`;
-	if (load) try { served = render(Page, { props: { data: (await load({ url: new URL(`http://gui.test/dashboard/parts?status=accepted&limit=1&after=${OWN}`), locals: { session: { id: SESSION }, sessionCookie: 'sid' }, cookies: { get: () => undefined, delete: () => undefined } } as never)) as never } }).body; } catch (e) { served = `the load threw: ${(e as Error).message}`; }
+	if (load) try { served = render(Page, { props: { data: (await load({ url: new URL(`http://gui.test/dashboard/parts?status=accepted&limit=1&after=${OWN}`), locals: { session: { id: SESSION }, sessionCookie: 'sid' }, cookies: { get: () => undefined, delete: () => undefined } } as never)) } as never }).body; } catch (e) { served = `the load threw: ${(e as Error).message}`; }
 	assert(JSON.stringify(core.asked) === JSON.stringify([{ op: 'list_settled_parts', input: { status: 'accepted', limit: 1, after: OWN } }])
 			&& JSON.stringify(hrefs(served, 'next')) === JSON.stringify([`/dashboard/parts?status=accepted&limit=1&after=${NEXT}`]) && JSON.stringify(hrefs(served, 'first')) === JSON.stringify(['/dashboard/parts?status=accepted&limit=1'])
 			&& count(served, `id="part-${P}"`) === 1,
