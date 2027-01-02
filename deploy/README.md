@@ -6675,7 +6675,9 @@ bash deploy/backup.sh --env-file deploy/.env --runtime podman restore-test  # re
 it the script takes docker wherever docker's CLI is on `PATH`, and on a Mac
 whose stack runs on podman that run fails. It needs bash, perl (for its lock)
 and the runtime. The copy off the machine also needs `age`, the `aws` CLI and,
-on macOS, `security`.
+on macOS, `security`; the brain's item (step 8), `curl` and perl's
+`JSON::PP` and `Encode` (core on macOS; `perl-JSON-PP` and `perl-Encode` on
+Fedora).
 
 **What a run does.**
 - **The lock.** Each brain has one lock, an `flock` the kernel drops when
@@ -6885,6 +6887,54 @@ on macOS, `security`.
    - **Then run it once by hand** (`restore-test`). Its last line says
      `restore test passed:`, and `status` names the copy it restored. From
      then on the nightly run takes one each month.
+8. **The brain's item** (optional). With it, a run that warns also opens an
+   item in the brain, so the warning reaches you wherever you read the brain,
+   not only on this Mac's screen. It needs the REST core on the proxy's port
+   (`compose.api-public.yaml`, in "The REST core and its opt-in `/api`"
+   above). That puts the whole REST core at the proxy's origin, and at any
+   TLS proxy or tunnel in front of it, behind its keys. It also needs a key
+   of its own:
+   - **The key:** `bun server-portable/keygen.ts --name backup-<project>
+     --scope capture`. Add the line it prints to `MCP_ACCESS_KEYS` in
+     `deploy/.env`. Then run the stack's `up -d` again, with the same `-f`
+     files it runs with, `compose.api-public.yaml` among them: a `restart`
+     keeps the environment the servers started with, and an `up` without
+     that file takes `/api` away. Then classify the key, so preflight doesn't
+     count it unknown:
+     `SELECT set_agent_kind('backup-<project>', 'agent');` in the stack's
+     psql.
+   - **What it can do:** a capture key adds thoughts, states priorities on
+     them, and opens items, and it changes only what it opened. It can't
+     search or read the brain. A leak of it can add things every reader
+     sees, not read what is there.
+   - **On macOS,** the key in the Keychain, with `security` alone:
+     `security add-generic-password -s open-brain-backup-brain -a brain -w`
+     prompts for it twice; add `-U` to replace it. As with the age key, any
+     process running as you can read an item `security` made. Elsewhere, the
+     key alone in a file of mode 0600 with no access list, named with
+     `BRAIN_KEY_FILE=` in place of `BRAIN_KEY_KEYCHAIN=`.
+   - **The settings:**
+
+     ```
+     BRAIN_URL=http://127.0.0.1:8000/api
+     BRAIN_KEY_KEYCHAIN=open-brain-backup-brain
+     ```
+
+     The port is the stack's (`SERVER_PORT`). Plain http is taken only on
+     127.0.0.1 or localhost; a brain on another machine is `https://`. A
+     second stack on this machine, the canary's among them, takes its own
+     `--config`: these settings open items in the brain they name.
+   - **To check it,** ask the REST core who the key is. The key goes to curl
+     on a file descriptor, never on a command line:
+
+     ```bash
+     curl -sS -K <(printf 'header = "x-brain-key: %s"\n' "$(security find-generic-password -s open-brain-backup-brain -a brain -w)") http://127.0.0.1:8000/api/v1/whoami
+     ```
+
+     It names `backup-<project>`, scope `capture`. A 404 means `/api` isn't
+     routed, and a 401 means the servers haven't read the key.
+   - **To replace the key,** keep its name: the item the job opened belongs
+     to the name's agent, and a key under a new name can't close it.
 
 **The warning.** A run warns in six cases:
 - a step fails;
@@ -6904,6 +6954,47 @@ that Script Editor's notifications are on in System Settings. Under cron,
 stderr reaches you only as cron's mail. A failure leaves every earlier good
 dump in place and records its reason in the status file. `status` reads that
 file and exits 1 when something is stale.
+
+**The brain's item** (step 8). A run or `restore-test` that warns while it
+holds the lock opens an item in the brain, owned by "the operator" and due at
+once, so the agenda reads it overdue. It names the `status` command as the job
+runs it and the job's log, then the warning's own words, last, so a long one
+is cut there. It opens one at a time, and keeps its id in the status file,
+where `status` names it with what is failing now.
+- **A later run that warns** asks whether the item is still open: it sends
+  the item's owner again, which changes nothing while the item stands as
+  opened, and gives it this warning's words.
+- **Closed, dropped or edited by you:** a key can change only an item no
+  other key has changed since. So the brain answers that the item is no
+  longer the job's, and the run opens another. An item you edited, say with
+  a due time or more words, is then yours to close.
+- **Closing it.** A run that exits 0 closes the item as done once nothing is
+  failing or stale, by the status file, whatever the brain heard at the
+  time, and by the order of its records, not the clock. A failed step, or a
+  run stopped on something unforeseen, marks the backup failing until a backup
+  is taken (a dump and its copy, or a copy owed uploaded); a failed test marks
+  the restore test failing, where one is set up, until a test passes. A test
+  stopped by a signal or killed marks and clears nothing, so a failure before
+  it stands, and `status` still names that failure's reason. So a run at login that skips the dump (`--if-due`),
+  or a `restore-test` by hand, closes no item while the backup's failure
+  stands, and nothing closes one while a test's failure stands, until a test
+  passes. Every run that exits 0 asks again, so a close the brain didn't take
+  is taken by the next. A `--local-only` run counts no copy: one run so
+  closes an item a failed upload opened, and the next run that uploads opens
+  another if the upload still fails.
+- **A brain that doesn't answer,** or a key it refuses, is said in the log
+  and changes nothing else. The notification is still the warning, and the
+  next run tries again. The brain down is a likely cause of a failed backup,
+  so the notification is the one that always comes.
+- **No item** for a run that can't start, one stopped by a signal, one that
+  finds the lock held, or one whose own directory can't be made or written,
+  as on a full disk: they hold no lock or no place for the key, or are the
+  operator's own stop. The notification still comes.
+- **The item's words** are the warning's, which can carry a tool's own error
+  line (an S3 refusal can name the bucket or the account), and every key
+  that reads the brain reads them.
+- **Removing the settings,** or leaving them in part, leaves an open item open: `status` says so, and
+  it is yours to close.
 
 `--local-only` keeps the dump on the machine alone and doesn't count a
 missing off-machine copy as stale. Use it where the directory is copied off
@@ -6968,7 +7059,8 @@ read, decrypted and restored, and holds what the dump did.
     refuses rather than fill the disk the live brain writes to.
 - **Its record:** `status` says when the last test ran, which copy it tested,
   what it counted and which searches ran. A failed test warns and is tried
-  again a day later, and never marks the backup itself as failed.
+  again a day later, however recent the last pass, and never marks the
+  backup itself as failed.
 - **`status`'s exit:** it exits 1 for a restore test only when none has passed
   in 35 days. A monitor that reads only the exit code sees a failed test only
   that late; the nightly run warns at once.
