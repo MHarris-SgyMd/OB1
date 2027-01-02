@@ -210,6 +210,7 @@
 import { ENTITY_TYPES, NUMERIC_NAME_RE, type EntityType } from "../server-portable/entities.ts";
 import { isoTimestampOrNull, UUID_RE } from "../server-portable/store.ts";
 import { cleanForDisplay } from "../server-portable/consolidate.ts";
+import { watermarkMaxSql } from "../server-portable/brain-info.ts";
 import { RESERVED_SYSTEMS } from "./ingest-items.ts";
 import { readNumber, scanArgs, scriptArgv } from "./cli.ts";
 import { closeThenExit, databaseUrl, openSql } from "./connect.ts";
@@ -289,7 +290,12 @@ export type Coverage = {
   done: number;
   /** Thoughts weighing more than 0 under the run's flags — with `--status all`, every thought. */
   weighed: number;
-  /** The latest linear_updated_at among the thoughts with a lifecycle: the statuses are no older than this. Null when none is stamped. */
+  /**
+   * The latest linear_updated_at among the thoughts with a lifecycle: the statuses are no older than this. Read by brain_info's
+   * board-sync rule (brain-info.ts's watermarkMaxSql, SMD-2654): the newest instant, not the longest text, in UTC as `…mmmZ`;
+   * a value that is no full ISO instant, or is more than an hour past the database's clock, is passed over. Null when none is stamped
+   * or none is usable.
+   */
   last_sync: string | null;
   /** Under `--startable` or `--decay-blocked` alone: what the dependency read found. */
   dependencies?: Dependencies;
@@ -493,7 +499,7 @@ export async function coverage(run: Runner, opts: Options): Promise<Coverage> {
             (SELECT count(*) FROM lifecycle WHERE status_type IS NOT NULL AND NOT status_type = ANY(node_lifecycle_types()))::int AS unknown_status,
             (SELECT count(*) FROM lifecycle WHERE status_type = ANY(node_settled_types()))::int AS done,
             (SELECT count(*) FROM weights WHERE w > 0)::int AS weighed,
-            (SELECT max(synced_at) FROM lifecycle WHERE status_type = ANY(node_lifecycle_types())) AS last_sync${dependencyCols}`,
+            (SELECT ${watermarkMaxSql("synced_at")} FROM lifecycle WHERE status_type = ANY(node_lifecycle_types())) AS last_sync${dependencyCols}`,
     params);
   if (!readsDependencies(opts)) return r as Coverage;
   const { dep_facets, dep_named, dep_held, dep_unknown, dep_last_change, dep_systems, ...base } = r;
@@ -795,7 +801,7 @@ export function caveats(c: Coverage, opts: Options): string[] {
  * filter's weighed count, or the decay's weight.
  */
 export function lifecycleCaveat(c: Coverage, opts: Options): string {
-  const source = `Ticket status is read from synced metadata (board-sync, SMD-1954), as fresh as its last pass${c.last_sync ? ` — latest linear_updated_at ${c.last_sync}` : c.with_lifecycle ? " — no linear_updated_at is stamped beside them" : " — none is stamped here"}: ${c.with_lifecycle} of ${c.thoughts} thoughts carry a lifecycle, ${c.done} of them completed, canceled or duplicate${c.unknown_status ? `, and ${c.unknown_status} carr${c.unknown_status === 1 ? "ies" : "y"} a status_type this tool does not know (weighed 1)` : ""}.`;
+  const source = `Ticket status is read from synced metadata (board-sync, SMD-1954), as fresh as its last pass${c.last_sync ? ` — latest linear_updated_at ${c.last_sync}` : c.with_lifecycle ? " — no usable linear_updated_at is stamped beside them" : " — none is stamped here"}: ${c.with_lifecycle} of ${c.thoughts} thoughts carry a lifecycle, ${c.done} of them completed, canceled or duplicate${c.unknown_status ? `, and ${c.unknown_status} carr${c.unknown_status === 1 ? "ies" : "y"} a status_type this tool does not know (weighed 1)` : ""}.`;
   // Under the dependency read the lifecycle is one factor of two: the line
   // states the lifecycle's rule as the lifecycle's, and the run's weighed
   // count carries both (second review pass: "every thought weighs 1" sat

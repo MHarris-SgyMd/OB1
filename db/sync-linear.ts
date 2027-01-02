@@ -115,7 +115,7 @@ import { fileURLToPath } from "node:url";
 import { SQL } from "bun";
 import { SqlStore } from "../server-portable/store-sql.ts";
 import { createEmbedder, resolveEmbedConfig, type EmbedConfig, type EmbedEnv, type EmbeddedCapture } from "../server-portable/embed.ts";
-import { decideCalls, type EgressPolicy, type EgressSubject } from "../server-portable/egress.ts";
+import { decideCalls, unreadableMetadata, type EgressPolicy, type EgressSubject } from "../server-portable/egress.ts";
 import { egressRefusal, unparsedRemedy, type StartRefusal } from "./worker-bootstrap.ts";
 import { extractMetadata, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { captureLineage } from "../server-portable/lineage.ts";
@@ -774,6 +774,22 @@ export const sectionSupport = (store: Pick<SqlStore, "recordSupport">, actor: Ac
   (thought, record, text) => store.recordSupport({ thought, record, actor, scope: "write", textWritten: text });
 
 /**
+ * The metadata the egress gate judges an edit of a stored row by, for the
+ * issue's text and a section's alike: the row's metadata with the facets over
+ * it, or, when the stored metadata is present and is no JSON object (a raw
+ * writer's string, number, boolean or array, as the gate's unreadableMetadata
+ * reads it), that metadata as it is, so the gate reads its units as unknown
+ * and a deny term refuses the text (SMD-4499's rule). Spread, a string became
+ * an object keyed by character, an array one keyed by index, and a number or
+ * a boolean nothing, and a deny term missed the row (SMD-5763). The gate's
+ * subject alone: what the edit writes is still facetPatch's.
+ */
+export function gateMetadata(stored: Record<string, unknown> | null | undefined, facets: Record<string, unknown>): Record<string, unknown> {
+  if (unreadableMetadata({ kind: "edit", metadata: stored ?? undefined }) !== null) return stored as Record<string, unknown>;
+  return { ...(stored ?? {}), ...facets };
+}
+
+/**
  * A ticket's dated sections as thoughts of their own beside its head row
  * (SMD-2059): each part found by its identity (`SMD-N#<slug>`) — this tool's
  * row from an earlier pass or the ingester's, either way — then judged as the
@@ -854,8 +870,9 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
     if (holder && holder.id !== row?.id) { w.log(`  ! ${label}: the section's text is held by ${holder.id}, which is not this section's row; not written (DUPLICATE_CONTENT)`); t.refused++; continue; }
     // New or moved text: the vector and the tags, gated as the ticket's own text
     // is — an edit judged with the row's own metadata under the facets, as the
-    // ticket's edit is (first review pass, independent read).
-    const subject: EgressSubject = { kind: row ? "edit" : "capture", actor: w.actor.name, metadata: { ...(row?.metadata ?? {}), ...facets }, content };
+    // ticket's edit is (first review pass, independent read); metadata that is
+    // no object reaches the gate as it is (gateMetadata, SMD-5763).
+    const subject: EgressSubject = { kind: row ? "edit" : "capture", actor: w.actor.name, metadata: gateMetadata(row?.metadata, facets), content };
     const g = decideCalls(subject, w.cfg, w.cfg.egress);
     const embedded = g.embeddings.allowed ? await w.embed(content, subject) : undefined;
     // The model's `status` is a workflow guess about a ticket; a section is
@@ -1106,8 +1123,10 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
   // The whole facet set goes over the tags, as at capture — a `status` or an
   // `issue` the model read out of the description must not win (fourth) —
   // and a stale failure marker the fresh tags do not carry is nulled, the
-  // nearest a shallow merge comes to removing it.
-  const subject: EgressSubject = { kind: "edit", actor: w.actor.name, metadata: { ...(head.metadata ?? {}), ...facets }, content };
+  // nearest a shallow merge comes to removing it. The gate judges the row's own
+  // metadata under the facets, or metadata that is no object as it is
+  // (gateMetadata, SMD-5763).
+  const subject: EgressSubject = { kind: "edit", actor: w.actor.name, metadata: gateMetadata(head.metadata, facets), content };
   const g = decideCalls(subject, w.cfg, w.cfg.egress);
   if (w.dryRun) { w.log(`  ~ ${issue.identifier}: would update the text (${g.embeddings.allowed ? "re-embedded" : "WITHOUT a vector"}, ${g.chat.allowed ? "re-tagged" : "tags NOT re-extracted"})${patch ? ` and patch ${said(patch)}` : ""}`); return { outcome: "updated", noVector: !g.embeddings.allowed, ...(await chain()) }; }
   // The vector first, the tags after: an embedder that throws (a provider
@@ -2168,6 +2187,39 @@ function selfCheck(): Promise<number> {
       const dup: Writer = { ...movedPart, store: { ...recorder.store, updateThought: async (o) => (o.content !== undefined ? { ok: false, error: "DUPLICATE_CONTENT" } : recorder.store.updateThought(o)) } };
       r = await syncIssue(dup, sectioned, [headRow]);
       ok(r.derived?.refused === 1 && r.outcome === "unchanged", "a section whose new text another thought holds is refused and said; the ticket's own outcome stands");
+      // SMD-5763: stored metadata that is no JSON object reaches the egress gate as it is, at the ticket's edit and at a
+      // section's. Under allow with a deny term the rows whose metadata is a raw writer's string are edited with no
+      // vector and no tags, each edit recording the rule unreadable-metadata; the same rows with the usual metadata are
+      // embedded and tagged as before. The tooth: spread the metadata again at either call site and the string reaches
+      // the gate as an object keyed by character, the deny term misses it, and the string-metadata row (the second) fails.
+      {
+        const facetsA = { source: "linear", status: "Done" };
+        ok(([["health"], "health", 7, false] as unknown[]).every((m) => gateMetadata(m as Record<string, unknown>, facetsA) === m)
+            && JSON.stringify(gateMetadata({ topics: ["t"], status: "Backlog" }, facetsA)) === JSON.stringify({ topics: ["t"], status: "Done", source: "linear" })
+            && JSON.stringify(gateMetadata(undefined, facetsA)) === JSON.stringify(facetsA) && JSON.stringify(gateMetadata(null, facetsA)) === JSON.stringify(facetsA),
+          "the gate's metadata for an edit: an array, a string, a number or a boolean as it is; an object under the facets; none or null the facets alone (SMD-5763)");
+        const rules: string[] = [];
+        const denyTopic: Writer = {
+          ...parts,
+          cfg: resolveEmbedConfig({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "topic:health" }),
+          store: { ...recorder.store, updateThought: async (o) => { if (o.content !== undefined) rules.push(`${o.id}:${o.actor?.egress?.embeddings?.rule ?? "none"}/${o.actor?.egress?.chat?.rule ?? "none"}`); return recorder.store.updateThought(o); } },
+        };
+        const tried = async (w: Writer, head: BrainRow): Promise<SyncOutcome | string> => {
+          calls.length = 0; rules.length = 0;
+          try { return await syncIssue(w, sectioned, [head]); } catch (e) { return (e as Error).message.split("\n")[0]; }
+        };
+        const unreadable = '{"topics":["health"]}' as unknown as Record<string, unknown>;
+        const stringly = await tried({ ...denyTopic, holderOfIdentity: async () => row("d1", "old section text", unreadable, null, null) }, row("cur", text, unreadable, null, null));
+        ok(typeof stringly !== "string" && stringly.outcome === "updated" && stringly.noVector && stringly.derived?.updated === 1
+            && /^update cur content patch\([^)]*\); update d1 content patch\([^)]*\)$/.test(calls.join("; "))
+            && rules.join(" ") === "cur:unreadable-metadata/unreadable-metadata d1:unreadable-metadata/unreadable-metadata",
+          `under allow with a deny term, a ticket row and a section row whose stored metadata is a JSON string are edited with no vector and no model call, the rule unreadable-metadata on each edit (SMD-5763) (${typeof stringly === "string" ? `threw: ${stringly}` : stringly.outcome}; ${calls.join("; ")}; ${rules.join(" ")})`);
+        const usual = await tried({ ...denyTopic, holderOfIdentity: async () => row("d1", "old section text", { ...part.facets, source: "linear" }, null, null) }, row("cur", text, { ...issueFacets(issue) }, null, null));
+        ok(typeof usual !== "string" && usual.outcome === "updated" && !usual.noVector && usual.derived?.updated === 1
+            && /^embed; tags; update cur content patch\([^)]*\) vec; embed; tags; update d1 content patch\([^)]*\) vec$/.test(calls.join("; "))
+            && rules.join(" ") === "cur:no-deny-term/no-deny-term d1:no-deny-term/no-deny-term",
+          `…and the same rows with the usual metadata are embedded and tagged as before (${typeof usual === "string" ? `threw: ${usual}` : usual.outcome}; ${calls.join("; ")}; ${rules.join(" ")})`);
+      }
       ok((await syncIssue({ ...parts, dryRun: true }, sectioned, [])).derived?.captured === 0 && (await syncIssue(recorder, sectioned, [])).derived?.captured === 0, "a dry run and a brain before 053 (no identity lookup) write no sections");
       const failing: Writer = { ...parts, holderOfIdentity: async () => { throw new Error("identity lookup failed"); } };
       calls.length = 0;

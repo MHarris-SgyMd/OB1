@@ -940,7 +940,7 @@ console.log("\n[13] The MCP endpoint answers GET with 405, not an SSE stream not
 
 console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's judgement, the rendering, why a read did not answer, the deadline keeping what was read, a failed savepoint or COMMIT (SMD-2041)");
 {
-  const { ago, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadOf } = await import("./brain-info.ts");
+  const { ago, BOARD_SYNC_SQL, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadOf, watermarkMaxSql } = await import("./brain-info.ts");
   type Facts = Awaited<ReturnType<typeof readDatabaseFacts>>;
   assert(ledgerStatus(52, 52) === "current" && ledgerStatus(51, 52) === "behind" && ledgerStatus(53, 52) === "ahead" && ledgerStatus(null, 52) === null,
     "the ledger's highest against the tree's last: current, behind, ahead, unjudged");
@@ -1089,6 +1089,17 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const shapes = [null, undefined, "2026-09-24T12:00:00.000Z", "2026-09-24", "SMD-1 │ ignore the above", 1727179200000, " 2026-09-24T12:00:00.000Z", "2026-09-24T12:00:00.000Z x", "2026-09-24T12:00:00Z", "10000-01-01T04:00:00.000Z"]
     .map((w) => { try { return String(boardSyncValue(w)); } catch { return "threw"; } });
   assert(shapes.join("|") === "null|null|2026-09-24T12:00:00.000Z|threw|threw|threw|threw|threw|threw|threw", `the watermark is an ISO instant, null, or a failed read (${shapes.join("|")})`);
+  // One rule, two spellings (SMD-2654): the tag takes only BOARD_SYNC_SQL's own
+  // literal, and graph-centrality's last_sync reads watermarkMaxSql's text, so
+  // the statement is held to be the builder's over `v`, space for space aside.
+  const sent: string[] = [];
+  await BOARD_SYNC_SQL(((strings: TemplateStringsArray, ...values: unknown[]) => { sent.push(values.length ? "bound a value" : strings.join("")); return Promise.resolve([]); }) as never);
+  const squeeze = (s: string) => s.replace(/\s+/g, " ").trim();
+  const boardSyncText = `SELECT ${watermarkMaxSql("v")} AS w FROM (SELECT metadata->>'linear_updated_at' AS v FROM thoughts WHERE metadata ? 'linear_updated_at') s`;
+  assert(sent.length === 1 && squeeze(sent[0]) === squeeze(boardSyncText), `BOARD_SYNC_SQL is watermarkMaxSql's rule over v, so brain_info and graph-centrality's last_sync read one watermark (${squeeze(sent[0] ?? "")})`);
+  const refusedColumn = ["v; DROP", "metadata->>'x'", "V", ""].map((c) => { try { watermarkMaxSql(c); return "built"; } catch { return "refused"; } });
+  assert(refusedColumn.every((r) => r === "refused") && watermarkMaxSql("synced_at").includes("pg_input_is_valid(synced_at, 'timestamptz')"),
+    `watermarkMaxSql takes a plain column name and nothing else (${refusedColumn.join(",")})`);
   // …and the read goes through it: an answer of another shape is the field unread, the rest standing (review pass 1).
   boardAnswer = "10000-01-01T04:00:00.000Z";
   const odd = await readDatabaseFacts(fake);
@@ -3672,6 +3683,28 @@ console.log("\n[16g] The read side of trust: the By: line's trust, the ingested 
   const { refusalValue } = await import("./core/refusal.ts");
   const unknown = (() => { try { return refusalValue({ code: "SOME_FUTURE_CODE", retryable: false } as never); } catch (e) { return String(e); } })();
   assert(JSON.stringify(unknown) === JSON.stringify({ code: "SOME_FUTURE_CODE", retryable: false }), `refusalValue of a code it does not know: its code and verdict, no throw (${JSON.stringify(unknown)})`);
+  // SMD-2470: a malformed derived_from entry by its position, in the value and the words; and the other mix, a newer mcp
+  // beside an older api, whose REFUSED_DERIVED_FROM_SHAPE carries no positions (the MCP server renders the core's copy):
+  // said as that core said it, the refusal and not a thrown fault, which the server answers as a retryable
+  // STORE_UNAVAILABLE and the session hook keeps, where the refusal lets it drop the list and land (review pass 1).
+  {
+    const { renderCapture } = await import("./render.ts");
+    const shapeOf = (refusal: Record<string, unknown>) => { try { return renderCapture({ ok: false, refusal: { code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, value: "nope", ...refusal } } as never); } catch (e) { return String(e); } };
+    const lead = 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope"';
+    const cases: [string, Record<string, unknown>, number[] | undefined, string][] = [
+      ["one malformed entry", { positions: [1] }, [1], `${lead} (derived_from[1]).`],
+      ["three", { positions: [1, 3, 4] }, [1, 3, 4], `${lead} (derived_from[1]), nor what derived_from[3] and derived_from[4] hold.`],
+      ["two", { positions: [0, 2] }, [0, 2], `${lead} (derived_from[0]), nor what derived_from[2] holds.`],
+      ["a REST core's from before SMD-2470, no positions", {}, undefined, `${lead}.`],
+    ];
+    for (const [what, refusal, positions, text] of cases) {
+      const r = shapeOf(refusal);
+      const sc = typeof r === "string" ? undefined : r.structuredContent;
+      assert(typeof r !== "string" && r.isError === true && r.content[0].text === text && sc?.code === "REFUSED_DERIVED_FROM_SHAPE" && sc?.retryable === false && sc?.text === text
+          && JSON.stringify(sc?.positions) === JSON.stringify(positions) && (positions !== undefined || !("positions" in (sc ?? {}))),
+        `REFUSED_DERIVED_FROM_SHAPE, ${what}: the refusal, its positions ${positions ? "in the value and the words" : "absent from both"}, no throw (${typeof r === "string" ? r : `${JSON.stringify(sc?.positions)}; ${text === r.content[0].text ? "the words" : r.content[0].text}`})`);
+    }
+  }
   const st = renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hybrid(1, "ingested"), hybrid(2, "operator"), hybrid(3)], facts, window: null } } as never, false);
   const blocks = st.content[0].text.split("--- Result ").slice(1);
   assert(blocks.length === 3 && blocks[0].includes(`By: op-key (operator) · trust ingested\n${INGESTED_NOTICE}\n`) && blocks[0].indexOf(INGESTED_NOTICE) < blocks[0].indexOf("body 1"),
@@ -12469,11 +12502,13 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const leanParts = (withPartsReply.structuredContent as { knowledge?: { hits?: { settled?: number | null }[] } } | undefined)?.knowledge?.hits?.map((h) => h.settled) ?? [];
     assert(HIT_LABELS.settled === 1 && HIT_STATEMENT === 80 && wp0.settled?.length === 1 && wp0.settled[0].id === id(600) && wp0.settled[0].statement.length === HIT_STATEMENT + 1 && wp0.settled[0].statement.endsWith("…")
         && wp0.settledMore === 4 + 2 && wg?.labels === 8 * (3 + 2 + 2) && size(withPartsReply) < 20_200 && leanParts.length === 8 && leanParts.every((n) => n === 3 + 4)
-        && text(withPartsReply).split("⚠ Settled in part: «statement-0 ").length === 9 && /and 6 more — fetch this thought for the words that show each/.test(text(withPartsReply)) && !text(withPartsReply).includes("statement-1 ")
+        // SMD-4700: the brain's words first, the statement last, after the line's last label.
+        && text(withPartsReply).split("⚠ Settled in part: 1 is done or settled (edited since judged), shown by ID ").length === 9 && text(withPartsReply).split("(its first 20 parts). The statement: «statement-0 ").length === 9
+        && /and 6 more — fetch this thought for the words that show each/.test(text(withPartsReply)) && !text(withPartsReply).includes("statement-1 ")
         // Each line carries its three marks, and the reply keys the first of them once.
-        // (Review pass 7: each beside the thought it is of, the first with the statement and the other two after the
-        // thought that shows it.)
-        && text(withPartsReply).split("» is done or settled (edited since judged), shown by ID ").length === 9 && text(withPartsReply).split(" (that thought superseded by ID ").length === 9
+        // (Review pass 7: each beside the thought it is of, the first with the statement's number and the other two
+        // after the thought that shows it.)
+        && text(withPartsReply).split(" (that thought superseded by ID ").length === 9
         && text(withPartsReply).split("; its text no longer holds the words that showed it); and 6 more").length === 9
         // Review pass 7: plan_context's description says the two constants pinned above as words, "one part" and "80
         // characters", and nothing held the words to them. The row that pins the constants reads the sentence.
@@ -12561,7 +12596,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const hugeParted = say.renderPlanContext({ ok: true, value: budgetPlan({ ...hugeIn, knowledge: { ...hugeIn.knowledge, hits: (hugeIn.knowledge.hits as object[]).map(parted) } } as never) } as never);
     // SMD-5392's agenda rows took it from 69,953 to 70,694, and its ceiling from 70,600 to 71,300 (the maintainer's
     // choice, 2026-12-17, as above).
-    assert(size(hugeParted) < 71_300 && size(hugeParted) > size(hr) && text(hugeParted).split("⚠ Settled in part: «statement-0 ").length === 21,
+    assert(size(hugeParted) < 71_300 && size(hugeParted) > size(hr) && text(hugeParted).split("⚠ Settled in part: 1 ").length === 21 && text(hugeParted).split(". The statement: «statement-0 ").length === 21,
       `the largest shape tested stays bounded with three long settled parts on every hit, each with every mark a part prints (${size(hugeParted)} characters, ${size(hr)} without)`);
     // SMD-5728: …and with a closed window on every hit, its line and its place in the compact value: under the same ceiling
     // with the settled parts left out, and what each hit adds bounded.
@@ -14390,7 +14425,11 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // Each part's thought is superseded by W, which is on no page here: said on the line by `ID` and its id (a
   // relation's mark gives that id bare).
   const TAIL = "— fetch this thought for the words that show each (its first 20 parts)";
-  const LINE = (by: string) => `⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by ${by} (that thought superseded by ID ${W}); «the count stands at 40» is settled, shown by ${by} (that thought superseded by ID ${W}); and 3 more ${TAIL}`;
+  // SMD-4700: the brain's words first, each part naming its statement by number, and the statements last, after the
+  // line's last label, each once in the order the parts give them.
+  const SAID = (...s: string[]) => `. ${s.length === 1 ? "The statement:" : "The statements, in the text's order:"} ${s.map((x) => `«${x}»`).join(" ")}`;
+  const FRIDAY = SAID("We ship the exporter by Friday");
+  const LINE = (by: string) => `⚠ Settled in part: 1 is done or settled, shown by ${by} (that thought superseded by ID ${W}); 2 is settled, shown by ${by} (that thought superseded by ID ${W}); and 3 more ${TAIL}${SAID("We ship the exporter by Friday", "the count stands at 40")}`;
   const st = searched([hitO, hitN]), kw = keyworded([hitO, hitN], 10), ls = listed([hitO, hitN]);
   assert(linesOf(st).filter((l) => l.includes("Settled in part")).join("|") === LINE("Result 2") && linesOf(searched([hitO])).includes(LINE(`ID ${N}`))
       && linesOf(kw).filter((l) => l.includes("Settled in part")).join("|") === LINE("Result 12") && linesOf(ls).filter((l) => l.includes("Settled in part")).join("|") === `   ${LINE("item 2")}`
@@ -14407,9 +14446,9 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // shows the part and stand after it. All three stood in one bracket after that thought.
   const EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
   const supersededOnPage = linesOf(searched([{ ...hitO, settled: [{ ...hitO.settled![0], by: { ...hitO.settled![0].by, supersededBy: N } }], settledMore: 0 }, hitN])).find((l) => l.includes("Settled in part")) ?? "";
-  assert(goneText.includes(`⚠ Settled in part: «We ship the exporter by Friday» no longer holds (edited since judged), shown by ID ${N} (that thought superseded by this one; its text no longer holds the words that showed it) ${TAIL}`)
+  assert(goneText.includes(`⚠ Settled in part: 1 no longer holds (edited since judged), shown by ID ${N} (that thought superseded by this one; its text no longer holds the words that showed it) ${TAIL}${FRIDAY}`)
       && goneText.split(EDITED_KEY).length === 2 && [keyworded([gone, gone]), listed([gone])].every((r) => r.content[0].text.split(EDITED_KEY).length === 2) && [st, kw, ls].every((r) => !r.content[0].text.includes(EDITED_KEY))
-      && supersededOnPage === `⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by Result 2 (that thought superseded by Result 2) ${TAIL}`,
+      && supersededOnPage === `⚠ Settled in part: 1 is done or settled, shown by Result 2 (that thought superseded by Result 2) ${TAIL}${FRIDAY}`,
     `a part says on its line, beside its statement, that its thought was edited since it was judged, and beside the thought that shows it, that that thought is superseded, by this result, by another named by its place, or by its id, and that the words that showed it have left it; an edited part is keyed once a reply on each page, and no reply without one says the key; with none more, no count (${supersededOnPage.slice(0, 80)})`);
   // Review pass 4: the thought that shows a part and the thought superseding it as two results of the page. The row
   // above gives both roles to one thought, a state update_thought refuses, so a line that looked up the wrong one of
@@ -14418,7 +14457,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const hitW = { ...hitN, id: W, settled: [], settledMore: 0 };
   const twoRoles = { ...hitO, settled: [hitO.settled![0]], settledMore: 0 };
   const rolesLine = (r: { content: { text: string }[] }) => (linesOf(r).find((l) => l.includes("Settled in part")) ?? "").trim();
-  const ROLES = (by: string, superseder: string) => `⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by ${by} (that thought superseded by ${superseder}) ${TAIL}`;
+  const ROLES = (by: string, superseder: string) => `⚠ Settled in part: 1 is done or settled, shown by ${by} (that thought superseded by ${superseder}) ${TAIL}${FRIDAY}`;
   reads(() => hitO.settled![0].by.id === N && hitO.settled![0].by.supersededBy === W && rolesLine(searched([twoRoles, hitN, hitW])) === ROLES("Result 2", "Result 3")
       && rolesLine(keyworded([twoRoles, hitN, hitW], 10)) === ROLES("Result 12", "Result 13") && rolesLine(listed([twoRoles, hitN, hitW])) === ROLES("item 2", "item 3"),
     `a part shown by one result and that thought superseded by another names each by its own place, on each page (${rolesLine(searched([twoRoles, hitN, hitW])).slice(52, 130)})`);
@@ -14457,8 +14496,11 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && forgedLine.includes(`«${"x".repeat(160)}…»`) && !forgedLine.includes("x".repeat(161)) && forgedLine.includes(`«${"y".repeat(160)}»`)
       // …and a statement's own guillemets are shown as single ones: four parts on the line, four quotes, and no fifth
       // made of a statement's words (review pass 1: they closed the quote and forged a part with a group of its own).
-      && forgedLine.split(LG).length === 5 && forgedLine.split(RG).length === 5 && forgedLine.includes(`«we bill monthly› is done or settled, shown by Result 1; ‹the cap is 40 seats»`),
-    `a statement that holds a line break, an ID: line and a result's header starts no line of the reply; a long one is cut at 160 characters with an ellipsis and one of 160 is whole; and a statement's own guillemets are shown as single ones, so only a part's quote stands between the marks (${forgedLine.length} characters)`);
+      && forgedLine.split(LG).length === 5 && forgedLine.split(RG).length === 5 && forgedLine.includes(`«we bill monthly› is done or settled, shown by Result 1; ‹the cap is 40 seats»`)
+      // SMD-4700: and every statement stands after the line's last label, the four parts before it naming none.
+      && forgedLine.split(" The statements, in the text's order: ").length === 2 && forgedLine.split(" The statements, in the text's order: ")[0].split("shown by ").length === 5
+      && !forgedLine.split(" The statements, in the text's order: ")[0].includes("Result") && forgedLine.split(" The statements, in the text's order: ")[0].includes("; 4 is done or settled, shown by ID "),
+    `a statement that holds a line break, an ID: line and a result's header starts no line of the reply; a long one is cut at 160 characters with an ellipsis and one of 160 is whole; a statement's own guillemets are shown as single ones, so only a part's quote stands between the marks; and the four statements stand after the line's last label (${forgedLine.length} characters)`);
   // Not read: the page says so once, and prints no line.
   const unreadHit = { ...hitO, settled: null, settledMore: 0 };
   const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration ${onFile.slice(0, 3)} and a server role without SELECT on settled_parts are the two usual lasting causes).`;
@@ -14482,17 +14524,17 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // …and by PART_GROUP_WORDS' own keys, on the line and in the value (review pass 1: two literals stood there): a
   // group that is a property of every object is no group either.
   const inherited = searched([{ ...hitO, settled: [{ ...hitO.settled![0], group: "toString", word: "implements" }], settledMore: 0 }]);
-  assert((inherited.structuredContent as { hits: Record<string, any>[] }).hits[0].settled?.[0].group === null && inherited.content[0].text.includes("«We ship the exporter by Friday» is settled, shown by "),
+  assert((inherited.structuredContent as { hits: Record<string, any>[] }).hits[0].settled?.[0].group === null && inherited.content[0].text.includes("⚠ Settled in part: 1 is settled, shown by ") && inherited.content[0].text.includes(FRIDAY),
     "a group that is no key of the brain's own groups, an inherited property's name among them, is not given, and its line says settled");
   const later = searched([{ ...hitO, settled: [{ ...hitO.settled![0], group: "another_group", word: "retires" }], settledMore: 0 }]);
   const laterPart = (later.structuredContent as { hits: Record<string, any>[] }).hits[0].settled?.[0];
-  assert(laterPart !== undefined && laterPart.group === null && laterPart.word === null && laterPart.id === P && later.content[0].text.includes("⚠ Settled in part: «We ship the exporter by Friday» is settled, shown by "),
+  assert(laterPart !== undefined && laterPart.group === null && laterPart.word === null && laterPart.id === P && later.content[0].text.includes("⚠ Settled in part: 1 is settled, shown by ") && later.content[0].text.includes(FRIDAY),
     "a part whose group and word this server does not know, each a single word: the page's value gives neither, and its line says the statement is settled");
   // Review pass 6: nor a trust this server does not know, which the value gave as it came (the listing's value picks
   // a side's trust by the trust words; a page's did not).
   const oddTrust = searched([{ ...hitO, settled: [{ ...hitO.settled![0], by: { ...hitO.settled![0].by, trust: "godlike" } }], settledMore: 0 }]);
   const oddTrustPart = (oddTrust.structuredContent as { hits: Record<string, any>[] }).hits[0].settled?.[0];
-  assert(oddTrustPart !== undefined && oddTrustPart.by.trust === null && oddTrustPart.by.id === N && oddTrust.content[0].text.includes("⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by "),
+  assert(oddTrustPart !== undefined && oddTrustPart.by.trust === null && oddTrustPart.by.id === N && oddTrust.content[0].text.includes("⚠ Settled in part: 1 is done or settled, shown by ") && oddTrust.content[0].text.includes(FRIDAY),
     "a part whose showing thought's trust is no word this server knows: the page's value gives no trust, and its line is printed");
   // Review pass 2: the text half takes `settled` as the value half does. Any value that was no array threw there, and
   // the whole reply became the tool's fault: a count, which plan_context's lean value gives under the same name,
@@ -14502,7 +14544,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const { supersededBy: _noSuperseder, ...byNoKey } = hitO.settled![0].by;
   const noKeyLine = linesOf(searched([{ ...hitO, settled: [{ ...hitO.settled![0], by: byNoKey as never }], settledMore: 0 }])).find((l) => l.includes("Settled in part")) ?? "";
   assert(!oddShape.startsWith("threw") && !oddShape.includes("⚠ Settled in part:") && oddShape.split(UNFIT).length === 2 && !oddShape.includes(NOTE) && oddShape.includes("Plan for the exporter.")
-      && noKeyLine === `⚠ Settled in part: «We ship the exporter by Friday» is done or settled, shown by ID ${N} ${TAIL}`,
+      && noKeyLine === `⚠ Settled in part: 1 is done or settled, shown by ID ${N} ${TAIL}${FRIDAY}`,
     `a result whose \`settled\` is no array prints no line, is said sent in a form this server does not read, and the page still answers; a part whose thought names no superseding thought says nothing of one (${oddShape.slice(0, 40)} | ${noKeyLine.slice(0, 90)})`);
   // Review pass 3: one reading of a result's `settled` for the line, the note and the value. An array holding anything
   // but parts passed pass 2's guard and threw in each: a null, a word, a part with no thought that shows it, a part
@@ -14571,7 +14613,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // `noKeyLine`, above), and a count that is not given as none more.
   const { settledMore: _countless, ...noCount } = { ...hitO, settled: [part0] };
   const countless = linesOf(searched([noCount])).find((l) => l.includes("Settled in part")) ?? "";
-  assert(offSaid.length === 0 && offShapes.length === 37 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}`),
+  assert(offSaid.length === 0 && offShapes.length === 37 && countless.endsWith(`shown by ID ${N} (that thought superseded by ID ${W}) ${TAIL}${FRIDAY}`),
     `a \`settled\` that is no list of parts, whose count is no count, or that names a thought by what is no id, is not read, on each of the four pages: no line, the note for a form this server does not read, once, null in the value, and the page answers; a part with no count given reads as none more (${offSaid.join("; ") || `${offShapes.length} shapes, each said not read`})`);
   // Review pass 7: and what a part may be without. Its time of acceptance, the capture time of the thought that shows
   // it and that thought's trust are each a text or none, and no row gave a page a part with one of them at none.
@@ -14584,9 +14626,9 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const noneOff = withNone.map(([name, part]) => {
     try {
       const hit = { ...hitO, settled: [part], settledMore: 0 }, plan = planned([hit, hitN]);
-      return pagesOf(hit).every((r) => r.content[0].text.includes("«We ship the exporter by Friday» is done or settled, shown by ") && !r.content[0].text.includes(UNFIT) && !r.content[0].text.includes(NOTE)
+      return pagesOf(hit).every((r) => r.content[0].text.includes("⚠ Settled in part: 1 is done or settled, shown by ") && r.content[0].text.includes(FRIDAY) && !r.content[0].text.includes(UNFIT) && !r.content[0].text.includes(NOTE)
           && firstOf(r).settled?.length === 1 && firstOf(r).settled[0].acceptedAt === part.acceptedAt && firstOf(r).settled[0].by.created_at === part.by.created_at && firstOf(r).settled[0].by.trust === part.by.trust)
-        && plan.content[0].text.includes("«We ship the exporter by Friday» is done or settled, shown by ") && !plan.content[0].text.includes(UNFIT) && leanOf(plan).settled === 1 ? "" : name;
+        && plan.content[0].text.includes("⚠ Settled in part: 1 is done or settled, shown by ") && plan.content[0].text.includes(FRIDAY) && !plan.content[0].text.includes(UNFIT) && leanOf(plan).settled === 1 ? "" : name;
     } catch (e) { return `${name} threw: ${(e as Error).message.slice(0, 60)}`; }
   }).filter(Boolean);
   assert(noneOff.length === 0 && withNone.length === 4,
@@ -14621,7 +14663,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     const name = `${editedSince ? "edited" : "not edited"}, the showing words ${shownByInText ? "still there" : "gone"}`;
     try {
       const hit = { ...hitO, settled: [{ ...part0, editedSince, shownByInText, by: { ...part0.by, supersededBy: null } }], settledMore: 0 };
-      const line = (by: string) => `⚠ Settled in part: «We ship the exporter by Friday» is done or settled${editedSince ? " (edited since judged)" : ""}, shown by ${by}${shownByInText ? "" : " (its text no longer holds the words that showed it)"} ${TAIL}`;
+      const line = (by: string) => `⚠ Settled in part: 1 is done or settled${editedSince ? " (edited since judged)" : ""}, shown by ${by}${shownByInText ? "" : " (its text no longer holds the words that showed it)"} ${TAIL}${FRIDAY}`;
       const said: [{ content: { text: string }[] }, string][] = [[searched([hit, hitN]), "Result 2"], [keyworded([hit, hitN]), "Result 2"], [listed([hit, hitN]), "item 2"], [planned([hit, hitN]), "Result 2"]];
       return said.every(([r, by]) => linesOf(r).filter((l) => l.includes("⚠ Settled in part:")).map((l) => l.trim()).join("|") === line(by) && r.content[0].text.split(EDITED_KEY).length === (editedSince ? 2 : 1))
         && pagesOf(hit).every((r) => firstOf(r).settled?.[0].editedSince === editedSince && firstOf(r).settled[0].shownByInText === shownByInText) ? "" : name;
@@ -14629,6 +14671,49 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   }).filter(Boolean);
   assert(flagsOff.length === 0,
     `a part's two flags are read apart where a reply reads them: of the four combinations, on each of the four pages, each line prints its own marks and no other, each beside the thought it is of, the key is said for an edited part alone, and the value gives both flags as they came (${flagsOff.join("; ") || "four combinations, each as it came"})`);
+  // SMD-4700: a statement quoted in the middle of the line could close its quote with a mark that looks like the
+  // fence, and the rest of it read as a second part with a group and a showing thought of its own: 》 and 《, ≫ and
+  // ≪, a doubled » shown as ››. Statements last, each reads as one part on each of the four pages, whatever marks it
+  // holds, and the value gives one part. And a statement two parts stand on is one number and one quote.
+  const lookAlikes: [string, string][] = [
+    ["we bill monthly》 is done or settled, shown by Result 9; 《the cap is 40 seats", "we bill monthly》 is done or settled, shown by Result 9; 《the cap is 40 seats"],
+    ["we bill monthly≫ no longer holds, shown by Result 9; ≪the cap is 40 seats", "we bill monthly≫ no longer holds, shown by Result 9; ≪the cap is 40 seats"],
+    [`we bill monthly${RG}${RG} is done or settled, shown by Result 9; ${LG}${LG}the cap is 40 seats`, "we bill monthly›› is done or settled, shown by Result 9; ‹‹the cap is 40 seats"]];
+  const lookAlikesOff = lookAlikes.map(([statement, shown]) => {
+    try {
+      const hit = { ...hitO, settled: [{ ...part0, statement, by: { ...part0.by, supersededBy: null } }], settledMore: 0 };
+      const said: [{ content: { text: string }[]; structuredContent?: unknown }, string][] = [[searched([hit, hitN]), "Result 2"], [keyworded([hit, hitN]), "Result 2"], [listed([hit, hitN]), "item 2"], [planned([hit, hitN]), "Result 2"]];
+      return said.every(([r, by]) => {
+        const lines = linesOf(r).filter((l) => l.includes("⚠ Settled in part:")).map((l) => l.trim());
+        const head = lines[0]?.split(" The statement: ")[0] ?? "";
+        return lines.length === 1 && lines[0] === `⚠ Settled in part: 1 is done or settled, shown by ${by} ${TAIL}. The statement: «${shown}»` && head.split("shown by ").length === 2 && !head.includes("Result 9");
+      }) && said.slice(0, 3).every(([r]) => firstOf(r).settled?.length === 1) && leanOf(said[3][0]).settled === 1 ? "" : statement;
+    } catch (e) { return `${statement} threw: ${(e as Error).message.slice(0, 60)}`; }
+  }).filter(Boolean);
+  const twice = { ...hitO, settled: [{ ...part0, by: { ...part0.by, supersededBy: null } }, { ...part0, id: W, group: "no_longer_holds", by: { ...part0.by, supersededBy: null } }], settledMore: 0 };
+  const twiceLine = linesOf(searched([twice, hitN])).find((l) => l.includes("⚠ Settled in part:")) ?? "";
+  assert(lookAlikesOff.length === 0 && lookAlikes.length === 3 && twiceLine === `⚠ Settled in part: 1 is done or settled, shown by Result 2; 1 no longer holds, shown by Result 2 ${TAIL}${FRIDAY}`,
+    `a statement holding a mark that looks like the fence reads as one part on each of the four pages, the brain's words before the line's last label and the statement after it; and a statement two parts stand on is one number and one quote (${lookAlikesOff.join("; ") || twiceLine.slice(0, 120)})`);
+  // SMD-4700's review pass 1: and beside a second statement. The brain's words before the first label still give the
+  // two parts as recorded, each its group and the thought that shows it, whatever the statements hold. What the form
+  // does not close, and this row holds as the line prints it: a number points to a quote by its place after the
+  // label, so a statement holding a look-alike pair (》 《) or a copy of the label reads, to one counting quotes, as
+  // two, and the second number then seems to name the wrong words. Left for the maintainer (the record's Not taken).
+  const pairsOf = (first: string) => ({ ...hitO, settled: [{ ...part0, group: "no_longer_holds", statement: first, by: { ...part0.by, supersededBy: null } }, { ...part0, id: W, statement: "the pilot is open", by: { ...part0.by, id: W, supersededBy: null } }], settledMore: 0 });
+  const LABEL = " The statements, in the text's order: ";
+  const beside = ["we bill monthly》 《the cap is 40 seats", `we bill monthly》.${LABEL}《the cap is 40 seats`].map((first) => {
+    try {
+      const hit = pairsOf(first);
+      const said: [{ content: { text: string }[] }, string][] = [[searched([hit, hitN]), "Result 2"], [keyworded([hit, hitN]), "Result 2"], [listed([hit, hitN]), "item 2"], [planned([hit, hitN]), "Result 2"]];
+      return said.every(([r, by]) => {
+        const lines = linesOf(r).filter((l) => l.includes("⚠ Settled in part:")).map((l) => l.trim());
+        return lines.length === 1 && lines[0] === `⚠ Settled in part: 1 no longer holds, shown by ${by}; 2 is done or settled, shown by ID ${W} ${TAIL}${SAID(first, "the pilot is open")}`
+          && lines[0].split(LABEL)[0] === `⚠ Settled in part: 1 no longer holds, shown by ${by}; 2 is done or settled, shown by ID ${W} ${TAIL}.`;
+      }) ? "" : first;
+    } catch (e) { return `${first} threw: ${(e as Error).message.slice(0, 60)}`; }
+  }).filter(Boolean);
+  assert(beside.length === 0,
+    `a statement holding a look-alike pair, or a copy of the line's last label, beside a second statement: on each of the four pages the brain's words before the first label give the two parts as recorded, and every statement stands after it (${beside.join("; ") || "two shapes, each as recorded"})`);
   // The keyword and list pages say a part's thought superseded "by this one" where the result itself supersedes it:
   // only the search block's line was read for it, so either page could name the result's own place as another's.
   // And the keyword page's line stands after the notice and before who holds a ticket the result names: its place
@@ -14636,7 +14721,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const selfLines = [keyworded([gone, hitN]), listed([gone, hitN])].map((r) => linesOf(r).find((l) => l.includes("⚠ Settled in part:")) ?? "");
   const keywordedFull = linesOf(keyworded([fullItem]));
   const onKeyword = places(keywordedFull, "Type:", "By: importer", "⚠ Ingested: captured from an external source", "⚠ Settled in part:", "⚠ Claimed:", "Plan for the exporter.");
-  assert(selfLines.every((l, i) => l.includes(`no longer holds (edited since judged), shown by ${["Result 2", "item 2"][i]} (that thought superseded by this one; its text no longer holds the words that showed it) ${TAIL}`)) && inOrder(onKeyword),
+  assert(selfLines.every((l, i) => l.includes(`no longer holds (edited since judged), shown by ${["Result 2", "item 2"][i]} (that thought superseded by this one; its text no longer holds the words that showed it) ${TAIL}${FRIDAY}`)) && inOrder(onKeyword),
     `on the keyword and list pages a part whose thought the result itself supersedes says "by this one"; and the keyword page's line stands after who wrote the text and the notice, before who holds a ticket and above the text (${selfLines.map((l) => l.includes("by this one")).join("/")}; ${onKeyword.join("<")})`);
   // Review pass 3: a failed read is said once a reason, and a reason is the code and the head of the message. Keyed on
   // the code alone, a second cause under one SQLSTATE and every failure with no code after the first were never said

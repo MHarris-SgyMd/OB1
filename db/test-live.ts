@@ -386,8 +386,38 @@ if (want("1")) {
   let newPids = [...(await clientPids())].filter((p) => !pidsBefore.has(p));
   for (let i = 0; i < 20 && newPids.length > 0; i++) { await Bun.sleep(100); newPids = [...(await clientPids())].filter((p) => !pidsBefore.has(p)); }
   assert(newPids.length === 0, `…and closes the connection it opened (${newPids.length} backend(s) of its left)`);
-  const none = await sql`SELECT to_regclass('public.thoughts') IS NULL AS absent`;
+  const none = await sql`SELECT to_regclass('public.thoughts') IS NULL AS absent, to_regclass('public.schema_migrations') IS NULL AS ledger`;
   assert(none[0].absent === true, "--dry-run created nothing");
+  // Before SMD-2291 the ledger's CREATE ran under --dry-run too, and left an
+  // empty one on a database that was only inspected.
+  assert(none[0].ledger === true, "…not even the ledger: to_regclass('public.schema_migrations') is still NULL after the dry runs on an empty database (SMD-2291)");
+
+  // A role with USAGE on public and no CREATE — an inspection role — dry-runs
+  // the database it may only read (SMD-2291): before, the ledger's CREATE
+  // refused it, Postgres checking CREATE on the schema before IF NOT EXISTS
+  // looks, so even an adopted brain refused it. In-process on a connection of
+  // its own under SET ROLE, so every privilege is judged as the role's.
+  const NOCREATE = "ob1_live_dry_nocreate";
+  const dropNoCreate = () => sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${NOCREATE}') THEN EXECUTE 'DROP OWNED BY ${NOCREATE}'; EXECUTE 'DROP ROLE ${NOCREATE}'; END IF; END $$`);
+  const asNoCreate = async <T>(fn: (dry: () => Promise<{ code: number; stdout: string; stderr: string }>) => Promise<T>): Promise<T> => {
+    await dropNoCreate();
+    await sql.unsafe(`CREATE ROLE ${NOCREATE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${NOCREATE}`);
+    const as = new SQL({ url: URL_!, max: 1 });
+    try {
+      await as.unsafe(`SET ROLE ${NOCREATE}`);
+      return await fn(() => migrateInProcess({ sql: as, dryRun: true }).catch((e) => ({ code: -1, stdout: "", stderr: `threw: ${(e as Error).message}\n` })));
+    } finally {
+      await as.close();
+      await dropNoCreate();
+    }
+  };
+  await asNoCreate(async (dry) => {
+    const [{ mayCreate }] = (await sql`SELECT has_schema_privilege(${NOCREATE}, 'public', 'CREATE') AS "mayCreate"`) as { mayCreate: boolean }[];
+    const onEmpty = await dry();
+    const [{ ledger }] = (await sql`SELECT to_regclass('public.schema_migrations') IS NULL AS ledger`) as { ledger: boolean }[];
+    assert(mayCreate === false && onEmpty.code === 0 && /would apply \d+, skipped 0/.test(onEmpty.stdout) && ledger === true,
+      `a role with USAGE on public and no CREATE dry-runs the empty database, and leaves no ledger (SMD-2291) (may create: ${mayCreate}, exit ${onEmpty.code}${onEmpty.code === 0 ? "" : `: ${onEmpty.stderr.trim()}`})`);
+  });
 
   const run = await migrate();
   assert(run.code === 0, "apply exits 0");
@@ -405,6 +435,26 @@ if (want("1")) {
   const again = await migrate();
   assert(again.code === 0, "re-run exits 0");
   assert(/applied 0, skipped \d+/.test(again.out), "re-run is a no-op — the ledger holds");
+  // An adopted database (SMD-2291): --dry-run reads the ledger as it did, every
+  // recorded file skipped — the plain no-op's count — and writes no row.
+  const recordedAll = Number(/applied 0, skipped (\d+)/.exec(again.out)?.[1]);
+  const ledgerRows = async () => Number(((await sql`SELECT count(*)::int AS c FROM public.schema_migrations`) as { c: number }[])[0].c);
+  const rowsBeforeDry = await ledgerRows();
+  const dryAdopted = await migrate("--dry-run");
+  assert(dryAdopted.code === 0 && new RegExp(`would apply 0, skipped ${recordedAll}\\b`).test(dryAdopted.out) && (await ledgerRows()) === rowsBeforeDry,
+    `--dry-run on an adopted database skips every recorded file, as the plain no-op does (${recordedAll}), and writes no ledger row (exit ${dryAdopted.code})`);
+  // The inspection role there: refused by name without SELECT on the ledger,
+  // and with it, USAGE and SELECT and no CREATE, the same report.
+  await asNoCreate(async (dry) => {
+    const unread = await dry();
+    await sql.unsafe(`GRANT SELECT ON public.schema_migrations TO ${NOCREATE}`);
+    const read = await dry();
+    assert(unread.code === 2 && unread.stderr.includes(`--dry-run refused: role ${NOCREATE} has no SELECT on public.schema_migrations`) && unread.stderr.includes(`GRANT SELECT ON public.schema_migrations TO ${NOCREATE};`)
+        && /Nothing was changed\./.test(unread.stderr),
+      `a role without SELECT on the ledger is refused by name, naming the GRANT a dry run needs (exit ${unread.code}${unread.code === 2 ? "" : `: ${unread.stderr.trim()}`})`);
+    assert(read.code === 0 && new RegExp(`would apply 0, skipped ${recordedAll}\\b`).test(read.stdout) && (await ledgerRows()) === rowsBeforeDry,
+      `…and with USAGE on public and SELECT on the ledger, no CREATE, it dry-runs the adopted brain: every recorded file skipped (exit ${read.code}${read.code === 0 ? "" : `: ${read.stderr.trim()}`})`);
+  });
   // In-process on a client the caller owns: the same no-op, and the client is
   // still open after — run() closes only a client it opened (SMD-2304).
   const caller = new SQL({ url: URL_, max: 1 });
@@ -421,6 +471,12 @@ if (want("1")) {
     const [last] = (await sql`SELECT name, sha256 FROM schema_migrations WHERE substr(name, 1, 3) ~ '^[0-9]{3}$' ORDER BY name DESC LIMIT 1`) as { name: string; sha256: string }[];
     const [first] = (await sql`SELECT name, sha256 FROM schema_migrations WHERE substr(name, 1, 3) ~ '^[0-9]{3}$' ORDER BY name LIMIT 1`) as { name: string; sha256: string }[];
     await sql`DELETE FROM schema_migrations WHERE name = ${last.name}`;
+    // One file pending on the adopted brain: --dry-run would apply it, skips the recorded rest, and records nothing (SMD-2291).
+    const dryPending = await migrateInProcess({ dryRun: true });
+    const [{ stillPending }] = (await sql`SELECT NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = ${last.name}) AS "stillPending"`) as { stillPending: boolean }[];
+    assert(dryPending.code === 0 && new RegExp(`${last.name.replace(/[.]/g, "\\.")}\\s+would apply`).test(dryPending.stdout)
+        && new RegExp(`would apply 1, skipped ${recordedAll - 1}\\b`).test(dryPending.stdout) && stillPending,
+      `--dry-run with one file pending on an adopted database would apply it and skips the ${recordedAll - 1} recorded, recording nothing (exit ${dryPending.code})`);
     const reapplied = await migrateInProcess({ sql: caller });
     assert(reapplied.code === 0 && new RegExp(`${last.name.replace(/[.]/g, "\\.")}\\s+applied`).test(reapplied.stdout) && (await advisoryHeld()) === 0,
       `a run that applied a file on a caller's client lets the lock go when it returns (exit ${reapplied.code}, ${await advisoryHeld()} advisory lock(s) left)`);
@@ -26442,6 +26498,62 @@ console.log(said + " | env files " + process.env.OB1_ENV_FILES);
   })();
 }
 
+if (want("23h")) {
+  console.log("\n[23h] board-sync hands the egress gate a ticket row's stored metadata as it is when it is no JSON object (SMD-5763): under OB1_EGRESS_POLICY=allow with a deny term and the endpoint not declared local, a ticket and its dated section whose rows hold the metadata the sync wrote are edited with a vector and tags, as before; the same rows, their stored metadata then a JSON string, are edited with no vector and no model call, for the issue's text and for the section's, each edit's audit row recording the gate's rule unreadable-metadata");
+  // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
+  await (async () => {
+    const { store, calls, writer, sync } = syncHarness(16);
+    const holderOf = async (key: string) => (await sql`SELECT thought_id::text AS t FROM thought_sources WHERE system = 'linear' AND identity = ${key}`)[0]?.t as string | undefined;
+    /** A row's text, whether it holds a vector, its metadata's JSON type, and the gate's rules on its newest audit row that records them. */
+    const stateOf = async (id: string) => {
+      const [r] = (await sql`SELECT content, embedding IS NOT NULL AS vec, jsonb_typeof(metadata) AS shape FROM thoughts WHERE id = ${id}::uuid`) as { content: string; vec: boolean; shape: string | null }[];
+      const [e] = (await sql`SELECT actor_context->'egress' AS egress FROM thought_audit WHERE thought_id = ${id}::uuid AND actor_context ? 'egress' ORDER BY seq DESC LIMIT 1`) as { egress: { embeddings?: { rule?: string }; chat?: { rule?: string } } | null }[];
+      return { content: r?.content ?? "", vec: r?.vec === true, shape: r?.shape ?? null, rules: `${e?.egress?.embeddings?.rule ?? "none"}/${e?.egress?.chat?.rule ?? "none"}` };
+    };
+    /** The sync's outcome, or the first line of what it threw: a regression that throws fails its rows, not the section. */
+    const tried = async (issue: LinearIssue) => { try { return await sync(issue); } catch (e) { return (e as Error).message.split("\n")[0]; } };
+    const said = (s: Awaited<ReturnType<typeof tried>>) => (typeof s === "string" ? `threw: ${s}` : `${s.outcome}, noVector ${s.noVector}, ${JSON.stringify(s.derived)}`);
+    const ids: string[] = [];
+    const described = (body: string) => `## Problem\n\nThe plan.\n\n## Update 2026-09-19 (board audit)\n\n${body}`;
+    const issue: LinearIssue = { ...SAMPLE_ISSUE, identifier: "SMD-90070", title: "Unreadable metadata", description: described("Still open."), project: null, labels: { nodes: [] }, updatedAt: "2026-09-22T01:00:00.000Z" };
+    const partKey = linearAdapter.map(issue).derived![0].identity.key;
+    try {
+      // Captured under the harness's policy (off, the endpoints local): the ticket's row and its section's.
+      const s0 = await tried(issue);
+      const head = await holderOf("SMD-90070");
+      const part = await holderOf(partKey);
+      for (const id of [head, part]) if (id) ids.push(id);
+      assert(typeof s0 !== "string" && s0.outcome === "captured" && s0.derived?.captured === 1 && typeof head === "string" && typeof part === "string" && head !== part,
+        `the ticket and its dated section are captured on rows of their own (${said(s0)}; ${head} ${part})`);
+      if (typeof head !== "string" || typeof part !== "string") return;
+      // From here the endpoint is hosted, not declared local, the policy allow, and one deny term names a topic.
+      writer.cfg = resolveEmbedConfig({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "topic:health" });
+      // The usual metadata: both texts move, and both rows are embedded and tagged, as before.
+      const usual: LinearIssue = { ...issue, description: described("Now closed."), updatedAt: "2026-09-22T02:00:00.000Z" };
+      const s1 = await tried(usual);
+      const [h1, p1] = [await stateOf(head), await stateOf(part)];
+      assert(typeof s1 !== "string" && s1.outcome === "updated" && !s1.noVector && s1.derived?.updated === 1 && calls.join(",") === "embed,tags,embed,tags"
+          && h1.content === renderIssue(usual) && h1.vec && h1.rules === "no-deny-term/no-deny-term" && /Now closed/.test(p1.content) && p1.vec && p1.rules === "no-deny-term/no-deny-term",
+        `under allow with OB1_EGRESS_DENY=topic:health, the ticket and its section with the usual metadata are edited with a vector and tags, as before, the rule no-deny-term recorded on each (${said(s1)}; calls ${calls.join(",") || "none"}; ticket vec=${h1.vec} ${h1.rules}; section vec=${p1.vec} ${p1.rules})`);
+      // The stored metadata of both rows a JSON string, as a raw writer can leave it: a double-encoded object naming the denied topic.
+      await sql`UPDATE thoughts SET metadata = to_jsonb(${'{"topics":["health"]}'}::text) WHERE id IN (${head}::uuid, ${part}::uuid)`;
+      const planted = [(await stateOf(head)).shape, (await stateOf(part)).shape].join(",");
+      const unread: LinearIssue = { ...issue, description: described("Closed for good."), updatedAt: "2026-09-22T03:00:00.000Z" };
+      const s2 = await tried(unread);
+      const [h2, p2] = [await stateOf(head), await stateOf(part)];
+      assert(planted === "string,string" && typeof s2 !== "string" && s2.outcome === "updated" && s2.noVector && s2.derived?.updated === 1 && calls.length === 0,
+        `the same rows, their stored metadata a JSON string, are edited with no model call and the ticket's text stored without a vector (metadata ${planted}; ${said(s2)}; calls ${calls.join(",") || "none"})`);
+      assert(h2.content === renderIssue(unread) && !h2.vec && h2.rules === "unreadable-metadata/unreadable-metadata",
+        `…the issue's text: the row holds the new text with no vector, and the edit's audit row records unreadable-metadata for both calls (vec=${h2.vec}; ${h2.rules}; moved ${h2.content === renderIssue(unread)})`);
+      assert(/Closed for good/.test(p2.content) && !p2.vec && p2.rules === "unreadable-metadata/unreadable-metadata",
+        `…and the section's text: its row holds the new text with no vector, and the edit's audit row records unreadable-metadata for both calls (vec=${p2.vec}; ${p2.rules}; moved ${/Closed for good/.test(p2.content)})`);
+    } finally {
+      await store.close();
+      for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    }
+  })();
+}
+
 if (want("24")) {
   console.log("\n[24] resolve_agent under a held key row: a recently used key answers without waiting, a stale one waits, and a revocation or a delete that commits during the wait is what the lookup answers (migration 054, SMD-2090)");
   type R = { ok: boolean; error?: string; agent_id?: string; created?: boolean; rotated?: boolean };
@@ -40916,8 +41028,9 @@ if (want("50")) {
       await sql`CREATE TABLE entities (id bigserial PRIMARY KEY, canonical_name text NOT NULL)`;
       madeEntities = true;
       await sql`INSERT INTO entities (canonical_name) VALUES ('Ada'), ('Bob'), ('Graphs')`;
-      // Every table the runs below write: the core's four and the companion made above.
-      const PRESENT = BACKUP_TABLES.filter((t) => !t.optional || t.name === "entities");
+      // Every table the runs below write: the core's four, the companion made above, and thought_upstreams (190, its
+      // filter 191's: SMD-3895 PR 3), empty here once the thoughts are gone.
+      const PRESENT = BACKUP_TABLES.filter((t) => !t.optional || t.name === "entities" || t.name === "thought_upstreams");
       // A view under a companion's name — another tool's — is passed over, named, not read.
       await sql`CREATE VIEW edges AS SELECT 1 AS x`;
       madeEdgesView = true;
@@ -40949,11 +41062,12 @@ if (want("50")) {
       assert(cli.code === 0 && /^Brain backup — \d{4}-\d\d-\d\d, database [^,]+, to /m.test(cli.stdout) && /thoughts: 1001 row\(s\)/.test(cli.stdout) && /ob1_entity_edges: 12 row\(s\)/.test(cli.stdout) && /entities: 3 row\(s\)/.test(cli.stdout)
              && /^  edges: not exported — a view \(public\.edges\) stands under the name$/m.test(cli.stdout)
              && /^  ingestion_jobs: not exported — a table of another shape \(public\.ingestion_jobs, primary key none, not \(id\)\) stands under the name$/m.test(cli.stdout)
-             && /Done: 5 table\(s\) from one snapshot, in .*\. Not on this brain: ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(cli.stdout) && cliFiles.every(exact)
+             && /Done: 6 table\(s\) from one snapshot, in .*\. Not on this brain: ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(cli.stdout) && cliFiles.every(exact)
+             && /^  thought_upstreams: 0 row\(s\)$/m.test(cli.stdout)
              && /^Total\s+1024\s+\d+(\.\d)? (B|KB|MB)$/m.test(cli.stdout) && !/An earlier run's file/.test(cli.stdout)
              && !cli.out.includes(URL_) && (password === "" || !cli.out.includes(`:${password}@`))
              && listed === PRESENT.map((t) => `${t.name}-${date}.json`).sort().join(" ") && modeOf(cliDir) === "700" && PRESENT.every((t) => modeOf(join(cliDir, `${t.name}-${date}.json`)) === "600"),
-        `bun db/backup.ts, DATABASE_URL alone: exit 0, the core's four files and the companion's, each the table's rows once and read back unchanged, 1,001 thoughts over 11 pages of 100, the summary's total 1,024 rows, no earlier run's file named, the absent companion named, the view under edges' name and the keyless table under ingestion_jobs' passed over, the directory 0700 and the files 0600, the URL never printed (exit ${cli.code}: ${cliFiles.map(brief).join("; ")}; ${listed}; ${cli.stderr.split("\n")[0]})`);
+        `bun db/backup.ts, DATABASE_URL alone: exit 0, the core's four files, the companion's and thought_upstreams' (none left out, so no count of them said), each the table's rows once and read back unchanged, 1,001 thoughts over 11 pages of 100, the summary's total 1,024 rows, no earlier run's file named, the absent companion named, the view under edges' name and the keyless table under ingestion_jobs' passed over, the directory 0700 and the files 0600, the URL never printed (exit ${cli.code}: ${cliFiles.map(brief).join("; ")}; ${listed}; ${cli.stderr.split("\n")[0]})`);
       assert(/"created_at": "2026-01-0[12]T\d\d:\d4:05\.123456[+-]\d\d:\d\d"/.test(cliFiles[0]?.text ?? "") && cliFiles[0]?.text.includes('"n": 1.10') === true && /"embedding": "\[0\.12345679,/.test(cliFiles[0]?.text ?? ""),
         `…the rows are Postgres's JSON: the timestamp keeps its microseconds, the numeric its trailing zero, the vector its text (${/"created_at": "2026-01-02[^"]*"/.exec(cliFiles[0]?.text ?? "")?.[0] ?? "no precise row"})`);
 
@@ -41055,11 +41169,52 @@ if (want("50")) {
         madeEntities = false;
         const bareLines: string[] = [];
         const bare = await runBackup({ sql, out: join(scratch, "bare"), date: "2026-01-09", writer: { out: (l) => bareLines.push(l), err: (l) => bareLines.push(l) } });
-        assert(bare === 0 && /Done: 4 table\(s\) from one snapshot, in .*\. Not on this brain: entities, ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(bareLines.join("\n")),
-          `…a brain without the companion table: the core's four exported, entities named absent (exit ${bare}: ${bareLines.find((l) => /^Done|FAILED/.test(l)) ?? bareLines[0]})`);
+        assert(bare === 0 && /Done: 5 table\(s\) from one snapshot, in .*\. Not on this brain: entities, ingestion_items\. Passed over, another relation under the name: edges, ingestion_jobs\./.test(bareLines.join("\n")),
+          `…a brain without the companion table: the core's four exported, and thought_upstreams, entities named absent (exit ${bare}: ${bareLines.find((l) => /^Done|FAILED/.test(l)) ?? bareLines[0]})`);
         await sql`CREATE TABLE entities (id bigserial PRIMARY KEY, canonical_name text NOT NULL)`;
         madeEntities = true;
         await sql`INSERT INTO entities (canonical_name) VALUES ('Ada'), ('Bob'), ('Graphs')`;
+      }
+
+      // thought_upstreams (SMD-3895 PR 3, the maintainer, 2026-12-30): a key's import entry naming a source whose holder
+      // was forgotten is left out of the file, counted and said, a url entry beside it kept; a brain without 191's
+      // filter passes the table over, named.
+      {
+        const made = async (c: string) => ((await sql`SELECT (upsert_thought(${c}::text, '{}'::jsonb))->>'id' AS id`)[0] as { id: string }).id;
+        const f = await made("[50] up: an imported note later forgotten"), g = await made("[50] up: a note naming that import");
+        await sql`SELECT record_thought_source(${f}::uuid, 'markdown', '[50]/f.md', 'canon F', 'text/markdown')`;
+        await sql.begin(async (tx) => {
+          await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "[50] key" })}, true)`;
+          await tx`SELECT record_thought_upstreams(${g}::uuid, (${JSON.stringify([{ kind: "import", ref: "markdown:[50]/f.md" }, { kind: "url", ref: "https://example.com/[50]" }, { kind: "url", ref: "https://example.com/[50]/b" }])}::text)::jsonb)`;
+        });
+        await sql`SELECT forget_thought(${f}::uuid, (${JSON.stringify({ name: "[50] op", scope: "write" })}::text)::jsonb)`;
+        const upDir = join(scratch, "upstreams");
+        const upLines: string[] = [];
+        const upRun = await runBackup({ sql, out: upDir, date: "2026-01-10", writer: { out: (l) => upLines.push(l), err: (l) => upLines.push(l) } });
+        // One row a page: the filter holds across the pages, each row once (review pass 5: every export fitted one page).
+        const upPagedLines: string[] = [];
+        const upPaged = await runBackup({ sql, out: join(scratch, "upstreams-paged"), date: "2026-01-10", pageSize: 1, writer: { out: (l) => upPagedLines.push(l), err: (l) => upPagedLines.push(l) } });
+        const upPagedFile = existsSync(join(scratch, "upstreams-paged", "thought_upstreams-2026-01-10.json")) ? readFileSync(join(scratch, "upstreams-paged", "thought_upstreams-2026-01-10.json"), "utf8") : "no file";
+        const upFile = existsSync(join(upDir, "thought_upstreams-2026-01-10.json")) ? readFileSync(join(upDir, "thought_upstreams-2026-01-10.json"), "utf8") : "no file";
+        const upRows = (() => { try { return JSON.parse(upFile) as { kind: string; ref: string }[]; } catch { return []; } })();
+        const [{ inTable }] = (await sql`SELECT count(*)::int AS "inTable" FROM thought_upstreams WHERE thought_id = ${g}::uuid`) as { inTable: number }[];
+        // Two kept and one left out, so a count that swapped the two would not pass (review pass 2).
+        assert(upRun === 0 && inTable === 3 && upRows.length === 2 && upRows.every((r) => r.kind === "url") && !upFile.includes("[50]/f.md")
+               && upPaged === 0 && upPagedFile === upFile && upPagedLines.includes("  thought_upstreams: 2 row(s), 1 left out (import entries naming a forgotten source)")
+               && upLines.includes("  thought_upstreams: 2 row(s), 1 left out (import entries naming a forgotten source)"),
+          `…thought_upstreams: an import entry naming a forgotten source is left out of the file, counted and said, the two urls beside it kept (exit ${upRun}: ${upRows.length} row(s) of ${inTable}; ${upLines.find((l) => /thought_upstreams/.test(l)) ?? "no line"})`);
+        await sql`ALTER FUNCTION ob1_upstream_forgotten_ref(text) RENAME TO ob1_upstream_forgotten_ref_away50`;
+        const noFilterLines: string[] = [];
+        let noFilter = -1;
+        try {
+          noFilter = await runBackup({ sql, out: join(scratch, "upstreams-nofilter"), date: "2026-01-11", writer: { out: (l) => noFilterLines.push(l), err: (l) => noFilterLines.push(l) } });
+        } finally {
+          await sql`ALTER FUNCTION ob1_upstream_forgotten_ref_away50(text) RENAME TO ob1_upstream_forgotten_ref`;
+        }
+        assert(noFilter === 0 && noFilterLines.includes("  thought_upstreams: not exported — its filter needs ob1_upstream_forgotten_ref(text), which this brain lacks (migration 191 adds it)")
+               && /Passed over, no filter on this brain: thought_upstreams\./.test(noFilterLines.join("\n")) && !existsSync(join(scratch, "upstreams-nofilter", "thought_upstreams-2026-01-11.json")),
+          `…a brain with thought_upstreams and not 191's filter: the table passed over, named, no file (exit ${noFilter}: ${noFilterLines.find((l) => /thought_upstreams/.test(l)) ?? "no line"})`);
+        await sql`DELETE FROM thoughts WHERE id = ${g}::uuid`;
       }
 
       // A table the role may not read: exit 1 naming it, nothing written, the date's earlier file untouched; with SELECT
@@ -41073,13 +41228,14 @@ if (want("50")) {
         skip("…SELECT on the tables is enough", why);
       } else {
         await dropProbe();
-        await sql.unsafe(`CREATE ROLE ${PROBE_ROLE} LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO ${PROBE_ROLE}; GRANT SELECT ON thoughts TO ${PROBE_ROLE}`);
+        // thought_upstreams and its filter's tables granted first, so the lock is what refuses (SMD-3895 PR 3).
+        await sql.unsafe(`CREATE ROLE ${PROBE_ROLE} LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO ${PROBE_ROLE}; GRANT SELECT ON thoughts, thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}`);
         const deniedDir = join(scratch, "denied");
         mkdirSync(deniedDir);
         const earlier = join(deniedDir, `thoughts-${date}.json`);
         writeFileSync(earlier, "[\"an earlier backup\"]\n");
         const denied = await backup(deniedDir, { DATABASE_URL: probeUrl });
-        assert(denied.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities: 42501 permission denied for table ob1_entities\. No file was renamed into place, and this run's own files are removed\./.test(denied.stderr)
+        assert(denied.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources: 42501 permission denied for table ob1_entities\. No file was renamed into place, and this run's own files are removed\./.test(denied.stderr)
                && existsSync(earlier) && readFileSync(earlier, "utf8") === "[\"an earlier backup\"]\n" && readdirSync(deniedDir).join(" ") === `thoughts-${date}.json`,
           `…a role with SELECT on thoughts alone: exit 1 at the lock, naming 42501 on ob1_entities, no file made, the date's earlier thoughts file as it was (exit ${denied.code}: ${denied.stderr.split("\n")[0]}; ${readdirSync(deniedDir).join(" ")})`);
         // Into a directory not there yet: the lock fails first, so none is made.
@@ -41087,7 +41243,26 @@ if (want("50")) {
         const deniedFresh = await backup(freshDir, { DATABASE_URL: probeUrl });
         assert(deniedFresh.code === 1 && !existsSync(freshDir),
           `…the same refusal into a directory not there yet: none made (exit ${deniedFresh.code}: ${existsSync(freshDir) ? "made" : "not made"})`);
-        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities TO ${PROBE_ROLE}`);
+        // The core granted and thought_forgotten taken away: thought_upstreams' filter reads it as the caller, so the run
+        // fails before it locks or writes, naming the whole grant (SMD-3895 PR 3, the maintainer, 2026-12-31).
+        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities TO ${PROBE_ROLE}; REVOKE SELECT ON thought_forgotten FROM ${PROBE_ROLE}`);
+        const shortDir = join(scratch, "denied-upstreams");
+        const short = await backup(shortDir, { DATABASE_URL: probeUrl });
+        assert(short.code === 1 && short.stderr.includes(`backup FAILED — thought_upstreams: the role ${PROBE_ROLE} cannot read thought_forgotten, which exporting it needs — GRANT SELECT ON thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}; a backup without the table is not whole.`)
+               && !existsSync(shortDir),
+          `…a role short of thought_upstreams' filter: exit 1 before any lock or file, naming the whole grant (exit ${short.code}: ${short.stderr.split("\n")[0]})`);
+        // A role whose name needs quoting is named quoted, so the printed GRANT runs as printed (review pass 3).
+        const QUOTED_ROLE = "OB1-Live-Probe";
+        await sql.unsafe(`DROP ROLE IF EXISTS "${QUOTED_ROLE}"; CREATE ROLE "${QUOTED_ROLE}" LOGIN PASSWORD 'ob1probe'; GRANT USAGE ON SCHEMA public TO "${QUOTED_ROLE}"; GRANT SELECT ON thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities TO "${QUOTED_ROLE}"`);
+        let quoted = { code: -1, stderr: "" } as { code: number; stderr: string };
+        try {
+          quoted = await backup(join(scratch, "denied-quoted"), { DATABASE_URL: URL_.replace(/\/\/[^@]*@/, `//${QUOTED_ROLE}:ob1probe@`) });
+        } finally {
+          await sql.unsafe(`DROP OWNED BY "${QUOTED_ROLE}"; DROP ROLE "${QUOTED_ROLE}"`);
+        }
+        assert(quoted.code === 1 && quoted.stderr.includes(`GRANT SELECT ON thought_upstreams, thought_forgotten, thought_sources TO "${QUOTED_ROLE}";`),
+          `…a role whose name needs quoting is named quoted in the GRANT (exit ${quoted.code}: ${quoted.stderr.split("\n")[0]?.slice(0, 200)})`);
+        await sql.unsafe(`GRANT SELECT ON thought_forgotten TO ${PROBE_ROLE}`);
         const granted = await backup(deniedDir, { DATABASE_URL: probeUrl });
         const grantedFiles = await Promise.all(PRESENT.map((t) => held(deniedDir, t.name, date)));
         assert(granted.code === 0 && grantedFiles.every(exact),
@@ -41152,7 +41327,7 @@ if (want("50")) {
       };
       try {
         const bound = await lockedRun("thoughts", 15_000, () => backup(join(scratch, "bound"), { DATABASE_URL: URL_ }, "--statement-timeout", "1"));
-        assert(bound.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities: 57014 canceling statement due to statement timeout/.test(bound.stderr) && bound.ms < 5_000,
+        assert(bound.code === 1 && /backup FAILED — locking thoughts, ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources: 57014 canceling statement due to statement timeout/.test(bound.stderr) && bound.ms < 5_000,
           `…--statement-timeout 1 with thoughts held by another session: exit 1, the lock statement's 57014 in ${bound.ms} ms, not the hold's 15 s (exit ${bound.code}: ${bound.stderr.split("\n")[0]})`);
 
         // A SIGTERM while the run waits on its lock: exit 143, and its statement ended on the server — the connection

@@ -19,7 +19,7 @@ export type ThoughtDependentsResult = { dependents: SupportDependent[]; truncate
 export type ThoughtDependentsCode = never;
 
 export async function thoughtSupport(ctx: Ctx, _principal: Principal, input: Input<"thought_support">): Promise<Outcome<ThoughtSupportResult, ThoughtSupportCode>> {
-  return ok(await (await ctx.store()).supportOf(input.id.trim().toLowerCase()));
+  return ok(await (await ctx.store()).supportOf(input.id.trim().toLowerCase(), { provenance: true }));
 }
 
 export async function thoughtDependents(ctx: Ctx, _principal: Principal, input: Input<"thought_dependents">): Promise<Outcome<ThoughtDependentsResult, ThoughtDependentsCode>> {
