@@ -84,8 +84,17 @@ waits for nothing else to stop. Before it, two runs at once raced on the
 ledger's rows and the catalog's, and one failed at once on a duplicate key.
 What a run reads to decide on a write before it holds the lock, it reads again
 once it takes it, as another run may have made that write and let the lock go
-meanwhile. A `--dry-run` on an empty database still makes the empty ledger
-table, as it always has, and takes no lock: it applies nothing. Where 096 cannot
+meanwhile. A `--dry-run` takes no lock and writes nothing, the ledger
+included (SMD-2291): where there is no `schema_migrations` it takes every
+migration as pending and makes none, so a dry run against a database you are
+only inspecting leaves it as it was. It needs no `CREATE`. It needs `USAGE` on
+`public` and `SELECT` on the ledger where there is one, and a role without
+either is refused by name; `TEMP` on the database where 021 is pending (an
+empty database included), reported as the run's own refusal with its `GRANT`;
+and, for a plugin `OB1_PLUGINS` names, `SELECT` on `plugin_migrations` where
+there is one, which is not checked first, so a role without it fails on the
+read. What else it runs is the session's own — `SET lock_timeout`
+and its `search_path` — and goes with the connection. Where 096 cannot
 take PUBLIC's grant on `pg_stat_statements` back (this role does not own the
 views), each run tries again, and so takes the lock, warning or noting each time
 until the owner applies the file.
@@ -401,7 +410,7 @@ guards against the accident (`plugins/README.md`).
 `./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and ninety (190) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and ninety-one (191) migrations applied, and
 `\d thoughts` shows thirteen columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -442,7 +451,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011, 188 SMD-3895, 189 SMD-5728, 190 SMD-3895).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011, 188 SMD-3895, 189 SMD-5728, 190 SMD-3895, 191 SMD-3895).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -462,7 +471,9 @@ that writes its version as the last file of the range it freezes: 048 writes
 `2.0.0`, the eleventh (`104..121`), the first plain version (SMD-3317), and 146 writes
 `2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`), and 178 writes `2.4.0`, the fifteenth (`169..178`), and 186 writes `2.5.0`, the sixteenth (`179..186`). `preflight` prints the
 value beside the ledger's highest migration and warns when a server is older than
-the brain, or a brain has run past its version's range. Both are introduced by a
+the brain, or a brain has run past its version's range and the server's own tree;
+past the range within the tree, between cuts, it names the unreleased tail and is
+ok (SMD-2070). Both are introduced by a
 fragment or a cut rather than a hand-numbered change, so they are named here by
 their ticket (MAINTAINING.md's "Versioning" and "Cutting a release", SMD-1804, SMD-1860).
 
@@ -2894,13 +2905,47 @@ which the import path replaces when the source next moves. An
 `observed_at` is a day (its UTC midnight) or a time with its zone.
 `capture_thought` and `update_thought` take `upstreams` (at most 20),
 written after the thought in a write of their own as a support record is; a capture-only key may not name a `thought` or an `import` entry
-(`REFUSED_UPSTREAMS_SCOPE`). The derivation read and the backup are SMD-3895's
-PR 3. The support group gains SELECT, INSERT and UPDATE on the table and
+(`REFUSED_UPSTREAMS_SCOPE`). The derivation read and the backup are 191's.
+The support group gains SELECT, INSERT and UPDATE on the table and
 SELECT on `thought_sources`, the structure group the table's three, carried
 to the roles holding each; preflight's `upstreams` row checks the functions,
 the table and the grants. Needs 008, 053, 117, 139 and 173, refusing by name without
 them; a re-apply keeps the rows and re-creates none an operator closed. test-schema [172],
 test-rest-sql [54].
+
+Migration 191 is the derivation read (SMD-3895 PR 3): a summary's sources
+say how they were obtained, by being read, never copied into the summary.
+`thought_provenance(ids)` gives, for each standing thought among the ids, its
+acquisition — the one its newest audit event declared (188) since its latest
+capture or delete (an id captured again starts a new life, 055), when, and
+`text_changed_since`, true when its text now differs, by fingerprint, from the
+text it was declared on (an edit of white space or letter case alone is none,
+and a text put back reads unchanged; two fingerprints a thought, however many
+edits follow), so the word may describe an earlier text — and its open upstream entries and those closed `unavailable`,
+marked, the first 20 and a count of the rest. A role that cannot read
+`thought_upstreams` (or either of `thought_sources` and `thought_forgotten`,
+which the marks read) gets no entries (`upstreams_read` false), and one that cannot read
+`thought_audit` no acquisitions (`acquisition_read` false), not a refusal. At
+most the first 1000 standing thoughts asked are read, `more_thoughts` counting
+the rest (a `derived_from` names any number). The server reads it in the statement that reads `support_of` (the
+record's sources) or `thought_impact` (its page's thought rows), so
+`thought_support` and `thought_impact` answer with a `provenance` map of one
+snapshot; on a brain before 191 they answer with it null. The acquisition is
+read through `ob1_thought_acquisition`. `ob1_upstream_forgotten_ref(ref)` says
+whether an import ref names a source a forget recorded (139's ledger keeps its
+system and identity hash) that no `thought_sources` row holds again:
+`backup.ts` leaves those rows out of its `thought_upstreams` file, since
+SMD-5766 removes them from the brain later. It splits the ref at its first
+colon and reads the ledger through a new index on its identity hash, so the
+filter is an index probe a row. Every function runs as its caller (the
+maintainer, 2026-12-31): as their owner, the helpers let any role test a
+guessed identity against the ledger, which 139 hashes for that reason. The
+server's role reads `thought_audit` through the capture group; the backup's
+role needs SELECT on `thought_forgotten` and `thought_sources`. No row or
+grant changes; preflight's `derivation read` row checks the three functions,
+naming what a missing one costs, and warns where the role cannot read
+`thought_audit`. Needs 050, 053, 139, 188 and 190,
+refusing by name without them. test-schema [173].
 
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
 runs: `docs/brain-coordinator.md`). A run is one call of a plugin operation,
@@ -8535,7 +8580,15 @@ provider answering clears it, and so does a period's end. A follower's own row
 the `workers` row and the follower's own pass row (`consolidate pass`,
 `re-embed pass`, `retag pass`) say it. A follower's start wait stays unsaid:
 its row does not exist until its
-first pass begins. Since SMD-4254 the sleep's row carries, beside
+first pass begins. Since SMD-5704 a row carries `answered`, by pass: the
+time that pass's provider last answered a probe and refused nothing — at
+a start whose first probe it answered, or as a wait ended on its answer.
+A follower's own row marks its own name as it is made, which is once its
+start's probe was answered. A wait a stop, a wake or a set-down ended
+marks nothing, and neither does an answer that refuses the request; an
+ended row keeps the mark. The coordinator's outage notice reads it, by
+whether it changed, to know a pass that waited is back
+(`db/outage-notice.ts`). Since SMD-4254 the sleep's row carries, beside
 `waitingMidPass` naming `reembed`, `reembedWait` while the scheduler leaves
 re-embed waiting on an outage that made a thought a suspect: `since`, the
 wait's start, on the database's clock as the row's other times are;
@@ -8716,7 +8769,17 @@ The brain's `thoughts` and its entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`) as one JSON array per table, and the
 companion tables `entities`, `edges`, `ingestion_jobs` and `ingestion_items`
 when the brain has them as tables with their schema's key (another relation
-under the name is named and passed over), read in one REPEATABLE READ, READ
+under the name is named and passed over), and `thought_upstreams` (190) when
+the brain has it and 191's `ob1_upstream_forgotten_ref`, less every import
+entry naming a source a forget recorded that no source row holds again (the
+filter is in the page query and the count, and the run says how many it left
+out; without 191 (a brain at 190, until its next upgrade) the table is passed
+over, named, exit 0; the filter runs as the
+caller, so the role needs SELECT on `thought_forgotten` and `thought_sources`
+too, locked with the rest, and a role short of any of the three fails the run
+before it writes anything, naming the whole GRANT; an entry in other letter case, of another kind, or naming a source deleted
+before its forget is kept; an entry's `verified` in the file is the brain's
+reading then, no proof: there is no restore), read in one REPEATABLE READ, READ
 ONLY transaction whose first statement locks every table it reads (ACCESS
 SHARE, before the snapshot, as pg_dump does), so the files agree and no
 TRUNCATE or rename lands under the run. Each row is Postgres's own
@@ -8739,7 +8802,7 @@ and at the migrator's 10 s lock timeout the upgrade fails (run it again once the
 backup is done); pg_dump does the same. A companion's file an earlier run wrote the same date, when this
 run did not write one, stays and is named. The session's `client_connection_check_interval` (10 s, where the
 server's platform has it) ends a stopped run's statement on the server. SELECT
-on the tables is enough. A page is held in memory whole, and the snapshot holds
+on the tables is enough (and, for `thought_upstreams`' filter, on `thought_forgotten` and `thought_sources`). A page is held in memory whole, and the snapshot holds
 back vacuum's horizon for the run's length, as pg_dump's does.
 
 It is the `db/` home of `recipes/brain-backup`'s export (SMD-2144), which
@@ -11066,7 +11129,8 @@ OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # [10h]; extractb ha
 bun test-cli.ts                             # every script's flags through cli.ts — no database
 bun test-connect.ts                         # every script's connection through connect.ts — no database
 bun test-coordinator.ts                     # the coordinator's passes, each one's settings and command line — no database; as root, its planted /proc check
-bun test-engines.ts                         # the engines (migrate.ts, extract-entities.ts, consolidate.ts, reembed.ts, sleep.ts, rebuild.ts) import with no side effect, refuse through run(), and the claim workers' loop and its reading of a failed call (claim-loop.ts's claimWorker and thoughtFault, SMD-4308) over stand-ins for the database and the engine — no database
+bun test-dispatch.ts                        # the coordinator's dispatch (SMD-5504): the request's shape, the declarations' and workflow files' read, and the listener against a stand-in n8n and REST core — no database
+bun test-engines.ts                         # the engines (migrate.ts, extract-entities.ts, consolidate.ts, reembed.ts, retag.ts, rebuild.ts, sleep.ts) import with no side effect, refuse through run(), and the claim workers' loop and its reading of a failed call (claim-loop.ts's claimWorker and thoughtFault, SMD-4308) over stand-ins for the database and the engine — no database
 bun test-worker-bootstrap.ts                # every claim worker's egress and identity bootstrap, and the outage rules and probe, through worker-bootstrap.ts — no database
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database

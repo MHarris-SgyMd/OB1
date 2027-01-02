@@ -162,14 +162,16 @@ export function releaseFacts(input: FactsInput): { problems: string[]; facts: Fa
   // The row preflight prints for the brain this release's migrator wrote — the
   // job greps the server's log for it. On a tag the ledger ends where the
   // release's range does, the OK row; in a rehearsal on a tree where migrations
-  // have landed since the last cut, preflight's WARN row (the brain past its
-  // version's range) is the truthful one and is what is expected (caught: a
-  // cold read of the first cut, before any post-1.0.0 migration existed).
+  // have landed since the last cut, the brain is past its version's range
+  // (caught: a cold read of the first cut, before any post-1.0.0 migration
+  // existed) but not past the tree the server was built from, so preflight's
+  // OK row names the unreleased tail (SMD-2070).
   // Anchored on both sides so 1.0.0 does not match 1.0.0-rc.
   const releasedHi = highestReleasedMigration(input.releases);
   const escaped = version.replace(/[.+]/g, "\\$&");
+  const tail = hi === releasedHi + 1 ? pad3(hi) : `${pad3(releasedHi + 1)}–${pad3(hi)}`;
   const preflightRow = input.mode === "rehearsal" && releasedHi > 0 && hi > releasedHi
-    ? `schema version +the brain reports ${escaped} but its ledger reaches migration ${pad3(hi)}, past that release's range`
+    ? `schema version +${escaped} \\+ ${tail} unreleased · highest migration ${pad3(hi)} — this server's tree carries`
     : `schema version +${escaped} · highest migration ${pad3(range[1])}\\b`;
 
   const core = coreOf(version);
@@ -506,7 +508,11 @@ function selfCheck(): number {
   ok(releaseFacts({ ...base, mode: "rehearsal", composeFiles: { "compose.yaml": "services: {}\n" } }).problems.length === 1, "a rehearsal still wants the Ollama pin");
   ok(releaseFacts({ ...base, composeFiles: { "compose.yaml": composeGood, "compose.other.yaml": composeGood, "compose.host-ports.yaml": "services:\n  postgres:\n    ports: []\n" } }).problems.length === 0, "a second file with the same pin, and one naming no Ollama, are fine");
   const past = releaseFacts({ ...base, mode: "rehearsal", tag: undefined, migrationNumbers: Array.from({ length: 50 }, (_, i) => i + 1) });
-  ok(past.problems.length === 0 && new RegExp(past.facts.preflight_row).test("  !  schema version            the brain reports 1.0.0+upstream.9543c29 but its ledger reaches migration 050, past that release's range (…048) — migrations applied beyond the version it names"), "a rehearsal on a tree two migrations past the last release expects preflight's WARN row, not the OK row (caught: cold read)");
+  ok(past.problems.length === 0 && new RegExp(past.facts.preflight_row).test("  ✓  schema version            1.0.0+upstream.9543c29 + 049–050 unreleased · highest migration 050 — this server's tree carries them")
+    && !new RegExp(past.facts.preflight_row).test("  !  schema version            the brain reports 1.0.0+upstream.9543c29 but its ledger reaches migration 050, past this server's tree (048) and that release's range (…048) — migrations applied beyond the version it names"),
+    "a rehearsal on a tree two migrations past the last release expects preflight's OK row naming the unreleased tail, not the warning (caught: cold read; SMD-2070)");
+  const pastOne = releaseFacts({ ...base, mode: "rehearsal", tag: undefined, migrationNumbers: Array.from({ length: 49 }, (_, i) => i + 1) });
+  ok(new RegExp(pastOne.facts.preflight_row).test("  ✓  schema version            1.0.0+upstream.9543c29 + 049 unreleased · highest migration 049 — this server's tree carries it"), "…and one migration past names it alone");
   ok(good.facts.assets === "deploy/compose.yaml=compose.yaml deploy/compose.release.yaml=compose.release.yaml deploy/.env.example=env.example deploy/compose.api-public.yaml=compose.api-public.yaml deploy/compose.hooks-public.yaml=compose.hooks-public.yaml deploy/compose.grafana-port.yaml=compose.grafana-port.yaml deploy/compose.grafana-public.yaml=compose.grafana-public.yaml" && good.facts.yield_asset === "mechanism-yield.txt" && good.facts.head === "abcdef12", "the asset list, the yield name and the tag commit are facts");
 
   const overlay = renderComposeOverlay({ version: release.version, tag: "v1.0.0", rendered: "2026-09-30", images: { server: { ref: "ghcr.io/x/ob1-server:1.0.0", digest: "sha256:aa" }, migrate: { ref: "ghcr.io/x/ob1-migrate:1.0.0", digest: "sha256:bb" } }, ollamaImage: "ollama/ollama:0.34.3", ollamaDigest: "sha256:cc" });

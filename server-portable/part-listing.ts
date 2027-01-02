@@ -4,7 +4,7 @@
 
 import type { SQL } from "bun";
 import { isoTimestamp, isoTimestampOrNull, ListCursorRefused, timeCastFailed, type ListedReviewer } from "./store.ts";
-import { visibleIn } from "./one-line.ts";
+import { visibleIn, type QuoteIn } from "./one-line.ts";
 
 /** The statuses a settled part's row can have (151's CHECK). */
 export const PART_STATUSES = ["pending", "accepted", "rejected", "stale"] as const;
@@ -40,9 +40,10 @@ export const PART_CONTEXT = 120;
  * not moved and has none, the first place of the characters (review pass 5: this said "its first place" of every
  * text). Null where the text holds them only as the fold reads them, only inside a longer word once it has moved,
  * or not at all. `moreBefore` and `moreAfter`: the text goes on beyond that context; false where the context reaches the
- * text's edge, and where there is none.
+ * text's edge, and where there is none. The shape is one-line.ts's QuoteIn, which makes a quote's pieces for the
+ * listing's block and the settled parts page (SMD-4787: that file typed a copy of it).
  */
-export type PartQuote = { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean };
+export type PartQuote = QuoteIn;
 
 /**
  * One thought of a part's pair as it is now: `head` its first 200 characters and `headMore` whether its text goes on
