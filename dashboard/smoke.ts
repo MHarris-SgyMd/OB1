@@ -92,7 +92,8 @@
  *     its pool's own form, and a read key is offered neither and refused both:
  *     CI plants a failed row and a stale lease for it. On the proposals page (PR 4) the
  *     write key rejects the proposal CI plants, accepts it — refused as edited since
- *     judged, which CI marks it, then through "Accept anyway" — and rejects it again, so no pointer stays,
+ *     judged, which CI marks it, the top of the page pointing to its row, then through "Accept anyway", the row's
+ *     own form's button, under a note changed after the refusal (SMD-5414) — and rejects it again, so no pointer stays,
  *     each by its row's own form, the page saying what each did and who decided;
  *     a read key is offered no form and refused. On the settled parts page (SMD-4446
  *     PR 3d-2) the write key decides the two parts CI plants, known by their judge's
@@ -1305,9 +1306,9 @@ async function writesArm() {
   else {
     const unnamed = await post("/proposals?/reject", { id: "not-a-proposal" });
     assert(unnamed.status === 400 && /data-testid="review-error"[^>]*>[^<]*Name the proposal/.test(unnamed.html), `a decision naming no proposal is refused in words (${unnamed.status})`);
-    // Each post to the action the page's own form names, as a browser posts it — the row's button's formaction or the
-    // force form's action, the page's filters in it — so a form that drops them is caught: the page after a refusal
-    // then lists other rows than the one refused (PR 4's mutant, which a hand-made address passed).
+    // Each post to the action the page's own form names, as a browser posts it — the row's button's formaction, the
+    // page's filters in it — so a form that drops them is caught: the page after a refusal then lists other rows than
+    // the one refused (PR 4's mutant, which a hand-made address passed).
     const unescape = (v: string) => v.replaceAll("&amp;", "&");
     const rowOf = (html: string) => new RegExp(`<li[^>]*id="proposal-${planted}"[\\s\\S]*?<\\/li>`).exec(html)?.[0] ?? "";
     const actionIn = (row: string, name: "accept" | "reject") => unescape(new RegExp(`formaction="(\\?\\/${name}[^"]*)"`).exec(row)?.[1] ?? `?/${name}`);
@@ -1337,16 +1338,26 @@ async function writesArm() {
         && /rejected/.test(rejected.row) && /the GUI smoke&#39;s reject|the GUI smoke's reject/.test(rejected.row) && who !== "" && decidedBy(rejected.row).startsWith(`${who} (`),
       `the write key rejects the planted proposal: 303 back to the page, which says so, clears its cookie, and shows the row rejected, its note and who decided (${rejected.status}, ${decidedBy(rejected.row) || "no decider"})`);
     // An accept the core's checks refuse — CI marks the planted proposal edited since judged — is said beside its
-    // proposal with "Accept anyway", nothing written; that form's post is the force a reviewer who read both means.
-    const refusedAccept = await decide(actionIn(rejected.row, "accept"));
+    // proposal with "Accept anyway", nothing written; that button's post is the force a reviewer who read both means.
+    // SMD-5414: the button is the row's own form's, whose note field holds the note the accept posted, so the forced
+    // accept carries the note as that field holds it when the button is clicked (it was a form of its own with the
+    // refused post's note hidden in it, and a note changed in the row's field after the refusal was dropped); the arm
+    // changes the note before it clicks, as a reviewer who then read both would. And the top of the page points to the
+    // row, by its anchor: the answer to a refused post opens at its top, and the row may be far down the list.
+    const refusedAccept = await decide(actionIn(rejected.row, "accept"), { note: "the GUI smoke read both" });
     const block = rowOf(refusedAccept.html);
-    const forceForm = /<form[^>]*data-testid="force"[^>]*>[\s\S]*?<\/form>/.exec(block)?.[0] ?? "";
-    assert(refusedAccept.status === 409 && /data-testid="review-error"[^>]*>[^<]*edited since this pair was judged/.test(block) && hidden(forceForm, "force") === "1" && hidden(forceForm, "id") === planted && /rejected/.test(block),
-      `an accept of a proposal edited since judged is refused, said beside it with "Accept anyway", and the row stays rejected (${refusedAccept.status}) — CI marks the planted proposal so`);
-    const forceAction = unescape(/action="([^"]*)"/.exec(forceForm)?.[1] ?? "?/accept");
-    const accepted = await landed(await decide(forceAction, { force: hidden(forceForm, "force") ?? "" }));
-    assert(accepted.redirected && new RegExp(`data-testid="review-done"[^>]*>(?:\\s|<!--[^>]*-->)*Accepted proposal ${planted}`).test(accepted.html) && /accepted/.test(accepted.row) && /Reject \(undo the accept\)/.test(accepted.row),
-      `the write key accepts it: 303 back, the page saying so and offering the reject that undoes it (${accepted.status})`);
+    const refusedForm = /<form[^>]*data-testid="review"[^>]*>[\s\S]*?<\/form>/.exec(block)?.[0] ?? "";
+    const anyway = /<button type="submit" formaction="([^"]*)" name="force" value="1"[^<>]*>Accept anyway<\/button>/.exec(refusedForm);
+    const noteHeld = /<input name="note"[^<>]*value="([^"]*)"/.exec(refusedForm)?.[1] ?? "";
+    const pointsTo = (html: string) => /<p [^<>]*data-testid="review-refused"[^<>]*>[^<]*<a href="#proposal-([0-9a-f-]{36})"/.exec(html.replace(/<!--[\s\S]*?-->/g, ""))?.[1] ?? "";
+    assert(refusedAccept.status === 409 && /data-testid="review-error"[^>]*>[^<]*edited since this pair was judged/.test(block) && anyway !== null && hidden(refusedForm, "id") === planted
+        && noteHeld === "the GUI smoke read both" && !/data-testid="force"/.test(refusedAccept.html) && /rejected/.test(block)
+        && pointsTo(refusedAccept.html) === planted && refusedAccept.html.search(/<p [^<>]*data-testid="review-refused"/) < refusedAccept.html.search(/<form [^<>]*data-testid="filters"/) && pointsTo(rejected.html) === "",
+      `an accept of a proposal edited since judged is refused, said beside it with "Accept anyway", a button of the row's own form, whose field holds the note the accept posted; the top of the page points to the row, which stays rejected (${refusedAccept.status}) — CI marks the planted proposal so`);
+    const accepted = await landed(await decide(unescape(anyway?.[1] ?? "?/accept"), { note: "the GUI smoke read both, and it still holds", force: "1" }));
+    assert(accepted.redirected && new RegExp(`data-testid="review-done"[^>]*>(?:\\s|<!--[^>]*-->)*Accepted proposal ${planted}`).test(accepted.html) && /accepted/.test(accepted.row) && /Reject \(undo the accept\)/.test(accepted.row)
+        && accepted.row.includes(": the GUI smoke read both, and it still holds"),
+      `the write key accepts it through "Accept anyway", under a note changed in the row's field after the refusal: 303 back, the page saying so, the row accepted under the note as it was when the button was clicked, offering the reject that undoes it (${accepted.status})`);
     const undone = await landed(await decide(actionIn(accepted.row, "reject")));
     assert(undone.redirected && new RegExp(`data-testid="review-done"[^>]*>(?:\\s|<!--[^>]*-->)*Rejected proposal ${planted}, which was accepted: the pointer its accept wrote is cleared\\. A capture-only pointer that accept may have cleared stays cleared`).test(undone.html),
       `…and rejects it again: the page says the accept's pointer is cleared (${undone.status})`);
