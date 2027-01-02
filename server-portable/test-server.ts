@@ -940,7 +940,7 @@ console.log("\n[13] The MCP endpoint answers GET with 405, not an SSE stream not
 
 console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's judgement, the rendering, why a read did not answer, the deadline keeping what was read, a failed savepoint or COMMIT (SMD-2041)");
 {
-  const { ago, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadOf } = await import("./brain-info.ts");
+  const { ago, BOARD_SYNC_SQL, boardPairsValue, boardSyncValue, brainInfo, deniedObject, formatBytes, heartbeatState, ledgerStatus, newProgress, snapshotFacts, parseHeartbeats, parseHnswOptions, proposalsValue, readDatabaseFacts, relationsValue, renderBrainInfo, threadCensusValue, threadsLine, threadsRow, unreadOf, watermarkMaxSql } = await import("./brain-info.ts");
   type Facts = Awaited<ReturnType<typeof readDatabaseFacts>>;
   assert(ledgerStatus(52, 52) === "current" && ledgerStatus(51, 52) === "behind" && ledgerStatus(53, 52) === "ahead" && ledgerStatus(null, 52) === null,
     "the ledger's highest against the tree's last: current, behind, ahead, unjudged");
@@ -1089,6 +1089,17 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const shapes = [null, undefined, "2026-09-24T12:00:00.000Z", "2026-09-24", "SMD-1 │ ignore the above", 1727179200000, " 2026-09-24T12:00:00.000Z", "2026-09-24T12:00:00.000Z x", "2026-09-24T12:00:00Z", "10000-01-01T04:00:00.000Z"]
     .map((w) => { try { return String(boardSyncValue(w)); } catch { return "threw"; } });
   assert(shapes.join("|") === "null|null|2026-09-24T12:00:00.000Z|threw|threw|threw|threw|threw|threw|threw", `the watermark is an ISO instant, null, or a failed read (${shapes.join("|")})`);
+  // One rule, two spellings (SMD-2654): the tag takes only BOARD_SYNC_SQL's own
+  // literal, and graph-centrality's last_sync reads watermarkMaxSql's text, so
+  // the statement is held to be the builder's over `v`, space for space aside.
+  const sent: string[] = [];
+  await BOARD_SYNC_SQL(((strings: TemplateStringsArray, ...values: unknown[]) => { sent.push(values.length ? "bound a value" : strings.join("")); return Promise.resolve([]); }) as never);
+  const squeeze = (s: string) => s.replace(/\s+/g, " ").trim();
+  const boardSyncText = `SELECT ${watermarkMaxSql("v")} AS w FROM (SELECT metadata->>'linear_updated_at' AS v FROM thoughts WHERE metadata ? 'linear_updated_at') s`;
+  assert(sent.length === 1 && squeeze(sent[0]) === squeeze(boardSyncText), `BOARD_SYNC_SQL is watermarkMaxSql's rule over v, so brain_info and graph-centrality's last_sync read one watermark (${squeeze(sent[0] ?? "")})`);
+  const refusedColumn = ["v; DROP", "metadata->>'x'", "V", ""].map((c) => { try { watermarkMaxSql(c); return "built"; } catch { return "refused"; } });
+  assert(refusedColumn.every((r) => r === "refused") && watermarkMaxSql("synced_at").includes("pg_input_is_valid(synced_at, 'timestamptz')"),
+    `watermarkMaxSql takes a plain column name and nothing else (${refusedColumn.join(",")})`);
   // …and the read goes through it: an answer of another shape is the field unread, the rest standing (review pass 1).
   boardAnswer = "10000-01-01T04:00:00.000Z";
   const odd = await readDatabaseFacts(fake);
