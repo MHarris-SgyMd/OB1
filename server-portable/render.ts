@@ -30,7 +30,7 @@ import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread 
 // every db/ and evals/ file that imports this one (the boyscout's first try; test-server's dependency row).
 import type { ClaimedNeighboursCode, ClaimedNeighboursResult, NeighboursUnread } from "./core/neighbours.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
-import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
+import { deniedObject, renderBrainInfo, type BrainRecord, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
@@ -940,7 +940,8 @@ export function metaList(v: unknown, max: number): string[] {
  * after the split so a VT or FF still breaks), and so are the characters no
  * reply quotes (one-line.ts's HIDDEN, part of UNSHOWN: zero-width, private-use
  * and tag characters, a joiner outside emoji or a joining script's word;
- * SMD-5257), each line read as oneLine reads its text. `indent` is what each
+ * SMD-5257; a variation selector that chooses nothing, SMD-5789), each line
+ * read as oneLine reads its text. `indent` is what each
  * line takes before the fence (list_thoughts' three spaces). Exported for the
  * unit test.
  */
@@ -1483,7 +1484,9 @@ function providerUnavailable(r: Extract<Refusal, { code: "EMBEDDING_PROVIDER_UNA
  * search_thoughts_keyword matches its query exactly, whitespace and all, so its reply shows the query exactly. The
  * characters no reply quotes (one-line.ts's HIDDEN: zero-width, private-use and tag characters, a joiner outside
  * emoji or a joining script's word; SMD-5257) are UNSHOWN's too, so a query's are escaped here, where a quoted text's
- * are dropped.
+ * are dropped. A variation selector that chooses nothing is HIDDEN's too (SMD-5789), read here in the JSON text: one
+ * that follows the opening quote or an escape's last letter is read as following a visible character, as a quoted
+ * text's is not. The query is the caller's own words, which the reply shows back.
  */
 // One code point a match: JSON has escaped every CR and LF, so LINE_BREAK's CRLF never matches here. A tag or a
 // private-use character past the Basic Multilingual Plane is two UTF-16 units, each escaped, as JSON writes a pair.
@@ -2753,8 +2756,8 @@ export const renderTaskStatus = (o: Outcome<TaskStatusResult>): Reply =>
 export const renderJobStatus = (o: Outcome<PublicJob>): Reply =>
   render(o, (v) => JSON.stringify(v), (r) => (r.code === "NOT_FOUND" ? `No job ${JSON.stringify(r.id)} for this key — an unknown id, another key's job, or one pruned from the registry.` : unknownRefusal(r)), AS_JSON);
 
-/** brain_info: the short table (brain-info.ts), and the record the keyed /health body answers as JSON beside it — whole: it holds the server's and the database's own facts, no word a thought, a key or a judge wrote. */
-export const renderBrainInfoReply = (info: BrainInfo): Reply => render(ok(info), renderBrainInfo, unknownRefusal, AS_RECORD);
+/** brain_info: the short table (brain-info.ts), and the record the keyed /health body answers as JSON beside it — whole: it holds the server's and the database's own facts, no word a thought, a key or a judge wrote. The record as a client reads it (BrainRecord): the MCP server renders the core's, which can be older (SMD-4780). */
+export const renderBrainInfoReply = (info: BrainRecord): Reply => render(ok(info), renderBrainInfo, unknownRefusal, AS_RECORD);
 
 /** scan_thoughts: the handle is the text. */
 export const renderJobHandle = (o: Outcome<JobHandle>): Reply => render(o, (v) => JSON.stringify(v), unknownRefusal, AS_JSON);
