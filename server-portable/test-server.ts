@@ -2920,7 +2920,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     `a drain that ends late gives the close what is left of the bound, not its full second (${lateClose} ms of a 200 ms bound ended at about 170)`);
 
   // Streams a server holds open on purpose (the MCP server's listen streams, SMD-4347): not waited on, and closed by
-  // the stop itself: after the flush where the drain finished, at the bound where it was cut. The stand-in's count holds each stream, as Bun's does, and neither of its stops ever
+  // the stop itself: after the flush where the drain finished, at the bound where it was cut. The stand-in's count holds each stream, as Bun's does, its stop(true) ends each, as Bun's does, and neither of its stops ever
   // resolves (below): a stop that waited on the server's own end would not end.
   const { HELD_CLOSE_MS, HELD_POLL_MS, HELD_ENDED_POLL_MS } = await import("./shutdown.ts");
   assert(HELD_CLOSE_MS === 100 && HELD_POLL_MS === 20 && HELD_ENDED_POLL_MS === 2, `the stop's bounds for held streams: 100 ms to close them and 100 ms for their answers to end, looked for every 2 ms; the requests looked for every 20 ms (${HELD_CLOSE_MS}, ${HELD_POLL_MS}, ${HELD_ENDED_POLL_MS})`);
@@ -2940,7 +2940,13 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
         return state.others + state.streams + state.stuck;
       },
       // Neither resolves here: with a connection open and unused, Bun's does not, and the stop must not wait on it.
-      stop: (force?: boolean) => { said(force ? "stop(true)" : "stop()"); return new Promise<void>(() => {}); },
+      // And stop(true) ends what the app holds, as Bun's does: closing a stream's connection gives back its place at
+      // once, closed or not, so a count read after it says 0 of streams dropped with no closing frame (SMD-4482).
+      stop: (force?: boolean) => {
+        said(force ? "stop(true)" : "stop()");
+        if (force) state.streams = 0;
+        return new Promise<void>(() => {});
+      },
     };
     /** What the app's close does: every stream ended. */
     const closeHeld = async () => {
@@ -3061,6 +3067,21 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   h.handlers.get("SIGTERM")!();
   c = await settled(h.stopped);
   assert(c === 0 && /; 1 of 3 held streams not closed in time, dropped; exit 0$/.test(h.lines.at(-1) ?? ""), `…and a close that leaves one of three open says so (${h.lines.at(-1)})`);
+  // A close that hangs or throws, two streams held, after a drain that finished and at a cut (SMD-4482): the
+  // connections' close gives back each stream's place, so what was left open is counted before it, and each of the
+  // four says the streams were dropped, not that they were closed and only their frames not seen to leave.
+  const heldDropped: string[] = [];
+  for (const close of ["hangs", "throws"] as const) {
+    for (const cut of [false, true]) {
+      const k = holding(cut ? 1 : 0, 2);
+      h = harness({ ...k.opts, closeHeld: async () => { k.said("closeHeld"); if (close === "throws") throw new Error("close failed"); await new Promise<void>(() => {}); } });
+      h.handlers.get("SIGTERM")!();
+      c = await settled(h.stopped);
+      const droppedLine = h.lines.at(-1) ?? "";
+      if (!(c === (cut ? 1 : 0) && k.calls.includes("stop(true)") && k.state.streams === 0 && new RegExp(`; 2 held streams not closed in time, dropped; exit ${cut ? 1 : 0}$`).test(droppedLine))) heldDropped.push(`a close that ${close}, ${cut ? "cut" : "finished"}: exit ${c}; ${droppedLine}`);
+    }
+  }
+  assert(heldDropped.length === 0, `a close that hangs or throws, after a drain that finished or at a cut: each of the four says its two streams were not closed, dropped (${heldDropped.join(" | ") || "all four"})`);
   // A second signal while the streams are being closed ends both of its waits: 20 ms in, where either alone would run to 100.
   kept = holding(0);
   h = harness({ ...kept.opts, closeHeld: () => { kept.said("closeHeld"); setTimeout(() => h.handlers.get("SIGTERM")!(), 20); return new Promise<void>(() => {}); } });
