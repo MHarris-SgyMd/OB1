@@ -488,9 +488,12 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     if (supersedes !== undefined && !UUID_RE.test(supersedes)) return refuse({ code: "REFUSED_SUPERSEDES_SHAPE", retryable: false, value: supersedes, orNull: false });
     // derived_from's SHAPE likewise (fourth review pass): a non-id element
     // paid both model calls before validate_derived_from refused it.
-    // Existence stays the write's.
-    const badDerived = derived_from?.find((d) => !UUID_RE.test(d));
-    if (badDerived !== undefined) return refuse({ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, value: badDerived });
+    // Existence stays the write's. Every malformed entry's index is named
+    // (SMD-2470), so the session hook drops those alone and keeps its other
+    // sources: a shape says nothing of whether a thought exists, so every key
+    // is told it. `value` is the first, which the text quotes.
+    const badDerived = derived_from?.flatMap((d, i) => (UUID_RE.test(d) ? [] : [i])) ?? [];
+    if (derived_from && badDerived.length) return refuse({ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, value: derived_from[badDerived[0]], positions: badDerived });
     // A caller `metadata` key that names a server-owned one, or a bad shape,
     // is refused BEFORE the two model calls are paid for (SMD-2014), as the
     // pointer shapes above are.

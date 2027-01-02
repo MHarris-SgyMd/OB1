@@ -7,6 +7,7 @@
 // transaction after the thought's), support_of's (the thought_support read) and support_dependents' rows (the
 // thought_dependents read). Each is put in the API's names, camelCase; a record's ids stay as the database wrote them.
 
+import type { ThoughtProvenanceRead } from "./thought-provenance.ts";
 import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
 import { missingFunction, sqlState } from "./sqlstate.ts";
@@ -121,6 +122,11 @@ export type SupportRead =
       sets: { set: number; standing: boolean; entries: number }[];
       /** The record's facet, its writer, recipe and time: null without a record. */
       facetId: string | null; writer: SupportWriter | null; recipe: { model: string; promptVersion: string } | null; writtenAt: string | null;
+      /**
+       * Each standing source's acquisition and upstream entries (SMD-3895 PR 3, migration 191), read in the same
+       * statement; null on a brain before 191. Only on the thought_support read (supportOf with `provenance`).
+       */
+      provenance?: ThoughtProvenanceRead;
     }
   | { found: false; forgotten?: true };
 /** One thought resting on a source, as support_dependents reads it: through its record (with the relation and set) or its derived_from. */
