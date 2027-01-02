@@ -3613,9 +3613,14 @@ console.log("\n[3d] The opt-in model summary (SMD-2014)");
   assert(azure === "https://r.example/openai/deployments/d?api-version=2024-10-21" && completionsUrl(azure) === "https://r.example/openai/deployments/d/chat/completions?api-version=2024-10-21"
       && pastedQ === "https://r.example/v1?api-version=1" && completionsUrl(pastedQ) === "https://r.example/v1/chat/completions?api-version=1",
     `a model_url with a query keeps it, a pasted …/v1/chat/completions?api-version=1 is trimmed to its base with the query kept, and the request url is path, /chat/completions, then the query (SMD-2759; ${JSON.stringify([azure, completionsUrl(azure), pastedQ, completionsUrl(pastedQ)])})`);
-  const plainModel = [modelOf("http://h:11434/v1"), modelOf("http://h:11434/v1/"), modelOf("localhost:11434/v1"), modelOf("http://h/v1//chat/completions//#top"), modelOf("http://h:11434")];
-  assert(JSON.stringify(plainModel.map(completionsUrl)) === JSON.stringify(["http://h:11434/v1/chat/completions", "http://h:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions", "http://h/v1/chat/completions", "http://h:11434/chat/completions"]),
-    `…and one with no query posts where it did: a trailing slash, no scheme (read as http, as Bun's fetch read it), a doubled slash and a fragment, a bare origin (SMD-2759; ${JSON.stringify(plainModel)})`);
+  const plainModel = [modelOf("http://h:11434/v1"), modelOf("http://h:11434/v1/"), modelOf("localhost:11434/v1"), modelOf("http://h:11434")];
+  assert(JSON.stringify(plainModel.map(completionsUrl)) === JSON.stringify(["http://h:11434/v1/chat/completions", "http://h:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions", "http://h:11434/chat/completions"]),
+    `…and one with no query posts where it did: a trailing slash, no scheme (read as http, as Bun's fetch read it), a bare origin (SMD-2759; ${JSON.stringify(plainModel)})`);
+  // A fix, not a case kept: the string trim stopped at a fragment, so `/chat/completions` was appended inside it and the
+  // POST went to `/v1//chat/completions//` (review pass 1). Parsed, the fragment is dropped and the pasted path trimmed.
+  const fragModel = modelOf("http://h/v1//chat/completions//#top");
+  assert(fragModel === "http://h/v1" && completionsUrl(fragModel) === "http://h/v1/chat/completions",
+    `a pasted full endpoint with doubled slashes and a fragment is trimmed to its base and posts to …/v1/chat/completions, where main posted to …/v1//chat/completions// with the appended path in the fragment (SMD-2759 review pass 1; ${fragModel})`);
   const modelThrown = (url, summary) => { try { modelOf(url, summary); return ""; } catch (e) { return e.message; } };
   assert(["ftp://h/v1", "ws://h/v1", "ftp:/h/v1", "not a url"].every((u) => modelThrown(u, "model") === "the model_url in OB1_SESSION_CAPTURE_MODEL_URL is not an http(s) URL — write it as http://127.0.0.1:11434/v1")
       && /the model_url in OB1_LLM_BASE_URL is not/.test((() => { try { withEnv({ OB1_SESSION_CAPTURE_SUMMARY: "model", OB1_LLM_BASE_URL: "ftp://h/v1" }, loadConfig); return ""; } catch (e) { return e.message; } })())
