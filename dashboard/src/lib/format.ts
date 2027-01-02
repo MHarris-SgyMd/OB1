@@ -50,7 +50,8 @@ export function top(counts: Record<string, number> | null | undefined, n = 8): [
  * paragraph separators among them), the C0 and C1 controls, the
  * bidirectional controls and the characters no reply quotes (one-line.ts's
  * HIDDEN: zero-width, private-use and tag characters, a joiner outside emoji
- * or a joining script's word; SMD-5257) dropped, white space collapsed; then cut as a first
+ * or a joining script's word, SMD-5257; a variation selector that chooses
+ * nothing, SMD-5789) dropped, white space collapsed; then cut as a first
  * line is (SMD-2280 PR 2b). SMD-4614: it folded white space alone, so a text
  * holding U+202E laid out the rest of its line right to left, and an ESC
  * sequence or a NEL stood in it. The Settled parts page cuts its texts here too.
