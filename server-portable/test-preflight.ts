@@ -4745,9 +4745,33 @@ else {
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
       // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
       // not written and the two tools failing, the support group the fix.
-      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+      // Writes alone missing: the reads keep their entries, so they are not named (SMD-3895 PR 3 review pass 2).
+      // …and the read tool, which needs SELECT alone, not named either (review pass 3); the withdrawal needs UPDATE.
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: withdraw_upstream fails naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
              `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
+      // SMD-3895 PR 3 review pass 2: with thought_upstreams' SELECT taken away too, the upstreams row names the two reads'
+      // lost entries; and a role that cannot SELECT thought_audit is the derivation read row's warning, the capture group
+      // the fix.
+      let noUpSelect: { out: string }, noAuditRun: { out: string }, noSourcesRun: { out: string };
+      await claims.unsafe("REVOKE SELECT ON thought_upstreams FROM ob1_pf_capture");
+      try { noUpSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_upstreams TO ob1_pf_capture"); }
+      // INSERT alone missing (UPDATE granted for the run): the writes alone named, not the withdrawal (review pass 3).
+      let upInsertOnly: { out: string };
+      await claims.unsafe("GRANT UPDATE ON thought_upstreams TO ob1_pf_capture");
+      try { upInsertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON thought_upstreams FROM ob1_pf_capture"); }
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT: a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(upInsertOnly.out),
+             `…and with UPDATE granted, INSERT alone missing names the writes alone (${upInsertOnly.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
+      // thought_sources' SELECT alone, which the marks read: the reads lose their entries too (review pass 3).
+      await claims.unsafe("REVOKE SELECT ON thought_sources FROM ob1_pf_capture");
+      try { noSourcesRun = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_sources TO ob1_pf_capture"); }
+      await claims.unsafe("REVOKE SELECT ON thought_audit FROM ob1_pf_capture");
+      try { noAuditRun = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_audit TO ob1_pf_capture"); }
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams SELECT(, [^\n]*)?: thought_upstreams and withdraw_upstream fail naming the table, a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\), and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(noUpSelect.out)
+             && /!  upstreams\s+the server's role holds no [^\n]*thought_sources SELECT[^\n]*: [^\n]*and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(noSourcesRun.out)
+             && /!  derivation read\s+the server's role cannot SELECT thought_audit: thought_support and thought_impact give no acquisition \(acquisitionRead false\)/.test(noAuditRun.out)
+             && /Grant the capture group: cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups capture/.test(fix(noAuditRun.out, "derivation read")),
+             `…and without thought_upstreams' SELECT the upstreams row names the reads' lost entries; without thought_audit's the derivation read row warns, the capture group the fix (${[noUpSelect, noAuditRun].map((r) => r.out.split("\n").find((l) => /!  (upstreams|derivation read)\s/.test(l))?.trim().slice(0, 160)).join(" | ")})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
       // warning names thought_support failing as well, then the grant is put back.
       const runWithout = async (table: string) => {
@@ -4759,7 +4783,7 @@ else {
       const noForgottenLine = supportWarning(noForgotten.out);
       // Review pass 2: thought_dependents reads neither the ledger nor the pointers, so it is not named; and the ledger's
       // SELECT is the capture group's too, so "nothing else fails" is not said: every capture and change of text fails first.
-      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
+      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); thought_impact gives no upstream entries \(upstreamsRead false\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
              && /write privileges\s+this connection's role \(ob1_pf_capture\) is missing privileges[^\n]*SELECT on thought_forgotten/.test(noForgotten.out),
              `…and short of thought_forgotten's SELECT too, the warning names thought_support, not thought_dependents, which reads neither, and says every capture and change of text fails first, as the write privileges row does (${noForgottenLine.slice(0, 400)})`);
       // Review pass 3: one read grant at a time, the group's writes held. thought_facets' SELECT names both reads and the
@@ -5829,6 +5853,39 @@ else {
              // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.
              && /^✓\s+support\s/.test(supportLine(upAllAway.out)),
              `granted, the upstreams row is ok; a function of 190's gone fails naming it and 190's file; all gone with no ledger is a skip, the support row still ok; all gone where the ledger records 190 fails, the remedy the re-run; put back, ok again (${[okRun, upOneAway, upAllAway, upAllAwayRecorded, upBack].map((r) => upstreamsLine(r.out).slice(0, 90)).join(" | ")})`);
+      // 191's derivation read row (SMD-3895 PR 3): ok; one function gone a failure naming it and 191's file; all gone with no
+      // ledger a skip; all gone where the ledger records 191 a failure whose remedy is the re-run; put back, ok.
+      const provenanceLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+derivation read\s{2,}\S/.test(l))?.trim() ?? "(no derivation read row)";
+      const PROVENANCE_OBJECTS = [["thought_provenance", "(uuid[])"], ["ob1_thought_acquisition", "(uuid[])"], ["ob1_upstream_forgotten_ref", "(text)"]] as const;
+      const away191 = async (which: readonly (typeof PROVENANCE_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}${args} RENAME TO ${name}_away191`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('191_thought_provenance.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}_away191${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const pvOneAway = await away191([PROVENANCE_OBJECTS[2]], false);
+      const pvReadAway = await away191([PROVENANCE_OBJECTS[0]], false);
+      const pvTwoAway = await away191([PROVENANCE_OBJECTS[0], PROVENANCE_OBJECTS[2]], false);
+      const pvAllAway = await away191(PROVENANCE_OBJECTS, false);
+      const pvAllAwayRecorded = await away191(PROVENANCE_OBJECTS, true);
+      const pvBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+derivation read\s+thought_provenance, ob1_thought_acquisition and ob1_upstream_forgotten_ref present; the server's role reads thought_audit$/.test(provenanceLine(okRun.out))
+             // Review pass 1: a missing function names what it costs — the backup's filter, not the reads.
+             && /^✗\s+derivation read\s+migration 191's ob1_upstream_forgotten_ref\(text\) missing beside the others: db\/backup\.ts passes over thought_upstreams$/.test(provenanceLine(pvOneAway.out))
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\) missing beside the others: thought_support and thought_impact answer without how their thoughts were obtained \(provenance null\)$/.test(provenanceLine(pvReadAway.out))
+             // Both costs where both are missing (review pass 5).
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\), ob1_upstream_forgotten_ref\(text\) missing beside the others: thought_support and thought_impact answer without how their thoughts were obtained \(provenance null\), and db\/backup\.ts passes over thought_upstreams$/.test(provenanceLine(pvTwoAway.out))
+             && /Apply db\/migrations\/191_thought_provenance\.sql\./.test(fix(pvOneAway.out, "derivation read"))
+             && /^·\s+derivation read\s+not checked — thought_provenance does not exist \(migration 191 not applied\)/.test(provenanceLine(pvAllAway.out))
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\), ob1_thought_acquisition\(uuid\[\]\), ob1_upstream_forgotten_ref\(text\) missing though the ledger records 191/.test(provenanceLine(pvAllAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(pvAllAwayRecorded.out, "derivation read"))
+             && /^✓\s+derivation read\s/.test(provenanceLine(pvBack.out))
+             && /^✓\s+upstreams\s/.test(upstreamsLine(pvAllAway.out)),
+             `granted, the derivation read row is ok; a function of 191's gone beside the others fails naming it and 191's file; all gone with no ledger is a skip, the upstreams row still ok; all gone where the ledger records 191 fails, the remedy the re-run; put back, ok again (${[okRun, pvOneAway, pvAllAway, pvAllAwayRecorded, pvBack].map((r) => provenanceLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });

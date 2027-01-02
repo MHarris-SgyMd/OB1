@@ -442,16 +442,18 @@ are for the run path the coordinator's record draws
 ([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n
 holds a run key per plugin. Alone, it grants nothing; with an open run's id,
 it acts as that run's caller, held to the run's bound, and it fetches a run's
-input (SMD-5501). The coordinator will hold the coordinate key: it will open
-the runs of declared tasks and report a run's end. The REST core reads that
-one at the report of a run's end alone (SMD-5501), which the coordinator does
-not make yet, and every server refuses it as a caller's key. List a run
-key's line in `MCP_ACCESS_KEYS` only for a plugin whose n8n workflows
-provisioning loads ([`plugins/README.md`](plugins/README.md), "Loading into
-n8n"), and no coordinate line: a stack needs neither otherwise. A release from before these
-scopes fails its preflight on either line, and its `api` does not start. So a
-rollback to one, or a brain still on one, would be down. Take the lines out
-before rolling back.
+input (SMD-5501). The coordinator holds the coordinate key: it reports a
+run's end with it, and will open the runs of declared tasks. The REST core
+reads that one at the report of a run's end alone (SMD-5501), which the
+coordinator's dispatch makes where `OB1_DISPATCH_KEY` is set (SMD-5504), and
+every server refuses it as a caller's key. List a run key's line in
+`MCP_ACCESS_KEYS` only for a plugin whose n8n workflows provisioning loads
+([`plugins/README.md`](plugins/README.md), "Loading into n8n"), and a
+coordinate line only with the dispatch key (`plugins/README.md` has the
+steps, and `deploy/.env.example` the settings): a stack needs neither otherwise. A release from before these scopes
+(before 2.4.0) fails its preflight on either line, and its `api` does not
+start. So a rollback to one, or a brain still on one, would be down. Take the
+lines out before rolling back.
 
 That matters because the key can travel in the URL (`?key=…`). Claude Desktop's
 custom connectors are URL-only, so Daemonic Brain keeps that form — but query
