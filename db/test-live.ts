@@ -386,8 +386,38 @@ if (want("1")) {
   let newPids = [...(await clientPids())].filter((p) => !pidsBefore.has(p));
   for (let i = 0; i < 20 && newPids.length > 0; i++) { await Bun.sleep(100); newPids = [...(await clientPids())].filter((p) => !pidsBefore.has(p)); }
   assert(newPids.length === 0, `…and closes the connection it opened (${newPids.length} backend(s) of its left)`);
-  const none = await sql`SELECT to_regclass('public.thoughts') IS NULL AS absent`;
+  const none = await sql`SELECT to_regclass('public.thoughts') IS NULL AS absent, to_regclass('public.schema_migrations') IS NULL AS ledger`;
   assert(none[0].absent === true, "--dry-run created nothing");
+  // Before SMD-2291 the ledger's CREATE ran under --dry-run too, and left an
+  // empty one on a database that was only inspected.
+  assert(none[0].ledger === true, "…not even the ledger: to_regclass('public.schema_migrations') is still NULL after the dry runs on an empty database (SMD-2291)");
+
+  // A role with USAGE on public and no CREATE — an inspection role — dry-runs
+  // the database it may only read (SMD-2291): before, the ledger's CREATE
+  // refused it, Postgres checking CREATE on the schema before IF NOT EXISTS
+  // looks, so even an adopted brain refused it. In-process on a connection of
+  // its own under SET ROLE, so every privilege is judged as the role's.
+  const NOCREATE = "ob1_live_dry_nocreate";
+  const dropNoCreate = () => sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${NOCREATE}') THEN EXECUTE 'DROP OWNED BY ${NOCREATE}'; EXECUTE 'DROP ROLE ${NOCREATE}'; END IF; END $$`);
+  const asNoCreate = async <T>(fn: (dry: () => Promise<{ code: number; stdout: string; stderr: string }>) => Promise<T>): Promise<T> => {
+    await dropNoCreate();
+    await sql.unsafe(`CREATE ROLE ${NOCREATE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${NOCREATE}`);
+    const as = new SQL({ url: URL_!, max: 1 });
+    try {
+      await as.unsafe(`SET ROLE ${NOCREATE}`);
+      return await fn(() => migrateInProcess({ sql: as, dryRun: true }).catch((e) => ({ code: -1, stdout: "", stderr: `threw: ${(e as Error).message}\n` })));
+    } finally {
+      await as.close();
+      await dropNoCreate();
+    }
+  };
+  await asNoCreate(async (dry) => {
+    const [{ mayCreate }] = (await sql`SELECT has_schema_privilege(${NOCREATE}, 'public', 'CREATE') AS "mayCreate"`) as { mayCreate: boolean }[];
+    const onEmpty = await dry();
+    const [{ ledger }] = (await sql`SELECT to_regclass('public.schema_migrations') IS NULL AS ledger`) as { ledger: boolean }[];
+    assert(mayCreate === false && onEmpty.code === 0 && /would apply \d+, skipped 0/.test(onEmpty.stdout) && ledger === true,
+      `a role with USAGE on public and no CREATE dry-runs the empty database, and leaves no ledger (SMD-2291) (may create: ${mayCreate}, exit ${onEmpty.code}${onEmpty.code === 0 ? "" : `: ${onEmpty.stderr.trim()}`})`);
+  });
 
   const run = await migrate();
   assert(run.code === 0, "apply exits 0");
@@ -405,6 +435,26 @@ if (want("1")) {
   const again = await migrate();
   assert(again.code === 0, "re-run exits 0");
   assert(/applied 0, skipped \d+/.test(again.out), "re-run is a no-op — the ledger holds");
+  // An adopted database (SMD-2291): --dry-run reads the ledger as it did, every
+  // recorded file skipped — the plain no-op's count — and writes no row.
+  const recordedAll = Number(/applied 0, skipped (\d+)/.exec(again.out)?.[1]);
+  const ledgerRows = async () => Number(((await sql`SELECT count(*)::int AS c FROM public.schema_migrations`) as { c: number }[])[0].c);
+  const rowsBeforeDry = await ledgerRows();
+  const dryAdopted = await migrate("--dry-run");
+  assert(dryAdopted.code === 0 && new RegExp(`would apply 0, skipped ${recordedAll}\\b`).test(dryAdopted.out) && (await ledgerRows()) === rowsBeforeDry,
+    `--dry-run on an adopted database skips every recorded file, as the plain no-op does (${recordedAll}), and writes no ledger row (exit ${dryAdopted.code})`);
+  // The inspection role there: refused by name without SELECT on the ledger,
+  // and with it, USAGE and SELECT and no CREATE, the same report.
+  await asNoCreate(async (dry) => {
+    const unread = await dry();
+    await sql.unsafe(`GRANT SELECT ON public.schema_migrations TO ${NOCREATE}`);
+    const read = await dry();
+    assert(unread.code === 2 && unread.stderr.includes(`--dry-run refused: role ${NOCREATE} has no SELECT on public.schema_migrations`) && unread.stderr.includes(`GRANT SELECT ON public.schema_migrations TO ${NOCREATE};`)
+        && /Nothing was changed\./.test(unread.stderr),
+      `a role without SELECT on the ledger is refused by name, naming the GRANT a dry run needs (exit ${unread.code}${unread.code === 2 ? "" : `: ${unread.stderr.trim()}`})`);
+    assert(read.code === 0 && new RegExp(`would apply 0, skipped ${recordedAll}\\b`).test(read.stdout) && (await ledgerRows()) === rowsBeforeDry,
+      `…and with USAGE on public and SELECT on the ledger, no CREATE, it dry-runs the adopted brain: every recorded file skipped (exit ${read.code}${read.code === 0 ? "" : `: ${read.stderr.trim()}`})`);
+  });
   // In-process on a client the caller owns: the same no-op, and the client is
   // still open after — run() closes only a client it opened (SMD-2304).
   const caller = new SQL({ url: URL_, max: 1 });
@@ -421,6 +471,12 @@ if (want("1")) {
     const [last] = (await sql`SELECT name, sha256 FROM schema_migrations WHERE substr(name, 1, 3) ~ '^[0-9]{3}$' ORDER BY name DESC LIMIT 1`) as { name: string; sha256: string }[];
     const [first] = (await sql`SELECT name, sha256 FROM schema_migrations WHERE substr(name, 1, 3) ~ '^[0-9]{3}$' ORDER BY name LIMIT 1`) as { name: string; sha256: string }[];
     await sql`DELETE FROM schema_migrations WHERE name = ${last.name}`;
+    // One file pending on the adopted brain: --dry-run would apply it, skips the recorded rest, and records nothing (SMD-2291).
+    const dryPending = await migrateInProcess({ dryRun: true });
+    const [{ stillPending }] = (await sql`SELECT NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = ${last.name}) AS "stillPending"`) as { stillPending: boolean }[];
+    assert(dryPending.code === 0 && new RegExp(`${last.name.replace(/[.]/g, "\\.")}\\s+would apply`).test(dryPending.stdout)
+        && new RegExp(`would apply 1, skipped ${recordedAll - 1}\\b`).test(dryPending.stdout) && stillPending,
+      `--dry-run with one file pending on an adopted database would apply it and skips the ${recordedAll - 1} recorded, recording nothing (exit ${dryPending.code})`);
     const reapplied = await migrateInProcess({ sql: caller });
     assert(reapplied.code === 0 && new RegExp(`${last.name.replace(/[.]/g, "\\.")}\\s+applied`).test(reapplied.stdout) && (await advisoryHeld()) === 0,
       `a run that applied a file on a caller's client lets the lock go when it returns (exit ${reapplied.code}, ${await advisoryHeld()} advisory lock(s) left)`);

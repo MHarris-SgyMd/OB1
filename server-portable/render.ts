@@ -1982,15 +1982,26 @@ const settledByMarks = (p: { shownByInText: boolean }, superseded = ""): string 
 const supersededSaid = (by: { supersededBy?: string | null }, self: string, onPage: ReadonlyMap<string, string>): string =>
   by.supersededBy == null ? "" : by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(by.supersededBy) ?? `ID ${by.supersededBy}`}`;
 /**
- * A result's settled parts in words (SMD-4446 PR 3c-2): each part's statement, which is the result's own text,
- * between « and » on the line (snipText reads it as one line and cuts it, and the text's own guillemets are shown as
- * single ones, as the listing shows them: review pass 1, a statement's own mark closed the quote and forged a second
- * part); what settled it by its group, with the result's own mark; the thought that shows it, named by its place on
- * the page, else `ID` and its id, as the relations line names one, with that thought's marks. Never that thought's
- * words or title: a label must not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1).
- * A slot a part, not a statement: a statement several thoughts each show settled is quoted once for each (SMD-4619).
- * Then how many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
- * PARTS_ON_FETCH. Empty with none, or when they were not read (the page's note says that).
+ * The last label of a page's settled line (SMD-4700): past it stands nothing but the result's own words, its
+ * statements, each between « and ». One statement is said so; several are in the text's order.
+ */
+const settledStatementsLabel = (n: number): string => (n === 1 ? "The statement:" : "The statements, in the text's order:");
+/**
+ * A result's settled parts in words (SMD-4446 PR 3c-2), the brain's own words first and the statements last
+ * (SMD-4700, the maintainer's form of 2027-01-01). Each part by the number of its statement: what settled it by its
+ * group, with the result's own mark; the thought that shows it, named by its place on the page, else `ID` and its
+ * id, as the relations line names one, with that thought's marks. Never that thought's words or title: a label must
+ * not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1). A slot a part, not a
+ * statement (SMD-4619): a statement several thoughts each show settled is a part for each, under one number. Then how
+ * many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
+ * PARTS_ON_FETCH. Then the last label and the statements, each once, in the order the parts give them, which is the
+ * text's: each is the result's own text, read as one line and cut (snipText), its own guillemets shown as single
+ * ones. A statement stood between its marks in the middle of the line, so a mark that looks like the fence (》, ≫,
+ * a doubled ») closed the quote and forged a second part (PR 3c-2's review pass 1, and its third code review for the
+ * look-alikes); last, no run of it can stand before a label of the brain's, so the parts are the brain's words alone.
+ * Not closed (SMD-4700's review pass 1, left for the maintainer): a number points to a quote by its place, so with two
+ * statements or more one holding a look-alike pair or a copy of the label shifts what a reader counting quotes takes
+ * a number to name. Empty with none, or when they were not read (the page's note says that).
  */
 function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown }, onPage: ReadonlyMap<string, string>): string {
   // The parts as the value's half reads them, or nothing (settledRead; review pass 2: any value that was no array
@@ -1999,11 +2010,14 @@ function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown 
   // handed over, where its count came with a null already read as none).
   const read = settledRead(h);
   if (!read?.parts.length) return "";
+  const statements: string[] = [];
   const said = read.parts.map((p) => {
+    const n = statements.indexOf(p.statement) + 1 || statements.push(p.statement);
     const own = settledOwnMark(p), by = settledByMarks(p, supersededSaid(p.by, h.id, onPage));
-    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${settledSaid(p.group)}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
+    return `${n} ${settledSaid(p.group)}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
   });
-  return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
+  const quotes = statements.map((s) => inGuillemets(s, SETTLED_QUOTE)).join(" ");
+  return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts). ${settledStatementsLabel(statements.length)} ${quotes}`;
 }
 /** What a stale mark means, once per reply that shows one (review pass 1: the page's lines said it with no key). */
 const STALE_KEY = "A relation marked edited since judged was judged on a text that has changed since: its word may no longer hold — read both thoughts before relying on it.";
@@ -2961,7 +2975,15 @@ function captureRefusal(r: Refusal): string {
   if (window !== null) return window;
   switch (r.code) {
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
-    case "REFUSED_DERIVED_FROM_SHAPE": return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}".`;
+    // Each malformed entry by its position (SMD-2470), as DERIVED_FROM_MISSING names a reader's: a session hook reading
+    // the words alone takes its positions from them (verdictOf's prose rule). The first's value quoted, as before. A
+    // refusal from a REST core before SMD-2470 carries none (the MCP server renders the core's copy): said as it was.
+    case "REFUSED_DERIVED_FROM_SHAPE": {
+      const [first, ...rest] = (r.positions ?? []).map((p) => `derived_from[${p}]`);
+      const at = first === undefined ? "" : ` (${first})`;
+      const others = rest.length ? `, nor what ${rest.length > 1 ? `${rest.slice(0, -1).join(", ")} and ${rest.at(-1)}` : rest[0]} hold${rest.length > 1 ? "" : "s"}` : "";
+      return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}"${at}${others}.`;
+    }
     case "REFUSED_METADATA_SHAPE": return metadataShape(r);
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";

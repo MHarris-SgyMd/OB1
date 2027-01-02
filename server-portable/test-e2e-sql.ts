@@ -1345,6 +1345,8 @@ try {
   // the section with no tally (review pass 1).
   const rowsOf = (r: { sc?: unknown }, key: "hits" | "thoughts" = "hits"): Hit[] => ((r.sc as Record<string, unknown> | undefined)?.[key] as Hit[] | undefined) ?? [];
   const TAIL = "— fetch this thought for the words that show each (its first 20 parts)";
+  // SMD-4700: the statements after the line's last label, each part before it naming its statement by number.
+  const SAID = (...s: string[]) => `. ${s.length === 1 ? "The statement:" : "The statements, in the text's order:"} ${s.map((x) => `«${x}»`).join(" ")}`;
 
   // A pair whose texts share a phrase no other thought holds, so one keyword page and one search hold both. The newer
   // is outside text. The older says three things; two are settled, recorded out of the order its text says them.
@@ -1378,7 +1380,7 @@ try {
   const stHits = rowsOf(st);
   const place = (hits: Hit[], id: string) => hits.findIndex((h) => h.id === id) + 1;
   const mine = stHits.find((h) => h.id === older);
-  assert(lineOf(st.text).length === 1 && lineOf(st.text)[0] === `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result ${place(stHits, newer)}; «the cap is 40 seats» is done or settled, shown by Result ${place(stHits, newer)} ${TAIL}`
+  assert(lineOf(st.text).length === 1 && lineOf(st.text)[0] === `⚠ Settled in part: 1 no longer holds, shown by Result ${place(stHits, newer)}; 2 is done or settled, shown by Result ${place(stHits, newer)} ${TAIL}${SAID("we bill monthly", "the cap is 40 seats")}`
       && mine?.settled?.length === 2 && mine.settled[0].id === pBill && mine.settled[0].group === "no_longer_holds" && mine.settled[0].word === "revises" && mine.settled[0].otherIs === "newer" && mine.settled[0].by.id === newer
       && mine.settled[0].by.trust === "ingested" && mine.settled[1].id === pCap && mine.settledMore === 0 && stHits.find((h) => h.id === newer)?.settled?.length === 0
       && !/we bill monthly|cap is 40/.test(JSON.stringify(stHits)) && !st.text.includes("could not be read"),
@@ -1389,7 +1391,7 @@ try {
   // Its value is lean (SMD-4191): per hit, how many of each label it holds.
   const planHits = (plan.sc?.knowledge as { hits?: { id: string; settled?: number | null; relations?: number | null }[] } | undefined)?.hits ?? [];
   // Held to the reply's budget (review pass 1): the first part in its text's order on the line, the other counted.
-  assert(!plan.isError && lineOf(plan.text).length === 1 && /«we bill monthly» no longer holds, shown by Result \d+; and 1 more — fetch this thought for the words that show each/.test(lineOf(plan.text)[0]) && !lineOf(plan.text)[0].includes("the cap is 40 seats")
+  assert(!plan.isError && lineOf(plan.text).length === 1 && /^⚠ Settled in part: 1 no longer holds, shown by Result \d+; and 1 more — fetch this thought for the words that show each \(its first 20 parts\)\. The statement: «we bill monthly»$/.test(lineOf(plan.text)[0]) && !lineOf(plan.text)[0].includes("the cap is 40 seats")
       && planHits.find((h) => h.id === older)?.settled === 2 && planHits.find((h) => h.id === newer)?.settled === 0,
     `plan_context's knowledge section prints the line on the result that holds the parts, held to its budget: the first part and how many more; and its value counts them, two on that result and none on the other (${lineOf(plan.text)[0]?.slice(0, 70)}; ${planHits.length} hits)`);
 
@@ -1400,9 +1402,9 @@ try {
   const lsHits = rowsOf(ls, "thoughts");
   const lsLine = lineOf(ls.text).find((l) => l.includes("we bill monthly")) ?? "";
   // Review pass 2: each line whole. A place matched by its first digits passed item 10 to 19 for item 1.
-  assert(lineOf(kw.text).length === 1 && lineOf(kw.text)[0] === `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result ${place(kwHits, newer)}; «the cap is 40 seats» is done or settled, shown by Result ${place(kwHits, newer)} ${TAIL}`
+  assert(lineOf(kw.text).length === 1 && lineOf(kw.text)[0] === `⚠ Settled in part: 1 no longer holds, shown by Result ${place(kwHits, newer)}; 2 is done or settled, shown by Result ${place(kwHits, newer)} ${TAIL}${SAID("we bill monthly", "the cap is 40 seats")}`
       && kwHits.find((h) => h.id === older)?.settled?.length === 2
-      && lsLine === `   ⚠ Settled in part: «we bill monthly» no longer holds, shown by item ${place(lsHits, newer)}; «the cap is 40 seats» is done or settled, shown by item ${place(lsHits, newer)} ${TAIL}` && lsHits.find((h) => h.id === older)?.settled?.[0]?.id === pBill,
+      && lsLine === `   ⚠ Settled in part: 1 no longer holds, shown by item ${place(lsHits, newer)}; 2 is done or settled, shown by item ${place(lsHits, newer)} ${TAIL}${SAID("we bill monthly", "the cap is 40 seats")}` && lsHits.find((h) => h.id === older)?.settled?.[0]?.id === pBill,
     `the keyword page and the list page print the line too, each naming the other result as that page names one, and their values carry the parts (${lineOf(kw.text)[0]?.slice(0, 60)} | ${lsLine.trim().slice(0, 60)})`);
 
   // A page whose trust floor leaves out the thought that shows a part: the line names that thought by its id, and
@@ -1418,7 +1420,7 @@ try {
   const compatResults = ((): Record<string, unknown>[] => { try { const v = JSON.parse(compat.text) as { results?: unknown }; return Array.isArray(v.results) ? v.results as Record<string, unknown>[] : []; } catch { return []; } })();
   const fHits = rowsOf(filtered);
   assert(fHits.length === 1 && fHits[0].id === kept && lineOf(filtered.text).length === 1
-      && lineOf(filtered.text)[0] === `⚠ Settled in part: «the rota is with Ana» no longer holds, shown by ID ${left} ${TAIL}`
+      && lineOf(filtered.text)[0] === `⚠ Settled in part: 1 no longer holds, shown by ID ${left} ${TAIL}${SAID("the rota is with Ana")}`
       && !/went to Cy|on Monday|filtermark newer/.test(filtered.text) && fHits[0].settled?.[0]?.by.id === left && fHits[0].settled?.[0]?.by.trust === null
       // The ChatGPT-shape search returns the thought that holds the parts, and carries none (review pass 1: the check
       // passed if that search did not return it).
@@ -1437,7 +1439,8 @@ try {
   const manyRow = rowsOf(manyPage).find((h) => h.id === many);
   const manyFetch = await result("fetch", { id: many });
   const manyValue = (manyFetch.isError ? {} : JSON.parse(manyFetch.text)) as { settled?: { statement: string; shownBy?: string; by: { title?: string } }[] | null; settledMore?: number; title?: string };
-  assert(lineOf(manyPage.text).length === 1 && lineOf(manyPage.text)[0].includes(`«alpha is red» is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; «beta is blue» is done or settled`) && lineOf(manyPage.text)[0].includes(`«gamma is green» is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; and 1 more ${TAIL}`)
+  assert(lineOf(manyPage.text).length === 1 && lineOf(manyPage.text)[0].includes(`1 is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; 2 is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; 3 is done or settled`)
+      && lineOf(manyPage.text)[0].endsWith(`3 is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; and 1 more ${TAIL}${SAID("alpha is red", "beta is blue", "gamma is green")}`)
       && !lineOf(manyPage.text)[0].includes("delta") && manyRow?.settled?.length === 3 && manyRow.settledMore === 1
       && manyValue.settled?.length === 4 && !("settledMore" in manyValue) && manyValue.settled.map((p) => p.statement).join("; ") === "alpha is red; beta is blue; gamma is green; delta is grey"
       && manyValue.settled.every((p) => typeof p.shownBy === "string" && p.shownBy.includes(" went ") && /manymark newer zq9/.test(p.by.title ?? "")) && String(manyValue.title).startsWith("[settled in part: 4] "),
@@ -1451,9 +1454,10 @@ try {
   const EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
   // Review pass 1: the line itself says the thought has moved, and the reply keys the mark once (the value alone said it).
   assert(lineOf(edited.text).length === 1 && !lineOf(edited.text)[0].includes("we bill monthly") && ![editedSearch, editedList].some((r) => lineOf(r.text).some((l) => l.includes("we bill monthly")))
-      && [editedSearch, editedList].every((r) => lineOf(r.text).some((l) => l.includes("«the cap is 40 seats» is done or settled")))
-      // (Review pass 7: with its statement, before the thought that shows the part: the mark is of this result's text.)
-      && lineOf(edited.text)[0].includes(`«the cap is 40 seats» is done or settled (edited since judged), shown by Result ${place(rowsOf(edited), newer)} ${TAIL}`)
+      && [editedSearch, editedList].every((r) => lineOf(r.text).some((l) => l.includes("⚠ Settled in part: 1 is done or settled") && l.endsWith(SAID("the cap is 40 seats"))))
+      // (Review pass 7: with its statement, before the thought that shows the part: the mark is of this result's text.
+      // SMD-4700: with the statement's number, the statement itself after the line's last label.)
+      && lineOf(edited.text)[0].endsWith(`: 1 is done or settled (edited since judged), shown by Result ${place(rowsOf(edited), newer)} ${TAIL}${SAID("the cap is 40 seats")}`)
       && edited.text.split(EDITED_KEY).length === 2 && !kw.text.includes(EDITED_KEY)
       && rowsOf(edited).find((h) => h.id === older)?.settled?.length === 1 && rowsOf(edited).find((h) => h.id === older)?.settled?.[0]?.editedSince === true,
     "a statement edited out of its thought is on no page's line; the part still said stays, and its line says its thought was edited since it was judged, the reply keying that mark once");
@@ -3721,6 +3725,25 @@ console.log("\n[16] Every write tool answers its typed result beside the text, a
     assert(r.isError && r.text.startsWith(lead) && r.sc?.code === code && r.sc?.retryable === false, `capture_thought refuses a bad shape as ${code}, final, in the words it always had (${r.text.slice(0, 60)})`);
     holds(`capture_thought's ${code}`, r);
   }
+  // A malformed derived_from entry among valid ones is named by its position (SMD-2470), to a write key and a capture
+  // key alike — a shape says nothing of whether a thought exists — so the session hook drops it alone and keeps the
+  // valid sources, where a refusal naming no position cost it the whole list.
+  {
+    const other = (await result("capture_thought", { content: `${marker}: a second source for SMD-2470` })).sc?.id as string;
+    const mixed = { content: `${marker} smd2470 a malformed source among valid ones`, derived_from: [capId, "nope", other] };
+    const byWriter = await result("capture_thought", mixed);
+    const byCapture = replyOf(await client.rpc("tools/call", { name: "capture_thought", arguments: mixed }, { key: CAPTURE_KEY }));
+    for (const [who, r] of [["a write key", byWriter], ["a capture key", byCapture]] as const) {
+      assert(r.isError && r.sc?.code === "REFUSED_DERIVED_FROM_SHAPE" && r.sc?.retryable === false && JSON.stringify(r.sc?.positions) === "[1]"
+          && r.text.includes('not "nope" (derived_from[1]).') && !/derived_from\[[02]\]/.test(r.text),
+        `${who}'s derived_from [valid, "nope", valid] is refused REFUSED_DERIVED_FROM_SHAPE with positions [1], the text naming derived_from[1] alone (${JSON.stringify(r.sc?.positions)}; ${r.text.slice(0, 160)})`);
+      holds(`capture_thought's REFUSED_DERIVED_FROM_SHAPE by position, to ${who}`, r);
+    }
+    // Every malformed entry, not the first alone: the hook drops them all in one retry.
+    const two = await result("capture_thought", { ...mixed, derived_from: [capId, "nope", other, "nah", "nor-this"] });
+    assert(two.isError && JSON.stringify(two.sc?.positions) === "[1,3,4]" && two.text.endsWith('not "nope" (derived_from[1]), nor what derived_from[3] and derived_from[4] hold.'),
+      `every malformed entry's position is named, in the value and the text (${JSON.stringify(two.sc?.positions)}; ${two.text.slice(-100)})`);
+  }
 
   // A fault in capture: the store does not answer as itself (here a function
   // the write needs is gone). The verdict is STORE_UNAVAILABLE, retryable —
@@ -3923,16 +3946,18 @@ console.log("\n[18] The serving entry wires the durable job store when it first 
       if (!answered) await Bun.sleep(100);
     }
     assert(answered, "the entry answers a keyless /health, which builds no store");
-    while (status === "running" && Date.now() < deadline) {
-      status = (await sql`SELECT status FROM jobs WHERE id = ${jobId}::uuid`)[0]?.status;
-      if (status === "running") await Bun.sleep(100);
-    }
+    // A job's status until it leaves `running` or the deadline passes, read at least once: a start that never answered
+    // spends the whole deadline, and a row must not say `running` of a job it never read (SMD-3301).
+    const settled = async (id: string): Promise<string> => {
+      for (;;) {
+        const s = String((await sql`SELECT status FROM jobs WHERE id = ${id}::uuid`)[0]?.status);
+        if (s !== "running" || Date.now() >= deadline) return s;
+        await Bun.sleep(100);
+      }
+    };
+    status = await settled(jobId);
     assert(status === "lost", `the retired MCP server's job (door open-brain) is reconciled to lost at start-up, before any keyed request (${status})`);
-    let own = "running";
-    while (own === "running" && Date.now() < deadline) {
-      own = (await sql`SELECT status FROM jobs WHERE id = ${apiJob}::uuid`)[0]?.status;
-      if (own === "running") await Bun.sleep(100);
-    }
+    const own = await settled(apiJob);
     const [{ status: other }] = await sql`SELECT status FROM jobs WHERE id = ${otherJob}::uuid`;
     assert(own === "lost" && other === "running", `…and the REST core's own prior one, while a door it does not name is left alone (${own}, ${other})`);
   } finally {

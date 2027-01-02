@@ -590,7 +590,8 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
             // a word of the other thought would fail here (the row read the absence of two names).
             && Object.keys(marked).sort().join() === "acceptedAt,by,editedSince,group,id,otherIs,shownByInText,statement,word" && Object.keys(marked.by).sort().join() === "created_at,id,supersededBy,trust"
             && own.content[0].text === m.text && same(own.structuredContent, m.sc)
-            && m.text.split("⚠ Settled in part: «first thought» is done or settled, shown by ").length === 2,
+            // SMD-4700: the statement after the line's last label.
+            && m.text.split("⚠ Settled in part: 1 is done or settled, shown by ").length === 2 && m.text.split("(its first 20 parts). The statement: «first thought»").length === 2,
           `${tool} on a page with that thought: REST's row gives the part with its statement and the thought that shows it by id, those fields and no other, so no word or title of it; the tool's reply is that page rendered, its one line and its value (${r.status}; ${JSON.stringify(marked)?.slice(0, 120)}; ${firstDiff((own.structuredContent ?? {}) as Record<string, unknown>, (m.sc ?? {}) as Record<string, unknown>)})`);
       }
     } catch (e) {
@@ -1725,20 +1726,28 @@ console.log("\n[9] `bun api.ts` as the entry wires the durable job store for the
       if (!answered) await Bun.sleep(100);
     }
     assert(answered, "the REST core answers its keyless /health as Bun's entry, which builds no store");
-    while (mineStatus === "running" && Date.now() < deadline) {
+    // Read at least once, the deadline spent or not: a start that never answered spends it all, and the row must not
+    // say `running` of a job it never read (SMD-3301).
+    for (;;) {
       mineStatus = await status(mine);
-      if (mineStatus === "running") await Bun.sleep(100);
+      if (mineStatus !== "running" || Date.now() >= deadline) break;
+      await Bun.sleep(100);
     }
     assert(mineStatus === "lost", `the REST core's own job left running is reconciled to lost at start-up, before any keyed request (${mineStatus})`);
     assert((await status(theirs)) === "running", "…and a live job of a door it does not name, on the same database, is not");
-    const scan = await realFetch(`http://127.0.0.1:${port}/v1/scans`, { method: "POST", headers: { "x-brain-key": KEYS.reader, "content-type": "application/json" }, body: JSON.stringify({ limit: 5 }) });
-    const { jobId } = await scan.json() as { jobId: string };
+    // A dead child, or an answer that is not JSON, fails the row with what came back, not the suite (SMD-3301).
+    const scan = await realFetch(`http://127.0.0.1:${port}/v1/scans`, { method: "POST", headers: { "x-brain-key": KEYS.reader, "content-type": "application/json" }, body: JSON.stringify({ limit: 5 }) })
+      .then(async (r) => ({ status: r.status, text: await r.text() }))
+      .catch((e: Error) => ({ status: 0, text: `(no answer: ${e.message})` }));
+    let jobId: unknown;
+    try { jobId = (JSON.parse(scan.text) as { jobId?: unknown }).jobId; } catch {}
+    const jobUuid = typeof jobId === "string" && /^[0-9a-f-]{36}$/i.test(jobId) ? jobId : undefined;
     let door: string | undefined;
-    for (let i = 0; i < 50 && door === undefined; i++) {
-      door = (await sql`SELECT door FROM jobs WHERE id = ${jobId}::uuid`)[0]?.door;
+    for (let i = 0; jobUuid !== undefined && i < 50 && door === undefined; i++) {
+      door = (await sql`SELECT door FROM jobs WHERE id = ${jobUuid}::uuid`)[0]?.door;
       if (door === undefined) await Bun.sleep(100);
     }
-    assert(scan.status === 202 && door === "open-brain-api", `a scan the REST core starts is recorded as its own (${scan.status}, door ${door})`);
+    assert(scan.status === 202 && door === "open-brain-api", `a scan the REST core starts is recorded as its own (${scan.status}, door ${door}${jobUuid === undefined ? `, no job id in ${JSON.stringify(scan.text.slice(0, 120))}` : ""})`);
   } finally {
     child.kill();
     const hung = setTimeout(() => child.kill("SIGKILL"), 10_000);
@@ -1900,6 +1909,41 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
       && badLease.status === 400 && badLease.body.code === "REFUSED_INPUT" && blankPiece.status === 400 && blankPiece.body.problem === "piece"
       && noId.status === 404 && noId.body.code === "CLAIM_NOT_FOUND" && noClaim.status === 404 && noClaim.body.code === "CLAIM_NOT_FOUND",
     `arguments 115 refuses: a ticket key that is none, a malformed token and a blank piece 400 REFUSED_CLAIM_INPUT by rule; a lease of 59 s 400 by the schema; an id that is no uuid, or no claim's, 404 CLAIM_NOT_FOUND (${badTicket.status}/${badTicket.body.problem} ${badToken.status}/${badToken.body.problem} ${badLease.status} ${blankPiece.status}/${blankPiece.body.problem} ${noId.status} ${noClaim.status})`);
+
+  // SMD-5563: a NUL in a claim's text reached Postgres, which refuses the byte (22021) before 115's cleaning runs, and
+  // came back a 500 FAILED in Postgres's words. Now the schema refuses it first: a 400 naming the field, through both
+  // doors, nothing written and nothing released.
+  {
+    const NUL = String.fromCharCode(0);
+    const overMcp = async (name: string, args: Record<string, unknown>): Promise<Reply> => {
+      try { return await mcp(name, args); } catch (e) { return { text: (e as Error).message, sc: {}, isError: true }; }
+    };
+    const restCases: [string, Answer][] = [
+      ["ticket", await rest("POST", "/v1/claims", { ticket: `SMD-9303${NUL}` })],
+      ["piece", await rest("POST", "/v1/claims", { ticket: "SMD-9303", piece: `PR 1${NUL}` })],
+      ["label", await rest("POST", "/v1/claims", { ticket: "SMD-9303", label: `label${NUL}` })],
+      ["ticket", await rest("GET", "/v1/claims?ticket=SMD-9303%00", undefined, KEYS.reader)],
+      ["holder", await rest("GET", "/v1/claims?holder=writer%00", undefined, KEYS.reader)],
+      ["reason", await rest("POST", `/v1/claims/${mine?.id}/release`, { token, reason: `done${NUL}` })],
+    ];
+    const mcpCases: [string, Reply][] = [
+      ["ticket", await overMcp("claim_work", { ticket: `SMD-9303${NUL}` })],
+      ["piece", await overMcp("claim_work", { ticket: "SMD-9303", piece: `PR 1${NUL}` })],
+      ["label", await overMcp("claim_work", { ticket: "SMD-9303", label: `label${NUL}` })],
+      ["ticket", await overMcp("list_claims", { ticket: `SMD-9303${NUL}` })],
+      ["reason", await overMcp("release_claim", { id: mine?.id, token, reason: `done${NUL}` })],
+    ];
+    const restRefused = restCases.filter(([field, r]) => !(r.status === 400 && r.body.code === "REFUSED_INPUT"
+      && (r.body.issues as { path: string; message: string }[] | undefined)?.some((i) => i.path === field && i.message === "may not hold a NUL character")
+      && !/invalid byte sequence|0x00|FAILED/.test(JSON.stringify(r.body))));
+    const mcpRefused = mcpCases.filter(([field, r]) => !(r.isError && r.text.includes("may not hold a NUL character") && r.text.includes(field) && !/invalid byte sequence|0x00|FAILED/.test(r.text) && !r.text.includes(NUL)));
+    const stillMine = await rest("GET", "/v1/claims?ticket=SMD-9301", undefined, KEYS.reader);
+    const unwritten = await rest("GET", "/v1/claims?ticket=SMD-9303&include_ended=true", undefined, KEYS.reader);
+    assert(restRefused.length === 0 && mcpRefused.length === 0
+        && ((stillMine.body.claims as Claim[] | undefined) ?? []).some((c) => c.id === mine?.id && c.state === "live")
+        && ((unwritten.body.claims as Claim[] | undefined) ?? []).length === 0,
+      `a NUL in claim_work's ticket, piece or label, list_claims' ticket or holder, or release_claim's reason is a 400 REFUSED_INPUT naming the field, "may not hold a NUL character", over REST and MCP, never a 500 nor Postgres's words; no claim made, none released (REST off: ${restRefused.map(([f, r]) => `${f} ${r.status} ${JSON.stringify(r.body).slice(0, 120)}`).join(" | ") || "none"}; MCP off: ${mcpRefused.map(([f, r]) => `${f} ${r.text.slice(0, 120)}`).join(" | ") || "none"})`);
+  }
 
   // Release: the rival unforced is refused; the writer as operator forces with a reason; without one, 400.
   const unforced = await rest("POST", `/v1/claims/${rivals?.id}/release`, { reason: "stuck" });
