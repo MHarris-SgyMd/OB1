@@ -142,7 +142,7 @@ export function cliNumbers<T extends number | undefined>(cli: CommandLine<"worke
 // ── The start ────────────────────────────────────────────────────────────────
 
 /** A caller's stamper (the sleep scheduler's), through which the start's wait says itself. */
-type StartStamper = { startWait?: (on: boolean) => Promise<void> | void } | null;
+type StartStamper = { startWait?: (on: boolean, answered?: boolean) => Promise<void> | void; startAnswered?: () => Promise<void> | void } | null;
 
 /** What a claim pass's start reads of its run() options. */
 type StartOptions = { url?: string; signal?: AbortSignal; check?: boolean; banner?: boolean; summary?: boolean; admit?: Admit; onStart?: (r: StartResult) => void; stamper?: StartStamper };
@@ -179,6 +179,12 @@ export type PassStart = {
   banner: boolean;
   /** The caller's stamper, for the start's wait. */
   stamper: StartStamper | undefined;
+  /**
+   * Whether the start's probe was made and answered with nothing refused, at once or after its wait (SMD-5704):
+   * set by startProbe and startWait, read where a follower makes a row of its own (followerStamper), which marks
+   * its provider answered. False where no probe is made: a one-shot run, a read beside one.
+   */
+  providerAnswered: boolean;
   /** The end-of-run summary's queries, which a pass the scheduler drives leaves out (SMD-2752). */
   summary: boolean;
   /** The scheduler's admit gate before each pass's writes (SMD-3379 PR 1b), when it drives the pass. */
@@ -215,6 +221,7 @@ export function passStart(opts: StartOptions, writer: Writer, o: { stopped: stri
     url: opts.url ?? "",
     banner: opts.banner !== false,
     stamper: opts.stamper,
+    providerAnswered: false,
     summary: opts.summary !== false,
     admit: opts.admit,
     refused: (kind, line) => {
@@ -251,6 +258,13 @@ export async function startProbe(start: PassStart, o: { probe: (wake?: AbortSign
   if (start.stoppedEarly()) return { code: 130 };
   const first = await probeAtStart({ probe: o.probe, refusal: o.refusal, wake: start.signal });
   if ("refused" in first) return { code: start.refused(first.refused.kind, first.refused.line) };
+  if (first.out === null) {
+    // The first probe answered and nothing refuses the start: said through the caller's stamper in a word of its
+    // own, no wait begun, so a wait of this pass that a set-down or a stop ended earlier is known to be over
+    // (SMD-5704, the outage notice's mark).
+    start.providerAnswered = true;
+    await start.stamper?.startAnswered?.();
+  }
   return { out: first.out };
 }
 
@@ -320,6 +334,7 @@ export async function startWait(start: PassStart, o: {
   });
   if (waited === null) return start.stoppedWaiting();
   if (waited !== "up") return start.refused(waited.refused.kind, waited.refused.line);
+  start.providerAnswered = true;
   return null;
 }
 
@@ -448,13 +463,19 @@ export function followerStamper(o: {
   stamper: PassStamper | null | undefined;
   err: Writer["err"];
   onError?: (e: Error) => void;
+  /** The start's word that its probe was answered (PassStart.providerAnswered): the engine's own row marks it (SMD-5704). */
+  answered?: boolean;
 }): PassStamper | null {
   if (o.stamper !== undefined) return o.follow ? o.stamper : null;
   if (!o.follow) return null;
-  return passStamper({
+  const own = passStamper({
     sql: o.sql, worker: o.worker, job: o.job, intervalS: o.follow,
     onError: o.onError ?? ((e) => o.err(`  heartbeat ${stampKey(o.worker, o.job)} not written: ${e.message.split("\n")[0]} — a role needs the worker grant group (INSERT, UPDATE on ob1_config); the follower goes on`)),
   });
+  // A follower started again mid-outage waits at its start with no row; the row it makes once its provider answers
+  // says so, by its own name, at its first stamp.
+  if (o.answered) own.answered?.(o.worker);
+  return own;
 }
 
 /**

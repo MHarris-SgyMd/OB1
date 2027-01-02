@@ -30,8 +30,8 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, requireDatabaseUrl } from "../db/test-support.ts";
-import { bootBrain, mcpClient, quietPort, replyOf, stubAnswer } from "./test-support.ts";
+import { childPort, createAssert, requireDatabaseUrl, stopOnCut } from "../db/test-support.ts";
+import { bootBrain, mcpClient, quietPort, replyOf, stubAnswer, type McpClient } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import {
   DEFAULT_EGRESS_MODE, decideCalls, describeEgress, flagOn, localKnob, mayLeaveBox, parseEgressTerms, refusesEverything, resolveEgressPolicy, termMatches,
@@ -43,7 +43,9 @@ import { setModelCallHook } from "./model-call.ts";
 import { judgePair } from "./consolidate.ts";
 import { extractEntities } from "./entities.ts";
 
-const { assert, report } = createAssert();
+const { assert, report, cut } = createAssert();
+/** The REST cores and the MCP server's entry the suite starts, stopped if the run is cut by a signal or a throw (SMD-5490). */
+const atCut = stopOnCut(cut);
 
 const URL_ = requireDatabaseUrl("test-egress.ts");
 
@@ -622,12 +624,23 @@ console.log("\n[9] The provider away, a capture the gate allows is saved without
 // holding the forward key that core's MCP_ACCESS_KEYS lists (FORWARD_ENTRY).
 const FORWARD_KEY = "f0".repeat(32);
 const FORWARD_ENTRY = `mcp-forwarder:forward:${hashKey(FORWARD_KEY)}`;
-const mcpEntry = (restPort: number) => Bun.spawn(["bun", "--no-env-file", "index.ts"], {
+const mcpEntry = (restPort: number) => atCut.child(Bun.spawn(["bun", "--no-env-file", "index.ts"], {
   cwd: `${import.meta.dir}/../mcp-server`,
   env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_REST_URL: `http://127.0.0.1:${restPort}`, OB1_FORWARDER_KEY: FORWARD_KEY, OB1_PLUGINS: "" },
   stdout: "pipe",
   stderr: "pipe",
-});
+}));
+// A tool call through the entry: its reply's text and whether it is a tool error. mcpClient's rpc throws where the
+// entry is dead or answers no MCP message; here that is a tool error saying what came back, so the row that called
+// fails and the suite runs on (SMD-3301).
+const toolCaller = (atMcp: McpClient) => async (name: string, args: Record<string, unknown>) => {
+  try {
+    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
+    return { text, isError };
+  } catch (e) {
+    return { text: `(no answer: ${(e as Error).message})`, isError: true };
+  }
+};
 
 console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD-2889): a capture saved while the provider is down gets its vector once the provider answers, with no hand step — embedded once, though two REST cores each run a mender; semantic search finds it, and keyed /health counts none waiting");
 {
@@ -651,7 +664,7 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     OB1_PG_POOL: "1",
   });
   // The second REST core: a mender of its own, the two taking turns under the leader lock.
-  const child = Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: childEnv(), stdout: "pipe", stderr: "pipe" });
+  const child = atCut.child(Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: childEnv(), stdout: "pipe", stderr: "pipe" }));
   // The first, with the key to its coordinator's slot relay (SMD-3379 PR 3b-2): a stand-in coordinator that answers each
   // ask `own` and records what the api's own process sends — api.ts asks for the socket (`relaySocket`), no other process.
   const relayKey = "relay-key-of-this-brain-0123";
@@ -661,17 +674,13 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     fetch: (req, srv) => { relayed.key = req.headers.get("x-brain-key"); return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
     websocket: { message(ws, m) { const f = JSON.parse(String(m)); relayed.frames.push(f); if (f.slot === "ask" && f.cls === "background") ws.send(JSON.stringify({ slot: "own", id: f.id })); } },
   });
-  const api = Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: { ...childEnv(), OB1_SLOT_RELAY_KEY: relayKey, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${relayStub.port}/v1/relay` }, stdout: "pipe", stderr: "pipe" });
+  const api = atCut.child(Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: { ...childEnv(), OB1_SLOT_RELAY_KEY: relayKey, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${relayStub.port}/v1/relay` }, stdout: "pipe", stderr: "pipe" }));
   const [childServed, apiServed] = await Promise.all([childPort(child, 20_000), childPort(api, 20_000)]);
   const serverPort = childServed.port, apiPort = apiServed.port;
   const mcp = mcpEntry(apiPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
-  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
-  const rpc = async (name: string, args: Record<string, unknown>) => {
-    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
-    return { text, isError };
-  };
+  const rpc = toolCaller(mcpClient(`${at}/mcp`, OPEN_KEY));
   let provider: ReturnType<typeof Bun.serve> | undefined;
   let mended = false;
   try {
@@ -686,22 +695,31 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     const id = /id ([0-9a-f-]{36})/.exec(cap.text)?.[1];
     assert(!cap.isError && !!id && /saved WITHOUT a vector/.test(cap.text) && /the server embeds it by itself once the provider answers/.test(cap.text),
       `the provider down: saved without a vector, and the reply says the server will embed it (${cap.text.replace(/\n+/g, " / ").slice(0, 200)})`);
-    const health = async () => (await (await fetch(`${at}/health`, { headers: { "x-brain-key": OPEN_KEY } })).json() as { database?: { vectorless?: number } }).database?.vectorless;
+    // Undefined where the entry is dead or answers no record, which fails the row that reads it (SMD-3301).
+    const health = async () => {
+      try {
+        return ((await (await fetch(`${at}/health`, { headers: { "x-brain-key": OPEN_KEY } })).json()) as { database?: { vectorless?: number } }).database?.vectorless;
+      } catch {
+        return undefined;
+      }
+    };
     // [6]'s refused rows wait too: this server declares its provider local, so the gate refuses none of them.
     const waiting = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE embedding IS NULL`)[0].n;
     assert(waiting >= 1 && (await health()) === waiting, `keyed /health counts the rows that wait, this one among them (${waiting})`);
     // Several of the menders' ticks with the provider still down: nothing changes, and the outage is said once.
     await Bun.sleep(11_000);
-    const [still] = await sql`SELECT embedding IS NULL AS bare FROM thoughts WHERE id = ${id!}::uuid`;
-    assert(still.bare === true, "the provider still down after the first ticks: the row waits");
+    // The row read only where the capture gave its id: a failed capture leaves none to read, and the rows that read it
+    // fail rather than throw (SMD-3301).
+    const [still] = id === undefined ? [] : await sql`SELECT embedding IS NULL AS bare FROM thoughts WHERE id = ${id}::uuid`;
+    assert(still?.bare === true, `the provider still down after the first ticks: the row waits (${id === undefined ? "no id captured" : JSON.stringify(still)})`);
     // The provider back on its port; no hand step.
     provider = Bun.serve({ port: providerPort, ...stubOpts, hostname: "127.0.0.1" });
-    for (let deadline = Date.now() + 15_000; !mended && Date.now() < deadline; ) {
-      mended = (await sql`SELECT embedding IS NOT NULL AS has FROM thoughts WHERE id = ${id!}::uuid`)[0].has === true;
+    for (let deadline = Date.now() + 15_000; id !== undefined && !mended && Date.now() < deadline; ) {
+      mended = (await sql`SELECT embedding IS NOT NULL AS has FROM thoughts WHERE id = ${id}::uuid`)[0]?.has === true;
       if (!mended) await Bun.sleep(200);
     }
-    const [row] = await sql`SELECT embedding_model FROM thoughts WHERE id = ${id!}::uuid`;
-    assert(mended && row.embedding_model === EMB_MODEL, `the provider back: within 15 s at a 1 s interval the row has its vector and label, no hand step (${JSON.stringify(row)})`);
+    const [row] = id === undefined ? [] : await sql`SELECT embedding_model FROM thoughts WHERE id = ${id}::uuid`;
+    assert(mended && row?.embedding_model === EMB_MODEL, `the provider back: within 15 s at a 1 s interval the row has its vector and label, no hand step (${JSON.stringify(row)})`);
     // Every row that waited mended (the rows behind it in id order may be a tick behind), then counted.
     for (let deadline = Date.now() + 15_000; (await health()) !== 0 && Date.now() < deadline; ) await Bun.sleep(200);
     assert((await health()) === 0, "keyed /health: none wait");
@@ -709,7 +727,7 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     const [events] = await sql`SELECT count(*)::int AS n, count(DISTINCT thought_id)::int AS rows FROM thought_audit WHERE actor_name = 'vector-mender'`;
     assert(embeds === 1 && events.n === events.rows && events.n === waiting, `two menders, each row embedded and written once (${embeds} embedding call(s) for this text; ${events.n} mender events over ${events.rows} rows, ${waiting} waited)`);
     const found = await rpc("search_thoughts", { query: content, limit: 5 });
-    assert(!found.isError && found.text.includes(id!), "semantic search finds it");
+    assert(!found.isError && id !== undefined && found.text.includes(id), `semantic search finds it (${found.text.replace(/\n+/g, " / ").slice(0, 160)})`);
 
     // One REST core's mender alone: the second stopped (as the stack runs one,
     // SMD-2287), the provider down again, a capture through REST; the provider
@@ -737,6 +755,10 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     const slots = relayed.frames.map((f) => `${f.slot}${f.cls ? `:${f.cls}` : ""}`);
     assert(relayed.key === relayKey && slots.includes("ask:background") && slots.includes("running:background") && slots.includes("done"),
       `with OB1_SLOT_RELAY_KEY, the REST core's own process asks its coordinator's relay for its model calls, with the key: a background ask, its own share reported running, and done (${[...new Set(slots)].join(", ")})`);
+  } catch (e) {
+    // Anything else a dead child or a wrong answer throws (the REST core's own reads, say) ends the section at a failed
+    // row, not the suite: the rows of its stop below and the sections after it still run (SMD-3301).
+    assert(false, `[10] stopped, the rest of its rows unrun: ${(e as Error).message}`);
   } finally {
     child.kill();
     api.kill();
@@ -765,7 +787,7 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
   // The REST core, which holds the provider's state, and the MCP server's entry in front of it, as the stack runs
   // them (SMD-2287 PR 6a: index.ts did both). The mender off, so the only thing that can see the provider back is
   // the re-probe.
-  const child = Bun.spawn(["bun", "--no-env-file", "api.ts"], {
+  const child = atCut.child(Bun.spawn(["bun", "--no-env-file", "api.ts"], {
     cwd: import.meta.dir,
     env: {
       ...(process.env.OB1_BACKGROUND_SLOTS !== undefined ? { OB1_BACKGROUND_SLOTS: process.env.OB1_BACKGROUND_SLOTS } : {}),
@@ -775,21 +797,19 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
     },
     stdout: "pipe",
     stderr: "pipe",
-  });
+  }));
   const childServed = await childPort(child, 20_000);
   const serverPort = childServed.port;
   const mcp = mcpEntry(serverPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
-  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
-  const rpc = async (name: string, args: Record<string, unknown>) => {
-    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
-    return { text, isError };
-  };
+  const rpc = toolCaller(mcpClient(`${at}/mcp`, OPEN_KEY));
   type Provider = { status: string; since?: string; reason?: string; clears?: string; by?: string; reprobeS?: number | null; reprobeByCall?: boolean };
   // A keyed /health that misses its deadline answers plain `ok`: no record, said as such rather than thrown (review pass 1).
+  // A dead entry answers nothing, said as such too (SMD-3301).
   const keyed = async (): Promise<Provider | undefined> => {
-    const t = await (await fetch(`${at}/health`, { headers: { "x-brain-key": OPEN_KEY } })).text();
+    let t: string;
+    try { t = await (await fetch(`${at}/health`, { headers: { "x-brain-key": OPEN_KEY } })).text(); } catch (e) { return { status: `no answer: ${(e as Error).message}` }; }
     try { return (JSON.parse(t) as { provider?: Provider }).provider; } catch { return { status: `not a record: ${t.slice(0, 40)}` }; }
   };
   let provider: ReturnType<typeof Bun.serve> | undefined;
@@ -820,9 +840,9 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
     const id = /id ([0-9a-f-]{36})/.exec(cap.text)?.[1];
     assert(!cap.isError && !!id && /saved WITHOUT a vector/.test(cap.text), `a capture lands, without its vector (${cap.text.replace(/\n+/g, " / ").slice(0, 160)})`);
     const kw = await rpc("search_thoughts_keyword", { query: "DGV-2890" });
-    assert(!kw.isError && kw.text.includes(id!), `keyword search finds it (${kw.text.slice(0, 120)})`);
+    assert(!kw.isError && id !== undefined && kw.text.includes(id), `keyword search finds it (${kw.text.slice(0, 120)})`);
     const sem = await rpc("search_thoughts", { query: "DGV-2890", limit: 5 });
-    assert(!sem.isError && sem.text.includes(id!), `search_thoughts answers by its exact match (${sem.text.replace(/\n+/g, " / ").slice(0, 160)})`);
+    assert(!sem.isError && id !== undefined && sem.text.includes(id), `search_thoughts answers by its exact match (${sem.text.replace(/\n+/g, " / ").slice(0, 160)})`);
     const info = await rpc("brain_info", {});
     assert(/^Provider:\s+unreachable since \S+ \(the connection was refused\) — serving degraded: .*; re-probed every 1 s by GET \/models$/m.test(info.text), `brain_info's Provider row says so (${info.text.split("\n").find((l) => l.startsWith("Provider:"))})`);
     // The provider comes up on its port: no call is made (the mender off, no
@@ -867,6 +887,9 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
     }
     assert(back && models - modelsAt >= probeCalls - probesAt, `the embeddings call back: answering within the interval, by the call-shaped probe, each after a GET /models that answered (${models - modelsAt} GET, ${probeCalls - probesAt} call(s))`);
     assert(child.exitCode === null && !child.killed, "the same process throughout: no exit, no restart");
+  } catch (e) {
+    // As [10]'s: a throw ends the section at a failed row, not the suite (SMD-3301).
+    assert(false, `[11] stopped, the rest of its rows unrun: ${(e as Error).message}`);
   } finally {
     child.kill();
     mcp.kill();

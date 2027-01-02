@@ -20,15 +20,22 @@
 import { chmodSync, existsSync, lchownSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHILDREN, COORDINATOR_OWN, OWNED, PASSES, childEnv, childHome, coordinate, coordinatorValue, planPasses, relayMark, relaySettings, runOnce, type Child } from "./coordinator.ts";
+import { CHILDREN, COORDINATOR_OWN, OWNED, PASSES, childEnv, childHome, coordinate as startCoordinator, coordinatorValue, planPasses, relayMark, relaySettings, runOnce, type Child } from "./coordinator.ts";
 import type { Relay, RelayPort } from "./slot-relay.ts";
 import { hashKey, parseRegistry, startBroker } from "../deploy/federated/broker.ts";
 import { rowWriter } from "./pass-stamp.ts";
 import { relayKeyProblem } from "../server-portable/slots.ts";
 import { supervise } from "./supervise.ts";
-import { createAssert, type BooleanAssert } from "./test-support.ts";
+import { createAssert, stopOnCut, type BooleanAssert } from "./test-support.ts";
 
-const { assert, report } = createAssert();
+const { assert, report, cut } = createAssert();
+/**
+ * Every coordinator the suite runs in its own process, and the directories it makes, held until they end: a run cut
+ * by a signal or a throw sends each coordinator its stop, which signals the scripts it planted (three of them run
+ * until a SIGTERM), and removes the directories (SMD-5490).
+ */
+const atCut = stopOnCut(cut);
+const coordinate = (opts: Parameters<typeof startCoordinator>[0]) => atCut.supervisor(startCoordinator(opts));
 const ok: BooleanAssert = assert;
 
 const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c.name).join(",");
@@ -196,7 +203,7 @@ if (!existsSync(composePath)) {
   // db/sensitivity.ts (SMD-4721). Not dashboard/serve.ts: it imports the GUI's
   // build output, which a checkout lacks until the image builds it, so bun build
   // cannot read its graph here; it imports nothing of db/.
-  const out = mkdtempSync(join(tmpdir(), "ob1-coordinator-graph-"));
+  const out = atCut.dir(mkdtempSync(join(tmpdir(), "ob1-coordinator-graph-")));
   try {
     const servers = ["../server-portable/api.ts", "../server-portable/preflight.ts", "../mcp-server/index.ts"];
     const entries = ["coordinator.ts", ...new Set(Object.values(CHILDREN).map((c) => c.script)), ...servers].map((f) => join(import.meta.dir, f));
@@ -215,8 +222,15 @@ if (!existsSync(composePath)) {
     ok(missing.length === 0, `every db/ module the passes and the servers import reaches the server image: .dockerignore lets it in and the Dockerfile copies it (missing: ${missing.join(", ") || "none"})`);
     ok(extra.length === 0 && copied.has("db/config.mjs"), `…and the image copies no db/ script the passes and the servers do not import (extra: ${extra.join(", ") || "none"})`);
     ok(!kept("db/test-coordinator.ts") && !kept("db/test-live.ts"), "…and the suites stay out of it (the guard's teeth: the rules do exclude)");
+    // deploy/ too (SMD-5504): the coordinator's dispatch lints and reads a plugin's workflow files by the workflow
+    // rules' own functions, so that module is in the graph, and the image copies it to where the import resolves.
+    const deployFiles = inputs.filter((f) => f.startsWith("deploy/"));
+    const lines = dockerfile.replace(/\\\n\s*/g, " ").split("\n");
+    const copiedTo = (f: string) => lines.some((l) => l.startsWith("COPY ") && l.split(/\s+/).slice(1, -1).includes(f) && l.split(/\s+/).at(-1) === `/app/${f.slice(0, f.lastIndexOf("/") + 1)}`);
+    const unshipped = deployFiles.filter((f) => !kept(f) || !copiedTo(f));
+    ok(deployFiles.includes("deploy/orchestration/workflow-rules.ts") && unshipped.length === 0, `every deploy/ module the coordinator and the servers import reaches the image, at its own path (${deployFiles.join(", ")}; missing: ${unshipped.join(", ") || "none"})`);
   } finally {
-    rmSync(out, { recursive: true, force: true });
+    atCut.removeDir(out);
   }
   ok(!["sleep", "extract", "consolidate", "board-sync"].some((s) => s in compose.services), "the four services it replaced are gone");
 }
@@ -237,7 +251,7 @@ if (!existsSync(composePath)) {
       && (() => { const r = relaySettings({ OB1_SLOT_BROKER_URL: "wss://broker.example/v1/slots", OB1_SLOT_BROKER_KEY: "k" }); return !!r && "url" in r; })(),
     "a URL that is no ws:// or wss:// one is said; wss is taken");
 
-  const dir = mkdtempSync(join(tmpdir(), "ob1-coordinator-relay-"));
+  const dir = atCut.dir(mkdtempSync(join(tmpdir(), "ob1-coordinator-relay-")));
   const probe = join(dir, "probe.ts");
   writeFileSync(probe, `import { writeFileSync } from "node:fs";\nwriteFileSync(process.env.PROBE_OUT, JSON.stringify({ relay: process.env.OB1_SLOT_RELAY ?? null, channel: typeof process.send, key: "OB1_SLOT_BROKER_KEY" in process.env }));\nif (typeof process.send === "function") process.send({ slot: "ask", id: "p1", base: "http://h:1/v1", model: "m", cls: "background" });\nsetInterval(() => {}, 1000);\nprocess.on("SIGTERM", () => process.exit(0));\n`);
   const runWith = async (relay: Relay | null, out: string) => {
@@ -417,7 +431,7 @@ if (!existsSync(composePath)) {
     await Promise.race([c.done, Bun.sleep(5000)]);
     ok(lines.some((l) => said.test(l)) && !lines.some((l) => /\/v1\/relay \(OB1_SLOT_RELAY_KEY\)/.test(l)), `${what}: said, and nothing listens (${lines.join(" | ")})`);
   }
-  rmSync(dir, { recursive: true, force: true });
+  atCut.removeDir(dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -438,7 +452,7 @@ if (!root) {
   writeFileSync(target, "root's\n");
   symlinkSync(target, join(dumps, "link"));
   const plant = async (asOwnUsers: boolean) => {
-    const dir = mkdtempSync(join(tmpdir(), "ob1-coordinator-"));
+    const dir = atCut.dir(mkdtempSync(join(tmpdir(), "ob1-coordinator-")));
     chmodSync(dir, 0o777);
     const holder = join(dir, "holder.ts");
     const reader = join(dir, "reader.ts");
@@ -464,7 +478,7 @@ if (!root) {
     } finally {
       c.stop("SIGTERM");
       await Promise.race([c.done, Bun.sleep(5000)]);
-      rmSync(dir, { recursive: true, force: true });
+      atCut.removeDir(dir);
     }
   };
   // A directory at the path a HOME once had, made ahead by another user, open to all: never a pass's HOME.
@@ -491,7 +505,7 @@ if (!root) {
   ok(own.r?.got === "EACCES", `the reader cannot read the holder's /proc/<pid>/environ (got ${own.r?.got ?? "no answer"})`);
   ok(own.said.some((l) => /^coordinator: runs board-sync \(uid 1101\) and sleep \(uid 1104\)$/.test(l)), `the log says who runs as whom (${own.said.find((l) => l.startsWith("coordinator: runs"))})`);
   // A one-off as root runs as the pass's own user, with its settings alone.
-  const probeDir = mkdtempSync(join(tmpdir(), "ob1-coordinator-once-"));
+  const probeDir = atCut.dir(mkdtempSync(join(tmpdir(), "ob1-coordinator-once-")));
   chmodSync(probeDir, 0o777);
   const probe = join(probeDir, "probe.ts");
   writeFileSync(probe, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(join(probeDir, "seen.json"))}, JSON.stringify({ uid: process.getuid(), args: process.argv.slice(2), linear: "LINEAR_API_KEY" in process.env, worker: process.env.OB1_WORKER_KEY ?? null, home: process.env.HOME }));\nprocess.exit(3);\n`);
@@ -513,7 +527,7 @@ if (!root) {
     `a sleep one-off's --dump-dir=DIR is handed over directly in /var/lib/ob1, a nested one never (direct ${statSync(direct).uid}, nested ${statSync(nested).uid})`);
   lchownSync(direct, 0, 0);
   rmSync(direct, { recursive: true, force: true });
-  rmSync(probeDir, { recursive: true, force: true });
+  atCut.removeDir(probeDir);
   ok(onceCode === 3 && seen?.uid === CHILDREN.extract.uid && JSON.stringify(seen?.args) === JSON.stringify(["--status"]) && seen?.linear === false && seen?.worker === "given-for-this-run" && /^\/tmp\/ob1-extract-\w{6}$/.test(seen?.home ?? ""),
     `a one-off runs as the pass's user, with its args and its settings alone — the worker key given it, no Linear key — and exits with its code (${onceCode}, ${JSON.stringify(seen)})`);
 

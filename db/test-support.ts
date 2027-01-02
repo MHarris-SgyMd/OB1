@@ -17,8 +17,9 @@ import { SQL } from "bun";
 import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, migrationValues, substituteMigration } from "./config.mjs";
 import { grantedTables } from "./grants.mjs";
 import { alignVectorSearchPath, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, quoteIdent } from "./plan-config.mjs";
-import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import { constants as osConstants } from "node:os";
 import { basename, join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrationSha } from "./version.mjs";
@@ -561,6 +562,10 @@ const FUNCTIONS = [
   "ob1_upstream_mine(thought_upstreams, text, uuid)",
   "ob1_upstream_brains(thought_upstreams)",
   "record_import_upstream(uuid)",
+  // 191 (SMD-3895 PR 3): the derivation read and its two helpers, each run as its caller.
+  "thought_provenance(uuid[])",
+  "ob1_thought_acquisition(uuid[])",
+  "ob1_upstream_forgotten_ref(text)",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",
@@ -1183,11 +1188,21 @@ export function createAssert(): {
    *  suite's runs that count apart — a shard, a width — where its count is
    *  published (recordCount, SMD-3614). */
   report: (variant?: string) => never;
+  /**
+   * End a run cut short (SMD-5490; stopOnCut calls it): the summary line of the rows so far, a line that says the run
+   * was cut and by what, FAIL, and exit `code`, never 0 whatever the rows said. Its counts are not recorded
+   * (recordCount): they are no whole run's.
+   */
+  cut: (why: string, code?: number) => never;
 } {
   let passed = 0;
   let failed = 0;
   let skipped = 0;
   let docFailed = 0;
+  const summary = () =>
+    `${passed + failed} assertions: ${passed} passed, ${failed} failed` +
+    (skipped ? `, ${skipped} skipped` : "") +
+    (docFailed ? `; ${docFailed} doc check(s) failed` : "");
   return {
     // db/ci-parity.sh's reached() counts a stopped suite's rows by these marks,
     // and leaves out docCheck's by its "(doc) " (SMD-4366): reword them there too.
@@ -1222,13 +1237,123 @@ export function createAssert(): {
       // (`^[0-9]+ assertions: `, behind a --stamp leg's +<s>s or not;
       // SMD-4722). db/ci-parity.sh greps it for its rows too. Reword it in
       // both places.
-      console.log(
-        `${passed + failed} assertions: ${passed} passed, ${failed} failed` +
-          (skipped ? `, ${skipped} skipped` : "") +
-          (docFailed ? `; ${docFailed} doc check(s) failed` : "")
-      );
+      console.log(summary());
       console.log(failed > 0 || docFailed > 0 ? "FAIL\n" : "PASS\n");
       process.exit(failed > 0 || docFailed > 0 ? 1 : 0);
+    },
+    cut(why: string, code = 1): never {
+      console.log(`\n${"─".repeat(52)}`);
+      console.log(summary());
+      console.log(`CUT SHORT: ${why}; the rows after the last above did not run`);
+      console.log("FAIL\n");
+      process.exit(code === 0 ? 1 : code);
+    },
+  };
+}
+
+/** A child process as a suite holds it: Bun.spawn's, or anything with a pid, a kill and an exit. */
+export type HeldChild = { readonly pid: number; kill(signal?: number | NodeJS.Signals): void; readonly exited: Promise<unknown> };
+/** A supervisor as a suite holds it: a stop that signals its children, and a promise that settles once they are gone. */
+export type HeldSupervisor = { stop(signal: "SIGTERM"): void; readonly done: Promise<unknown> };
+
+/**
+ * What a suite starts that would outlive it, held until the suite ends (SMD-5490). A suite that ends early — a signal
+ * (SIGINT, SIGTERM, SIGHUP: a reader's Ctrl-C, a harness's or CI's timeout, a closed terminal) or a throw or rejection
+ * nothing caught — runs no `finally` and stops no child of its own, so before this an entry it had started (`bun
+ * index.ts`, a REST core) ran on, holding its port and its passes, and a directory of fixtures stayed in the system's
+ * temporary directory; one such entry was found running weeks after its suite had gone. Installed, it:
+ * - holds each child handed to `child` until it exits, and each directory handed to `dir` until `removeDir`;
+ * - on any of those ends, stops each child still held by SIGKILL (no child can refuse it, and the suite is leaving:
+ *   there is no stop of its own to wait for), removes each directory still held, and ends the run through `cut` —
+ *   createAssert's, so the tally so far is printed with a line that the run was cut — exiting non-zero (128 and the
+ *   signal's number for a signal, 1 for a throw);
+ * - says what was thrown first, with its stack, as Bun would have.
+ * A rejection or throw that another listener of the suite's own is installed for is that listener's: a row that
+ * counts its own (test-mcp.ts's pass whose second question throws) is not cut. A server the suite serves in its
+ * own process (Bun.serve) needs no holding: it ends with the process. A child of Bun.spawnSync ends before the
+ * suite's next line, and a signal's handler runs only then: hand such a run a `timeout`.
+ */
+export function stopOnCut(cut: (why: string, code?: number) => never): {
+  child: <T extends HeldChild>(proc: T) => T;
+  /**
+   * A supervisor run in the suite's own process that starts children of its own (coordinator.ts's coordinate()):
+   * held until its `done` settles, and at a cut sent its own `stop("SIGTERM")`, which signals each of its children
+   * before the suite leaves.
+   */
+  supervisor: <T extends HeldSupervisor>(sup: T) => T;
+  dir: (path: string) => string;
+  removeDir: (path: string) => void;
+} {
+  const children = new Set<HeldChild>();
+  const supervisors = new Set<HeldSupervisor>();
+  const dirs = new Set<string>();
+  let ending = false;
+  const end = (why: string, code: number): void => {
+    // A second signal, or a throw while ending: the first end is already under way.
+    if (ending) return;
+    ending = true;
+    let stopped = 0;
+    for (const s of supervisors) {
+      try {
+        s.stop("SIGTERM");
+        stopped++;
+      } catch { /* stopped already */ }
+    }
+    for (const c of children) {
+      try {
+        c.kill("SIGKILL");
+        stopped++;
+      } catch { /* gone already */ }
+    }
+    let removed = 0;
+    for (const d of dirs) {
+      try {
+        rmSync(d, { recursive: true, force: true });
+        removed++;
+      } catch (e) {
+        console.error(`  could not remove ${d}: ${e instanceof Error ? e.message : "a thrown value"}`);
+      }
+    }
+    cut(`${why}; ${stopped} child process(es) or supervisor(s) it had started stopped, ${removed} directory(ies) it had made removed`, code);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => end(`the run was sent ${signal}`, 128 + (osConstants.signals[signal] ?? 0)));
+  }
+  const thrownOf = (e: unknown): string => {
+    try {
+      return e instanceof Error ? (e.stack ?? `${e.name}: ${e.message}`) : String(e);
+    } catch {
+      return `a thrown ${typeof e} that cannot be printed`;
+    }
+  };
+  for (const event of ["uncaughtException", "unhandledRejection"] as const) {
+    const on = (e: unknown): void => {
+      if (process.listeners(event).some((l) => (l as unknown) !== on)) return;
+      console.error(`\n${event === "uncaughtException" ? "An uncaught throw" : "An unhandled rejection"}: ${thrownOf(e)}`);
+      end(`the run ended at ${event === "uncaughtException" ? "a throw nothing caught" : "a rejection nothing handled"}`, 1);
+    };
+    process.on(event, on);
+  }
+  return {
+    child<T extends HeldChild>(proc: T): T {
+      children.add(proc);
+      const drop = () => void children.delete(proc);
+      void proc.exited.then(drop, drop);
+      return proc;
+    },
+    supervisor<T extends HeldSupervisor>(sup: T): T {
+      supervisors.add(sup);
+      const drop = () => void supervisors.delete(sup);
+      void sup.done.then(drop, drop);
+      return sup;
+    },
+    dir(path: string): string {
+      dirs.add(path);
+      return path;
+    },
+    removeDir(path: string): void {
+      rmSync(path, { recursive: true, force: true });
+      dirs.delete(path);
     },
   };
 }

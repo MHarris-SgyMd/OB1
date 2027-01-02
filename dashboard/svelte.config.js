@@ -35,6 +35,17 @@ const config = {
 				'frame-ancestors': ['none'],
 				'object-src': ['none']
 			}
+		},
+		// SMD-4837: the scripts beside src/ (serve.ts, the smokes, the offline
+		// suites and their page harness) join the project `bun run check` reads,
+		// so svelte-check types them as it types the pages: Bun runs them without
+		// checking a type, so a suite could pass with its types wrong. A script
+		// with no import awaits at its top level, so tsconfig.json reads every
+		// file as a module (moduleDetection), as Bun runs it.
+		typescript: {
+			config: (config) => {
+				config.include.push('../*.ts');
+			}
 		}
 	},
 	vitePlugin: {

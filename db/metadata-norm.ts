@@ -46,7 +46,7 @@ import type { SQL } from "bun";
 import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
 import { heldByPatterns, sensitivityColumn, tierExcluded } from "./sensitivity.ts";
-import { workerIdentity, egressDescription, egressRefusal, classifyError, TRANSIENT_PAUSES_MS, unparsedRemedy } from "./worker-bootstrap.ts";
+import { workerIdentity, egressDescription, egressRefusal, unparsedRemedy, withProviderRetry } from "./worker-bootstrap.ts";
 import { providerCallPrepared, refusesLength, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { KEYED_UNITS, mayLeaveBox, ROW_UNITS, type EgressSubject } from "../server-portable/egress.ts";
 import { reasoningOn } from "../server-portable/entities.ts";
@@ -330,23 +330,6 @@ export function rowsOwnFailure(e: unknown): boolean {
   return refusesLength(pe.status, words) || (pe.status === 400 && /content[ _-]?filter|content management|content_policy|responsible ?ai|flagged/i.test(words));
 }
 
-/** Retry a provider hop while its failure is transient (429/5xx/connection), as weekly-digest does. */
-async function withProviderRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await fn();
-    } catch (e) {
-      if (classifyError(e) === "transient" && attempt < TRANSIENT_PAUSES_MS.length) {
-        const pause = TRANSIENT_PAUSES_MS[attempt];
-        console.error(`  ${label}: transient failure (${(e as Error).message}); retrying in ${pause / 1000}s`);
-        await Bun.sleep(pause);
-        continue;
-      }
-      throw e;
-    }
-  }
-}
-
 type ChatCompletion = { choices?: { message?: { content?: unknown }; finish_reason?: string }[] };
 
 /** An answer's text: a string, or the text of each part when a provider gives a list (review pass 3: a list threw). */
@@ -560,7 +543,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
       let content: string;
       let finish: string | undefined;
       try {
-        const d = await withProviderRetry(`thought ${queued.id}`, () => providerCallPrepared<ChatCompletion>(cfg, "/chat/completions", model, "retag", prepare));
+        const d = await withProviderRetry(`thought ${queued.id}`, cfg.chat.base, () => providerCallPrepared<ChatCompletion>(cfg, "/chat/completions", model, "retag", prepare));
         content = d === null ? "" : answerText(d.choices?.[0]?.message?.content);
         finish = d?.choices?.[0]?.finish_reason;
       } catch (e) {
