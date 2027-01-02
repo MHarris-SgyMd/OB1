@@ -8,8 +8,9 @@
  * MCP handshake, and failed only on the first real tool call.
  *
  * Runs preflight as a subprocess so real exit codes are observed; [1k] and [1l]
- * run check modules and the report in-process instead (SMD-4720), and [1m]
- * reads the restart commands the workers rows print (SMD-4584). The
+ * run check modules and the report in-process instead (SMD-4720), [1m]
+ * reads the restart commands the workers rows print (SMD-4584), and [1n]
+ * judges the schema version row in-process (SMD-2070). The
  * connectivity cases need DATABASE_URL; without one they are skipped, not
  * silently passed.
  *
@@ -33,6 +34,7 @@ import { applyMigrations, createAssert, dropSchema, trackSections, migrationFile
 import { POSTGREST_RETIRED } from "./store.ts";
 import { consolidateKey } from "./consolidate.ts";
 import { consolidatePassKey } from "./consolidate-decide.ts";
+import { extractionKey } from "./entities.ts";
 import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
 import { apply039, bytesText, memoryRows, memorySizing, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
@@ -42,6 +44,7 @@ import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
 import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
 import { COORDINATOR_UP, RUNNER_UP, retagFollowerStart } from "./preflight/schema/workers.ts";
+import { schemaVersionRow } from "./preflight/schema/ledger.ts";
 import { check as checkDeep } from "./preflight/deep.ts";
 import { check as checkTier } from "./preflight/tier.ts";
 import { report as preflightReport } from "./preflight/report.ts";
@@ -367,6 +370,41 @@ if (want("1m")) {
     assert(commands.length === 1 && refused.length === 0 && up.startsWith(`${commands[0]}, with `),
            `${what} restart is one command, which passes bash -n (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((r) => r.said).join(" | ")}` : ""})`);
   }
+}
+
+if (want("1n")) {
+  console.log("\n[1n] The schema version row past the release range: the tree's unreleased tail is ok and named, a brain past the tree warns, and no remedy rolls migrations back (SMD-2070)");
+  // schemaVersionRow is the row's judgement once the stamp is read, in-process: the server's version, the ledger's
+  // highest, releases.json's highest (186 here) and this server's tree. The live block below reads the same row from a
+  // planted ledger.
+  const rolls = (r: { fix?: string }) => /roll the extra|roll .*migrations back/i.test(r.fix ?? "");
+  const atTree = schemaVersionRow("2.5.0", "2.5.0", 190, 186, 190);
+  assert(atTree.status === "ok" && atTree.detail === "2.5.0 + 187–190 unreleased · highest migration 190 — this server's tree carries them" && atTree.fix === undefined,
+         `a brain at the tree's last migration, past the release range, is ok with the tail named (${atTree.detail})`);
+  const one = schemaVersionRow("2.5.0", "2.5.0", 187, 186, 187);
+  assert(one.status === "ok" && one.detail === "2.5.0 + 187 unreleased · highest migration 187 — this server's tree carries it",
+         `…a tail of one migration named alone (${one.detail})`);
+  const short = schemaVersionRow("2.5.0", "2.5.0", 188, 186, 190);
+  assert(short.status === "ok" && /^2\.5\.0 \+ 187–188 unreleased · highest migration 188 — /.test(short.detail),
+         `…a brain behind the tree but past the range names its own tail, the ledger row saying behind (${short.detail})`);
+  const newer = schemaVersionRow("2.4.0", "2.5.0", 190, 186, 190);
+  assert(newer.status === "ok" && newer.detail.endsWith("carries them (server 2.5.0 is newer)"), `…and a server newer than the stamp still says so (${newer.detail})`);
+  const ahead = schemaVersionRow("2.5.0", "2.5.0", 191, 186, 190);
+  assert(ahead.status === "warn" && ahead.detail === "the brain reports 2.5.0 but its ledger reaches migration 191, past this server's tree (190) and that release's range (…186) — migrations applied beyond the version it names"
+           && /Deploy the server built from the tree that migrated it/.test(ahead.fix ?? "") && !rolls(ahead),
+         `a brain past the tree's last migration still warns, its remedy the server that migrated it, not a roll-back (${ahead.detail} → ${ahead.fix})`);
+  const released = schemaVersionRow("2.5.0", "2.5.0", 190, 186, 186);
+  assert(released.status === "warn" && /reaches migration 190, past this server's tree \(186\) and that release's range \(…186\)/.test(released.detail) && !rolls(released),
+         `…as a released image, its tree ending at the range's top, warns for a brain past it (${released.detail})`);
+  const exact = schemaVersionRow("2.5.0", "2.5.0", 186, 186, 186);
+  const none = schemaVersionRow("2.5.0", "2.5.0", 190, 0, 190);
+  const unknown = schemaVersionRow("2.5.0", "2.5.0", null, 186, 190);
+  assert(exact.status === "ok" && exact.detail === "2.5.0 · highest migration 186" && none.detail === "2.5.0 · highest migration 190"
+           && unknown.status === "ok" && unknown.detail === "2.5.0 · highest migration unknown",
+         `a brain at the range's top, one with no releases recorded and one whose ledger records none read as before (${[exact.detail, none.detail, unknown.detail].join(" | ")})`);
+  const older = schemaVersionRow("9.9.9", "2.5.0", 190, 186, 190);
+  assert(older.status === "warn" && /^the brain is at 9\.9\.9 but this server is 2\.5\.0 — a server older than the brain it serves$/.test(older.detail),
+         `a stamp newer than the server warns first, as before (${older.detail})`);
 }
 
 if (want("2")) {
@@ -768,7 +806,7 @@ else {
   const afterOffPath = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: offPathUrl });
   assert(schemaThereRow.test(afterOffPath.out),
          "…and reads it so even with public off the role's search_path — the probe finds public.thoughts by pg_class (SMD-2237)");
-  // An empty ledger beside the schema — a dry run's, or a CREATE by hand — is
+  // An empty ledger beside the schema — a CREATE by hand (a dry run's, until SMD-2291) — is
   // the same brain: it warns and names --reapply, never "recording none" as
   // ok (SMD-3325 review pass 3). With a plugin named, the remedy says the
   // plain run --reapply leaves its migrations to.
@@ -4744,9 +4782,33 @@ else {
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
       // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
       // not written and the two tools failing, the support group the fix.
-      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+      // Writes alone missing: the reads keep their entries, so they are not named (SMD-3895 PR 3 review pass 2).
+      // …and the read tool, which needs SELECT alone, not named either (review pass 3); the withdrawal needs UPDATE.
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: withdraw_upstream fails naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
              `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
+      // SMD-3895 PR 3 review pass 2: with thought_upstreams' SELECT taken away too, the upstreams row names the two reads'
+      // lost entries; and a role that cannot SELECT thought_audit is the derivation read row's warning, the capture group
+      // the fix.
+      let noUpSelect: { out: string }, noAuditRun: { out: string }, noSourcesRun: { out: string };
+      await claims.unsafe("REVOKE SELECT ON thought_upstreams FROM ob1_pf_capture");
+      try { noUpSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_upstreams TO ob1_pf_capture"); }
+      // INSERT alone missing (UPDATE granted for the run): the writes alone named, not the withdrawal (review pass 3).
+      let upInsertOnly: { out: string };
+      await claims.unsafe("GRANT UPDATE ON thought_upstreams TO ob1_pf_capture");
+      try { upInsertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON thought_upstreams FROM ob1_pf_capture"); }
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT: a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(upInsertOnly.out),
+             `…and with UPDATE granted, INSERT alone missing names the writes alone (${upInsertOnly.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
+      // thought_sources' SELECT alone, which the marks read: the reads lose their entries too (review pass 3).
+      await claims.unsafe("REVOKE SELECT ON thought_sources FROM ob1_pf_capture");
+      try { noSourcesRun = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_sources TO ob1_pf_capture"); }
+      await claims.unsafe("REVOKE SELECT ON thought_audit FROM ob1_pf_capture");
+      try { noAuditRun = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_audit TO ob1_pf_capture"); }
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams SELECT(, [^\n]*)?: thought_upstreams and withdraw_upstream fail naming the table, a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\), and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(noUpSelect.out)
+             && /!  upstreams\s+the server's role holds no [^\n]*thought_sources SELECT[^\n]*: [^\n]*and thought_support and thought_impact give no upstream entries \(upstreamsRead false\); nothing else fails$/m.test(noSourcesRun.out)
+             && /!  derivation read\s+the server's role cannot SELECT thought_audit: thought_support and thought_impact give no acquisition \(acquisitionRead false\)/.test(noAuditRun.out)
+             && /Grant the capture group: cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups capture/.test(fix(noAuditRun.out, "derivation read")),
+             `…and without thought_upstreams' SELECT the upstreams row names the reads' lost entries; without thought_audit's the derivation read row warns, the capture group the fix (${[noUpSelect, noAuditRun].map((r) => r.out.split("\n").find((l) => /!  (upstreams|derivation read)\s/.test(l))?.trim().slice(0, 160)).join(" | ")})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
       // warning names thought_support failing as well, then the grant is put back.
       const runWithout = async (table: string) => {
@@ -4758,7 +4820,7 @@ else {
       const noForgottenLine = supportWarning(noForgotten.out);
       // Review pass 2: thought_dependents reads neither the ledger nor the pointers, so it is not named; and the ledger's
       // SELECT is the capture group's too, so "nothing else fails" is not said: every capture and change of text fails first.
-      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
+      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); thought_impact gives no upstream entries \(upstreamsRead false\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
              && /write privileges\s+this connection's role \(ob1_pf_capture\) is missing privileges[^\n]*SELECT on thought_forgotten/.test(noForgotten.out),
              `…and short of thought_forgotten's SELECT too, the warning names thought_support, not thought_dependents, which reads neither, and says every capture and change of text fails first, as the write privileges row does (${noForgottenLine.slice(0, 400)})`);
       // Review pass 3: one read grant at a time, the group's writes held. thought_facets' SELECT names both reads and the
@@ -5828,6 +5890,39 @@ else {
              // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.
              && /^✓\s+support\s/.test(supportLine(upAllAway.out)),
              `granted, the upstreams row is ok; a function of 190's gone fails naming it and 190's file; all gone with no ledger is a skip, the support row still ok; all gone where the ledger records 190 fails, the remedy the re-run; put back, ok again (${[okRun, upOneAway, upAllAway, upAllAwayRecorded, upBack].map((r) => upstreamsLine(r.out).slice(0, 90)).join(" | ")})`);
+      // 191's derivation read row (SMD-3895 PR 3): ok; one function gone a failure naming it and 191's file; all gone with no
+      // ledger a skip; all gone where the ledger records 191 a failure whose remedy is the re-run; put back, ok.
+      const provenanceLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+derivation read\s{2,}\S/.test(l))?.trim() ?? "(no derivation read row)";
+      const PROVENANCE_OBJECTS = [["thought_provenance", "(uuid[])"], ["ob1_thought_acquisition", "(uuid[])"], ["ob1_upstream_forgotten_ref", "(text)"]] as const;
+      const away191 = async (which: readonly (typeof PROVENANCE_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}${args} RENAME TO ${name}_away191`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('191_thought_provenance.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}_away191${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const pvOneAway = await away191([PROVENANCE_OBJECTS[2]], false);
+      const pvReadAway = await away191([PROVENANCE_OBJECTS[0]], false);
+      const pvTwoAway = await away191([PROVENANCE_OBJECTS[0], PROVENANCE_OBJECTS[2]], false);
+      const pvAllAway = await away191(PROVENANCE_OBJECTS, false);
+      const pvAllAwayRecorded = await away191(PROVENANCE_OBJECTS, true);
+      const pvBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+derivation read\s+thought_provenance, ob1_thought_acquisition and ob1_upstream_forgotten_ref present; the server's role reads thought_audit$/.test(provenanceLine(okRun.out))
+             // Review pass 1: a missing function names what it costs — the backup's filter, not the reads.
+             && /^✗\s+derivation read\s+migration 191's ob1_upstream_forgotten_ref\(text\) missing beside the others: db\/backup\.ts passes over thought_upstreams$/.test(provenanceLine(pvOneAway.out))
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\) missing beside the others: thought_support and thought_impact answer without how their thoughts were obtained \(provenance null\)$/.test(provenanceLine(pvReadAway.out))
+             // Both costs where both are missing (review pass 5).
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\), ob1_upstream_forgotten_ref\(text\) missing beside the others: thought_support and thought_impact answer without how their thoughts were obtained \(provenance null\), and db\/backup\.ts passes over thought_upstreams$/.test(provenanceLine(pvTwoAway.out))
+             && /Apply db\/migrations\/191_thought_provenance\.sql\./.test(fix(pvOneAway.out, "derivation read"))
+             && /^·\s+derivation read\s+not checked — thought_provenance does not exist \(migration 191 not applied\)/.test(provenanceLine(pvAllAway.out))
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\), ob1_thought_acquisition\(uuid\[\]\), ob1_upstream_forgotten_ref\(text\) missing though the ledger records 191/.test(provenanceLine(pvAllAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(pvAllAwayRecorded.out, "derivation read"))
+             && /^✓\s+derivation read\s/.test(provenanceLine(pvBack.out))
+             && /^✓\s+upstreams\s/.test(upstreamsLine(pvAllAway.out)),
+             `granted, the derivation read row is ok; a function of 191's gone beside the others fails naming it and 191's file; all gone with no ledger is a skip, the upstreams row still ok; all gone where the ledger records 191 fails, the remedy the re-run; put back, ok again (${[okRun, pvOneAway, pvAllAway, pvAllAwayRecorded, pvBack].map((r) => provenanceLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
@@ -6129,6 +6224,19 @@ else {
     // The file before the last, read from the tree: a number may be skipped while a branch in review holds it
     // (SMD-3306's 120 was numbered past SMD-3778's 119, in review then).
     const prev = String(Math.max(...treeNumbers.filter((n) => n < treeLast))).padStart(3, "0");
+    // The version row at a ledger's highest (SMD-2070): past releases.json's
+    // range and within this server's tree it is ok, the unreleased tail named;
+    // at or below the range's top, the plain row. A merge of main or a cut
+    // moves the range's top under this test, so both are read from the tree.
+    const { highestReleasedMigration, readReleases } = await import("../db/version.mjs");
+    const releasedHi = highestReleasedMigration(readReleases());
+    const pad = (n: number) => String(n).padStart(3, "0");
+    const versionOk = (hi: string) => {
+      const n = Number(hi);
+      if (releasedHi <= 0 || n <= releasedHi) return new RegExp(`✓\\s+schema version\\s+\\S+ · highest migration ${hi}\\b`);
+      const tail = n === releasedHi + 1 ? pad(n) : `${pad(releasedHi + 1)}–${pad(n)}`;
+      return new RegExp(`✓\\s+schema version\\s+\\S+ \\+ ${tail} unreleased · highest migration ${hi} — this server's tree carries (?:it|them)\\b`);
+    };
     const [{ v: extversion }] = await claims`SELECT extversion AS v FROM pg_extension WHERE extname = 'vector'`;
     const bare = await run(SQL_ENV);
     assert(new RegExp(`✓\\s+vector extension\\s+the vector type resolves \\(pgvector ${rx(String(extversion))} in schema public\\)`).test(bare.out),
@@ -6142,25 +6250,33 @@ else {
     assert(planted === migrationFiles().length, `the planted ledger records every file (${planted} rows)`);
     const current = await run(SQL_ENV);
     assert(new RegExp(`✓\\s+migration ledger\\s+schema_migrations present, highest ${last} — this server's tree ends there too`).test(current.out)
-             // Between releases the tree's last file is past the release range,
-             // which the version row warns about in its own words (SMD-1804).
-             && new RegExp(`schema version\\s+(?:\\S+ · highest migration|.* ledger reaches migration) ${last}\\b`).test(current.out),
-           `a ledger at the tree's last file is current, and both rows read the same highest migration (${row(current.out, "migration ledger")} | ${row(current.out, "schema version")})`);
+             // Between releases the tree's last file is past the release range:
+             // the tree's own unreleased tail, ok and named, not a warning
+             // (SMD-2070).
+             && versionOk(last).test(current.out),
+           `a ledger at the tree's last file is current, and the version row is ok at the same highest migration, the unreleased tail named past the range (…${pad(releasedHi)}) (${row(current.out, "migration ledger")} | ${row(current.out, "schema version")})`);
 
     await claims.unsafe(`DELETE FROM schema_migrations WHERE name LIKE '${last}%'`);
     const behind = await run(SQL_ENV);
     assert(behind.code === 0 && new RegExp(`!\\s+migration ledger\\s+the ledger reaches ${prev} but this server's tree ends at ${last} — the brain is behind`).test(behind.out)
              && /bun migrate\.ts --url \$DATABASE_URL\. Its --dry-run lists them\./.test(behind.out)
              // As in the current case: past the release range the version row
-             // warns in its own words, and a merge of main moves the range's
+             // names the brain's own tail, and a merge of main moves the range's
              // top under this test (review pass 5: 052 behind 053 is past 051).
-             && new RegExp(`schema version\\s+(?:\\S+ · highest migration|.* ledger reaches migration) ${prev}\\b`).test(behind.out),
-           `a ledger short of the tree's last file warns, with the migrate remedy, and the version row agrees (${row(behind.out, "migration ledger")})`);
+             && versionOk(prev).test(behind.out),
+           `a ledger short of the tree's last file warns, with the migrate remedy, and the version row reads the same highest migration (${row(behind.out, "migration ledger")} | ${row(behind.out, "schema version")})`);
 
     await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${last}_x.sql', 'baseline'), ('999_from_a_newer_tree.sql', 'baseline')`);
     const ahead = await run(SQL_ENV);
     assert(new RegExp(`!\\s+migration ledger\\s+the ledger reaches 999, past this server's tree \\(${last}\\) — a newer tree migrated this brain`).test(ahead.out),
            `a ledger past the tree's last file warns the other way (${row(ahead.out, "migration ledger")})`);
+    // Past this server's tree the version row still warns (SMD-2070), and its
+    // remedy is the server that migrated the brain, not a roll-back.
+    assert(releasedHi <= 0
+             ? versionOk("999").test(ahead.out)
+             : new RegExp(`!\\s+schema version\\s+the brain reports \\S+ but its ledger reaches migration 999, past this server's tree \\(${last}\\) and that release's range \\(…${pad(releasedHi)}\\) — migrations applied beyond the version it names`).test(ahead.out)
+               && /→ Deploy the server built from the tree that migrated it/.test(fix(ahead.out, "schema version")) && !/roll/i.test(fix(ahead.out, "schema version")),
+           `…and the version row warns past the tree too, its remedy no roll-back (${row(ahead.out, "schema version")} ${fix(ahead.out, "schema version").trim()})`);
 
     // Refused before any query (SMD-2238): a database that is not there
     // (3D000) names the connection string, not the migrations alone; a role
@@ -7772,18 +7888,32 @@ else {
       assert(/✓\s+sleep\s+running a pass .*; a live write pauses its passes; a search does not; 1 thought\(s\) held back across its stops — 11111111-1111-4111-8111-111111111111, 7 of 24 window\(s\) kept over 3 stop\(s\), the last 2 with none gained$/.test(row(gaining.out, "sleep")),
         `a thought held back, two stops short of the three the scheduler joins past at, is named, and the row passes (${row(gaining.out, "sleep")})`);
       await sleeping({ total: 2, thoughts: [{ id: ID2, stops: 4, stalled: 3, kept: 0, windows: null }, { id: ID1, stops: 3, stalled: 0, kept: 7, windows: 24 }] });
-      const stalledOut = await run(LOG_ON);
+      // A lease still held comes back as the claim workers say (SMD-5782): the
+      // release_stale_leases tool under extraction's key, the pass this advice
+      // is about, include_live with the worker_id before the lease lapses, and
+      // the SQL call after them — the words spelled out here, not read from
+      // db/lease.ts, so a row that drops the tool fails. The metadata model is
+      // named, so the key does not follow a developer's environment.
+      const STALLED_ENV = { ...LOG_ON, OB1_METADATA_MODEL: "stub-meta" };
+      const EXTRACT_KEY = extractionKey("stub-meta");
+      const stalledRelease = new RegExp(`\\(db/README\\.md, "Long thoughts resume"\\), a lease still held returning within its --ttl, and a dead holder's rows sooner: the release_stale_leases tool \\(work_type ${rx(EXTRACT_KEY)}\\) returns them now once their lease has lapsed, and \\(work_type ${rx(EXTRACT_KEY)}, include_live with the worker_id --status names\\) before then, which a live holder would read as a lost lease; with only a database connection, SELECT release_claims_for_worker\\(job, worker_id\\) returns them at once; then start it again: `);
+      const stalledOut = await run(STALLED_ENV);
       assert(/!\s+sleep\s+.*2 thought\(s\) held back across its stops — 22222222-2222-4222-8222-222222222222, no window kept over 4 stop\(s\), the last 3 with none gained; 11111111/.test(row(stalledOut.out, "sleep"))
-        && /→ 22222222-2222-4222-8222-222222222222: 3 or more long hard stops in a row have taken it with no window gained — a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\. Consolidation joins past it once extraction holds nothing else, a newer thought judged meanwhile missing its pair with it, and the first run between pauses long enough finishes it\. Sooner, finish it by hand: stop the scheduler, which returns its passes' leases .*stop coordinator.*deploy\/compose\.host-ports\.yaml publishes it — as \(cd db && bun extract-entities\.ts --url <the database's URL>\).*release_claims_for_worker\(job, worker_id\); then start it again: podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with sleep in deploy\/\.env's OB1_PASSES/.test(fix(stalledOut.out, "sleep")) && !/11111111/.test(fix(stalledOut.out, "sleep")),
-        `a stalled thought warns, naming it alone and what finishes it (${fix(stalledOut.out, "sleep")})`);
+        && /→ 22222222-2222-4222-8222-222222222222: 3 or more long hard stops in a row have taken it with no window gained — a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\. Consolidation joins past it once extraction holds nothing else, a newer thought judged meanwhile missing its pair with it, and the first run between pauses long enough finishes it\. Sooner, finish it by hand: stop the scheduler, which returns its passes' leases .*stop coordinator.*deploy\/compose\.host-ports\.yaml publishes it — as \(cd db && bun extract-entities\.ts --url <the database's URL>\).*release_claims_for_worker\(job, worker_id\) returns them at once; then start it again: podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with sleep in deploy\/\.env's OB1_PASSES/.test(fix(stalledOut.out, "sleep")) && !/11111111/.test(fix(stalledOut.out, "sleep"))
+        && stalledRelease.test(fix(stalledOut.out, "sleep")),
+        `a stalled thought warns, naming it alone and what finishes it, a lease still held by the release_stale_leases tool under ${EXTRACT_KEY}, include_live before it lapses, then the SQL call (${fix(stalledOut.out, "sleep")})`);
       // Every window kept, the stops past the last: the decider's call or the write (review pass 1).
       await sleeping({ total: 1, thoughts: [{ id: ID1, stops: 4, stalled: 3, kept: 24, windows: 24 }] });
-      assert(/→ 11111111-1111-4111-8111-111111111111: 3 or more long hard stops in a row have taken it with no window gained — its windows all kept, the stops landing past the last — in the decider's call or the write\. Consolidation joins past it once extraction holds nothing else/.test(fix((await run(LOG_ON)).out, "sleep")),
-        "a stalled thought whose windows are all kept is told apart: the stops land past its last window");
+      const keptFix = fix((await run(STALLED_ENV)).out, "sleep");
+      assert(/→ 11111111-1111-4111-8111-111111111111: 3 or more long hard stops in a row have taken it with no window gained — its windows all kept, the stops landing past the last — in the decider's call or the write\. Consolidation joins past it once extraction holds nothing else/.test(keptFix)
+          && stalledRelease.test(keptFix),
+        `a stalled thought whose windows are all kept is told apart: the stops land past its last window; its lease is released in the same words (${keptFix})`);
       // Two stalled, each with its own reason (review pass 2).
       await sleeping({ total: 2, thoughts: [{ id: ID1, stops: 4, stalled: 3, kept: 24, windows: 24 }, { id: ID2, stops: 4, stalled: 3, kept: 0, windows: null }] });
-      assert(/→ 2 thoughts: 3 or more long hard stops in a row have taken each with no window gained — 11111111-1111-4111-8111-111111111111, its windows all kept, the stops landing past the last — in the decider's call or the write; 22222222-2222-4222-8222-222222222222, a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\./.test(fix((await run(LOG_ON)).out, "sleep")),
-        "two stalled thoughts are each given their own reason");
+      const twoFix = fix((await run(STALLED_ENV)).out, "sleep");
+      assert(/→ 2 thoughts: 3 or more long hard stops in a row have taken each with no window gained — 11111111-1111-4111-8111-111111111111, its windows all kept, the stops landing past the last — in the decider's call or the write; 22222222-2222-4222-8222-222222222222, a window of it outlasting the runs between pauses, or the minute a paused period gives a call in hand\./.test(twoFix)
+          && stalledRelease.test(twoFix),
+        `two stalled thoughts are each given their own reason, and their leases are released in the same words (${twoFix})`);
       // More held than named: the rest counted.
       await sleeping({ total: 5, thoughts: [{ id: ID1, stops: 3, stalled: 0, kept: 7, windows: 24 }] });
       assert(/held back across its stops — 11111111-1111-4111-8111-111111111111, 7 of 24 window\(s\) kept over 3 stop\(s\); and 4 more$/.test(row((await run(LOG_ON)).out, "sleep")), "more held than named: the rest are counted");

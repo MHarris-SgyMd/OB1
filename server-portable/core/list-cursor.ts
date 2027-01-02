@@ -366,6 +366,9 @@ export function parseClaimCursor(raw: string): { selection: ClaimSelection; issu
   // piece is at most 100 (115's CHECK), but piece_key is lower(piece), and lower() can lengthen a few code points, so 200 gives margin; the whole cursor is bounded to 2048 above regardless.
   if (typeof pieceKey !== "string" || pieceKey.length > 200) return null;
   if (typeof id !== "string" || !UUID_RE.test(id)) return null;
+  // No NUL in any text the store is given (SMD-5563): Postgres refuses the byte (22021) before 143's read runs, which
+  // was a 500 in its words; the schema's NUL refinement never sees a cursor's decoded values.
+  if ([ticket, holder, issue, pieceKey].some((s) => typeof s === "string" && s.includes(String.fromCharCode(0)))) return null;
   const selection: ClaimSelection = { ticket, holder, includeEnded };
   return pgStamp(claimedAt) ? { selection, issue, pieceKey, claimedAt, id: id.toLowerCase() } : null;
 }

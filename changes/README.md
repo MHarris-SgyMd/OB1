@@ -188,11 +188,15 @@ the merge that brought it; those of one merge by ticket number, a ticket's
 `# N. <title>` heading, removes the fragment, regenerates the index below with
 `scripts/changes-index.ts`, writes the `CHANGELOG.md` section and appends to
 `releases.json`, which freezes the shas of the migrations in the range and records
-the change numbers. It runs check 16's rules first and refuses what CI would;
-`--write` needs the repository (a full clone, not a shallow one), a clean tree,
-committed fragments, and a tree that already says the version — `BRAIN_VERSION`
-bumped and a `NNN_schema_version.sql` writing it as the highest migration, the
-cut's first commit (SMD-1860). The PR lands both commits; the tag on the merge
+the change numbers. It runs check 16's rules first and refuses what CI would.
+It refuses a branch that merged `main` in, whose merge every record it brought
+would arrive at, numbered by ticket: rebuild the cut on the new `main`. The dry
+run names the records that share an arrival (SMD-4644).
+`--write` needs the repository (a full clone, not a shallow one), a `main` to
+read a merge of by (the project remote's as last fetched, else a local one), a
+clean tree, committed fragments, and a tree that already says the version —
+`BRAIN_VERSION` bumped and a `NNN_schema_version.sql` writing it as the highest
+migration, the cut's first commit (SMD-1860). The PR lands both commits; the tag on the merge
 commit runs `.github/workflows/release.yml`, which publishes the images and the
 release, the numbered change files attached. MAINTAINING.md's "Versioning" and
 "Cutting a release" have the scheme and the cut.

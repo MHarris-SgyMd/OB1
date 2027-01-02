@@ -13,6 +13,7 @@
 import { createMcpHandler, isLegacyRequest, McpServer, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY, WebStandardStreamableHTTPServerTransport, type AuthInfo } from "@modelcontextprotocol/server";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Hono, type Context } from "hono";
+import { z } from "zod";
 import { bearerOf, KEY_HEADERS, presentedKeys, queryOf } from "../server-portable/auth.ts";
 import { BRAIN_VERSION } from "../server-portable/version.ts";
 import { SPECS, type Input } from "../server-portable/core/schemas.ts";
@@ -459,6 +460,16 @@ const WORDS: Record<ToolName, Words> = {
   scan_thoughts: { render: (o) => say.renderJobHandle(o), fault: readFault() },
 };
 
+/**
+ * A tool's input as the SDK holds it (SMD-5564): the object of its shape, strict, the expression the REST core's
+ * inputFor holds a body or a query to. An argument the shape does not name is refused, the SDK's input refusal
+ * naming it (`Unrecognized key: "tpye"`), as the REST core's REFUSED_INPUT names it. Handed a raw shape, the SDK
+ * makes a plain object of it, which drops such an argument unread: a pin or a filter misspelt, or an argument meant
+ * for another tool, was a success that did something other than what was asked. Every tool is registered through
+ * buildServer's `register`, which asks this, so a plugin's tool and a tool added later are held too.
+ */
+const closedInput = (shape: object) => z.object(shape as Record<string, z.ZodType>).strict();
+
 /** The revision family a request speaks, as the SDK names the two: `legacy` the 2025-era revisions, `modern` 2026-07-28 and later. */
 type Era = "legacy" | "modern";
 
@@ -508,7 +519,7 @@ const targetOf = (body: string | null): RefusalTarget => refusalTarget(body ? as
 /**
  * The MCP server for one request: the tools the caller's operations name,
  * each validated by the SDK against the tool's own schema (core/schemas.ts,
- * or a plugin's manifest), called on the REST core with the caller's key, and
+ * or a plugin's manifest), held strict (closedInput, SMD-5564), called on the REST core with the caller's key, and
  * its answer said by render.ts. `endpoint`: the path the request came to, no
  * trailing slash — a scan's job links go under it, as server-portable's do.
  * `ops`: the enabled plugins' operations. `raw`: each call's arguments as its
@@ -527,9 +538,10 @@ function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller
   const registerTool = server.registerTool.bind(server) as unknown as (name: string, spec: unknown, handler: (input: never, ctx: { mcpReq?: { id?: unknown } }) => Promise<say.Reply>) => unknown;
   // Each call counted while it runs, past its client leaving, for the stop (index.ts's registerTool, SMD-2250), and
   // under its own span, the request's child (index.ts's registerOp, PR 4c): what it sends the REST core carries that
-  // span's traceparent, so the operation's spans are its children, one trace.
-  const register = (name: string, spec: unknown, handler: (input: never, ctx: { mcpReq?: { id?: unknown } }, span: ToolSpan) => Promise<say.Reply>) =>
-    registerTool(name, spec, (input, ctx) => track(() => withToolSpan(name, (span) => handler(input, ctx, span))));
+  // span's traceparent, so the operation's spans are its children, one trace. Its input is held to its shape, strict
+  // (closedInput, SMD-5564): an argument the shape does not name is refused, naming it, before the handler runs.
+  const register = (name: string, spec: { inputSchema: object } & Record<string, unknown>, handler: (input: never, ctx: { mcpReq?: { id?: unknown } }, span: ToolSpan) => Promise<say.Reply>) =>
+    registerTool(name, { ...spec, inputSchema: closedInput(spec.inputSchema) }, (input, ctx) => track(() => withToolSpan(name, (span) => handler(input, ctx, span))));
   // One call's end on the request's record, for its line, and on its span: how it ended, and the code an error reply carries (index.ts's ended).
   const ended = (reply: say.Reply, outcome: "ok" | "refused" | "error", span: ToolSpan): say.Reply => {
     const code = reply.isError && typeof reply.structuredContent.code === "string" ? reply.structuredContent.code : undefined;
@@ -587,10 +599,11 @@ function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller
   // and said by render.ts's renderPlugin. What it sends is its client's
   // arguments, not the SDK's parse of them, so the value is the REST core's one
   // parse as index.ts's is its SDK's (review pass 2: a preprocess, an overwrite
-  // or a codec ran on its own output); the SDK's validation runs the steps too.
+  // or a codec ran on its own output); the SDK's validation runs the steps too. Its input is the manifest's shape,
+  // which `register` holds strict as the REST core's inputFor holds op.shape (SMD-5564).
   for (const op of ops) {
     if (!caller.operations.has(op.tool)) continue;
-    register(op.tool, { title: op.title, description: op.description, annotations: op.annotations, inputSchema: op.input, outputSchema: op.output }, async (_input: never, ctx, span) => {
+    register(op.tool, { title: op.title, description: op.description, annotations: op.annotations, inputSchema: op.shape, outputSchema: op.output }, async (_input: never, ctx, span) => {
       try {
         const id = JSON.stringify(ctx?.mcpReq?.id);
         const given = raw.get(id);
