@@ -228,7 +228,7 @@ SvelteKit's own, by a nonce per response. Times are written in UTC.
 ```bash
 (cd rest-client && bun install) && (cd server-portable && bun install)   # what the GUI imports and its types read
 cd dashboard && bun install
-bun run check                        # svelte-check
+bun run check                        # svelte-check: src/, and the scripts beside it (serve.ts, the smokes, the suites)
 bun run build && PORT=5174 OB1_REST_URL=http://127.0.0.1:8000/api OB1_PUBLIC_ORIGIN=http://127.0.0.1:5174 bun serve.ts
 ```
 
