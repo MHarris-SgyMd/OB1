@@ -1558,6 +1558,18 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok(JSON.stringify(out) === JSON.stringify({ out: "out why" }) && JSON.stringify(up) === JSON.stringify({ out: null }) && JSON.stringify(refusedProbe) === JSON.stringify({ code: 2 }) && w4.errs.join("|") === "  not served" && JSON.stringify(stoppedProbe) === JSON.stringify({ code: 130 })
      && JSON.stringify(probeHeard) === JSON.stringify([{ ok: false, refused: "model" }]) && probedWith === probeSignal,
      `startProbe: no answer is why, an answer null, a refusal said, heard by its kind and 2, a stop before it 130, the probe woken by the caller's signal (${JSON.stringify({ out, up, refusedProbe, stoppedProbe, probeHeard })})`);
+  // The first probe answered with nothing refused: said through the caller's stamper in a word of its own, and kept on
+  // the start for a follower's own row (SMD-5704). No answer, a refusal and a stop before it say nothing and keep nothing.
+  const startWords: string[] = [];
+  const word = () => passStart({ stamper: { startAnswered: () => { startWords.push("answered"); }, startWait: (on) => { startWords.push(`wait:${on}`); } } }, capture(), { stopped: "STOPPED", waits: true });
+  const kits = { up: word(), out: word(), missing: word(), stopped: passStart({ signal: AbortSignal.abort(), stamper: { startAnswered: () => { startWords.push("answered"); } } }, capture(), { stopped: "STOPPED", waits: true }) };
+  await startProbe(kits.up, { probe: p("up"), refusal: refuseMissing });
+  const saidUp = startWords.join();
+  await startProbe(kits.out, { probe: p("out"), refusal: refuseMissing });
+  await startProbe(kits.missing, { probe: p("missing"), refusal: refuseMissing });
+  await startProbe(kits.stopped, { probe: p("up"), refusal: refuseMissing });
+  ok(saidUp === "answered" && startWords.join() === "answered" && kits.up.providerAnswered && !kits.out.providerAnswered && !kits.missing.providerAnswered && !kits.stopped.providerAnswered,
+     `startProbe: an answer that refuses nothing is said once in the stamper's own word and kept on the start; no answer, a refusal and a stop say and keep nothing (${startWords.join()}; ${Object.entries(kits).map(([k, v]) => `${k}:${v.providerAnswered}`)})`);
   // startIdentity, with no database: no key warns in the banner's words (none with the banner off) and resolves no one;
   // a key without MCP_ACCESS_KEYS is refused as identity; a stop before it is 130.
   const w5 = capture();
@@ -1614,13 +1626,17 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   // startWait: nothing to wait for, null; an answer, null and said; a refusal of what answered, heard by its kind and
   // 2; a stop, 130; said through the caller's stamper while it lasts. The wait's sleep is the suite's: no wall clock.
   const w8 = capture();
-  const stamps: boolean[] = [];
+  // Each word with whether the provider answered and nothing refused (SMD-5704); with nothing to wait for the wait says nothing.
+  const stamps: string[] = [];
   const waitHeard: unknown[] = [];
-  const waitKit = passStart({ stamper: { startWait: (on) => { stamps.push(on); } }, onStart: (r) => waitHeard.push(r) }, w8, { stopped: "STOPPED", waits: true });
+  const waitKit = passStart({ stamper: { startWait: (on, answered) => { stamps.push(`${on}:${answered}`); }, startAnswered: () => { stamps.push("answered at once"); } }, onStart: (r) => waitHeard.push(r) }, w8, { stopped: "STOPPED", waits: true });
   const instant = async () => {};
   const nothing = await startWait(waitKit, { why: null, model: "m", base: "b", probe: p("up"), refusal: refuseMissing, sleep: instant });
+  const keptNothing = waitKit.providerAnswered;
   const answered = await startWait(waitKit, { why: "down", model: "m", base: "b", probe: p("up"), refusal: refuseMissing, sleep: instant });
-  const refusedWait = await startWait(waitKit, { why: "down", model: "m", base: "b", probe: p("missing"), refusal: refuseMissing, sleep: instant });
+  const keptAnswer = waitKit.providerAnswered;
+  const refusedKit = passStart({ stamper: { startWait: (on, a) => { stamps.push(`${on}:${a}`); } }, onStart: (r) => waitHeard.push(r) }, w8, { stopped: "STOPPED", waits: true });
+  const refusedWait = await startWait(refusedKit, { why: "down", model: "m", base: "b", probe: p("missing"), refusal: refuseMissing, sleep: instant });
   const saidBefore = w2.errs.length;
   // The probe answers after fifty calls: a wait that ignored the stop would end there, failing this row, rather than
   // spin on the instant sleep for ever.
@@ -1628,11 +1644,16 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const outThenUp = async (): Promise<Probe> => (++outCalls > 50 ? { state: "up" } : { state: "out", why: "still down" });
   const stoppedWait = await startWait(early, { why: "down", model: "m", base: "b", probe: outThenUp, refusal: refuseMissing, sleep: instant });
   const saidAtStop = w2.errs.slice(saidBefore);
+  // A wait a stop ends is unsaid as not answered.
+  const stoppedStamps: string[] = [];
+  const stoppedKit = passStart({ stamper: { startWait: (on, answered) => { stoppedStamps.push(`${on}:${answered}`); } }, signal: AbortSignal.abort() }, capture(), { stopped: "STOPPED", waits: true });
+  await startWait(stoppedKit, { why: "down", model: "m", base: "b", probe: async (): Promise<Probe> => ({ state: "out", why: "still down" }), refusal: refuseMissing, sleep: instant });
   ok(nothing === null && answered === null && refusedWait === 2 && stoppedWait === 130
      && /the provider is not answering at start \(down\) — the follower claims nothing until it does; it calls m at b for one token/.test(w8.errs[0] ?? "") && /the provider answers after/.test(w8.outs.join("|"))
-     && JSON.stringify(waitHeard) === JSON.stringify([{ ok: false, refused: "model" }]) && w8.errs.includes("  not served") && JSON.stringify(stamps) === JSON.stringify([true, false, true, false])
+     && JSON.stringify(waitHeard) === JSON.stringify([{ ok: false, refused: "model" }]) && w8.errs.includes("  not served") && JSON.stringify(stamps) === JSON.stringify(["true:undefined", "false:true", "true:undefined", "false:false"]) && JSON.stringify(stoppedStamps) === JSON.stringify(["true:undefined", "false:false"])
+     && !keptNothing && keptAnswer && !refusedKit.providerAnswered && !stoppedKit.providerAnswered
      && saidAtStop.at(-1) === "STOPPED" && saidAtStop.filter((l) => l === "STOPPED").length === 1,
-     `startWait: nothing to wait for and an answer go on, a refusal is said, heard by its kind and 2, a stop 130 with the engine's line, each said in the follower's words and through the stamper (${JSON.stringify({ nothing, answered, refusedWait, stoppedWait, waitHeard, stamps, saidAtStop })})`);
+     `startWait: nothing to wait for and an answer go on, a refusal is said, heard by its kind and 2, a stop 130 with the engine's line, each said in the follower's words and through the stamper, with whether the provider answered and refused nothing, which the start keeps: a wait ended on a refusal or a stop is no answer (${JSON.stringify({ nothing, answered, refusedWait, stoppedWait, waitHeard, stamps, stoppedStamps, saidAtStop })})`);
 }
 
 // ---------------------------------------------------------------------------
