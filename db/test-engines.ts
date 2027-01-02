@@ -37,9 +37,15 @@ const ok: BooleanAssert = assert;
 
 const HERE = import.meta.dir;
 const MARK = "SECRET-2304";
-/** The engines, one more per SMD-2304 PR, the sleep scheduler that drives two of them (SMD-1794), and rebuild_derived's door (SMD-2679). */
-const ENGINES = ["migrate.ts", "extract-entities.ts", "consolidate.ts", "reembed.ts", "sleep.ts", "rebuild.ts"] as const;
-/** The control's run, by engine: a dry run, but for rebuild.ts, whose dry run needs a mode — its --status only reads. */
+/**
+ * The engines, one more per SMD-2304 PR, the sleep scheduler that drives them (SMD-1794), rebuild_derived's door
+ * (SMD-2679), and the re-tag pass, the fourth claim pass (SMD-2298), which the census missed until SMD-5172. An engine
+ * comes before any engine that imports it — sleep.ts imports every other but migrate.ts, so it comes last — or its
+ * in-process listener row below reads a module this process has already loaded, and runs none of its import (SMD-5172's
+ * review pass 1: rebuild.ts and retag.ts were listed after sleep.ts). The fresh child's row holds either way.
+ */
+const ENGINES = ["migrate.ts", "extract-entities.ts", "consolidate.ts", "reembed.ts", "retag.ts", "rebuild.ts", "sleep.ts"] as const;
+/** The control's run, by engine: a dry run, but for rebuild.ts, whose dry run needs a mode — its --status only reads. retag.ts's dry run reads the schema first, so it connects. */
 const CONTROL: Partial<Record<(typeof ENGINES)[number], string>> = { "rebuild.ts": "status: true" };
 
 /** A child's environment: this one without a database URL, any OB1_* knob or PG* variable; no .env file read. */
@@ -91,6 +97,13 @@ for (const engine of ENGINES) {
   // above counts. A dry run: extract's egress gate refuses a real one first here.
   const control = await counted(["-e", `const m = await import("./${engine}"); await m.run({ url: ${JSON.stringify(AT)}, ${CONTROL[engine] ?? "dryRun: true"} });`], {}, true);
   ok(control.seen > 0, `…the control: ${engine}'s run() on that URL does connect (${control.seen} connection(s))`);
+
+  // Counted in a child that had not loaded it, as the libraries' rows below are: an engine another imports (sleep.ts
+  // imports retag.ts and rebuild.ts) runs its import here only if it comes first, and this row holds in any order.
+  const signals = JSON.stringify(SIGNALS);
+  const listening = await counted(["-e", `const n = () => ${signals}.map((s) => process.listenerCount(s)).join(","); const before = n(); await import("./${engine}"); console.log(before + " → " + n());`]);
+  const [was, now] = listening.out.trim().split(" → ");
+  ok(listening.code === 0 && was !== undefined && was === now, `${engine} installs no process listener when imported, counted in a process that had not loaded it (${listening.out.trim() || listening.err.trim().slice(0, 80)})`);
 
   const before = listenerCounts();
   const m = await import(`./${engine}`);
