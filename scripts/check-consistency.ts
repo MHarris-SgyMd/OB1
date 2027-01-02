@@ -114,7 +114,9 @@
  *      CHANGE_CAP_LINES lines, the files over it at the split listed in
  *      OVERSIZE_AT_SPLIT with a ceiling they may only shrink under (held stale
  *      two ways); MAINTAINING.md and FORK.md are each under FRONT_CEILING_BYTES
- *      and carry neither a `### N.` section (at any heading level) nor the
+ *      and carry neither a `### N.` section (at any heading level, a
+ *      procedure's step too, read as CommonMark reads a heading, outside
+ *      fenced blocks of backticks or tildes: SMD-3795) nor the
  *      index's markers, and changes/README.md's index block equals what
  *      scripts/changes-index.ts renders from the directory (SMD-3765 moved it
  *      there from FORK.md); and every "FORK.md change N" / "FORK change N" /
@@ -679,7 +681,10 @@
  *      in type-enum and held to ticket-ref, which is on (level 1 or more,
  *      "always"), a contribution category not; a mis-cased, unspaced or colon
  *      header fails, and the rule is found by name. CI's commit-lint lints
- *      only a PR's own commits, so nothing else reads the config's categories
+ *      only a PR's own commits, so nothing else reads the config's categories.
+ *      The review-pass tag's two errors, caught-tag-last and caught-tag-known,
+ *      are found by name too, held at [2, "always"], and each fails its own
+ *      case alone — a tag with prose after it, an unknown mechanism (SMD-2076)
  *  53. .github/ci/changes.sh's CHARGES — the gated jobs a path off the docs
  *      allowlist can affect, which a pull request of only such paths runs —
  *      is held to what names each path: a gated job whose steps name it in
@@ -4698,6 +4703,34 @@ type LayoutArgs = { entries: ChangeEntry[]; indexText: string; frontText: string
 /** A probe's arguments: the two texts default to empty, which the live call may not leave them. */
 type LayoutProbeArgs = Omit<LayoutArgs, "frontText" | "forkText"> & Partial<Pick<LayoutArgs, "frontText" | "forkText">>;
 /**
+ * A Markdown text's numbered headings (`#{1,6} N.`), each with its 1-based line, the heading as written, its number
+ * and its words. A heading is read as CommonMark reads an ATX one: up to three spaces before its #s (four make a
+ * line of code), one or more spaces or tabs after them, and after the number's dot a space, a tab or the line's end.
+ * A fenced block is not read (CommonMark, "Fenced code blocks"): from a line of three or more backticks or tildes
+ * set in up to three spaces, where a backtick's opener holds no other backtick (that is a code span), to a line of
+ * as many or more of the same characters and nothing else, set in up to three spaces, or to the text's end, so a
+ * `# 1. fetch` comment in a snippet is no heading. Not read (SMD-3795): a heading in a quotation or on a list item's
+ * line (`> ### 1.`, `- ### 1.`). A fence set in four spaces or more, as a list item's may be, is read as no fence,
+ * and its lines, set in as far, as no heading.
+ */
+function numberedHeadings(text: string): { line: number; heading: string; n: string; words: string }[] {
+  const found: { line: number; heading: string; n: string; words: string }[] = [];
+  let fence: { ch: string; len: number } | null = null;
+  text.split("\n").forEach((raw, i) => {
+    const l = raw.replace(/\r$/, "");
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(l);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      return;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(l);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) { fence = { ch: open[1][0], len: open[1].length }; return; }
+    const h = /^ {0,3}#{1,6}[ \t]+(\d+)\.(?:[ \t]+(.*))?$/.exec(l);
+    if (h) found.push({ line: i + 1, heading: l.trim(), n: h[1], words: (h[2] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim() });
+  });
+  return found;
+}
+/**
  * The layout decision, pure: what changes/ holds (as `{ name, text }` entries),
  * changes/README.md's text (the index), MAINTAINING.md's and FORK.md's, the
  * citations found in the tree, and the constants. Returns [{ where, kind, msg }];
@@ -4750,8 +4783,9 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
   for (const n of Object.keys(ceilings).map(Number)) if (!byN.has(n)) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${n}, which has no file — drop the entry`);
   for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)`);
   for (const [where, text] of [[FRONT_DOOR, frontText], [FORK_RECORD, forkText]] as const) {
-    const sec = /^(#{1,6}) (\d+)\. /m.exec(text.replace(/^```[\s\S]*?^```/gm, "")); // a `# 1. fetch` comment in a fenced snippet is not a section
-    if (sec) at(where, "section-in-fork", `carries a \`${sec[1]} ${sec[2]}.\` section — a numbered change is a file, ${CHANGES_DIR}/${String(sec[2]).padStart(3, "0")}-<slug>.md, and ${INDEX_FILE} lists it`);
+    // Every numbered heading, a procedure's step too (decided 2027-01-01, SMD-3795): the one rule needs no guess at
+    // whether a heading's words look like a change's record.
+    for (const h of numberedHeadings(text)) at(`${where}:${h.line}`, "section-in-fork", `carries the numbered heading \`${h.heading}\` — a numbered change is a file under ${CHANGES_DIR}/, which ${INDEX_FILE} lists, not a section here, and a procedure's steps are a plain numbered list (\`${h.n}. ${h.words || "<step>"}\`), not headings`);
     // A second index here would go stale unseen, its links relative to changes/ (a merge
     // of a branch whose changes-index.ts still wrote FORK.md could keep one).
     if (text.includes(INDEX_START) || text.includes(INDEX_END)) at(where, "index-elsewhere", `carries the changes index's markers — the index is ${INDEX_FILE}'s alone; delete the block here`);
@@ -4837,6 +4871,19 @@ const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   ["a duplicated end marker", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en, INDEX_END + "\n"), ceilings: {} }; }, ["index-missing"]],
   ["a `## N.` section left in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "\n## 19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
   ["a change file's own `# N.` heading pasted into MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "\n# 19. Pasted\n", ceilings: {} }; }, ["section-in-fork"]],
+  // A heading and a fence as CommonMark reads them, and a procedure's step refused as a change's record is (SMD-3795).
+  ["a `# 1.` comment in a fence of tildes in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "~~~bash\n# 1. fetch\n~~~\n", ceilings: {} }; }, []],
+  ["`# N.` comments in a fence set in three spaces, one of four backticks around a line of three, and one of tildes around a line of backticks, in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "1. Fetch:\n\n   ```sh\n   # 1. fetch\n   ```\n\n````\n```\n# 2. build\n````\n\n~~~\n```\n# 3. run\n~~~ \n", ceilings: {} }; }, []],
+  ["a `# 1.` comment in a fence never closed, which runs to the text's end, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "```sh\n# 1. fetch\n", ceilings: {} }; }, []],
+  ["a numbered heading after a line that opens with a code span of three backticks, which opens no fence, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "```--flag``` is the switch.\n\n### 19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["numbered headings set in one space and in three in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: " # 19. One\n\n   ### 20. Three\n", ceilings: {} }; }, ["section-in-fork", "section-in-fork"]],
+  ["a numbered line set in four spaces, which is code, and `#19.` and `1.` lines, which are no heading, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "Prose.\n\n    ### 19. Code\n\n#19. x\n\n1. Stop the stack\n", ceilings: {} }; }, []],
+  ["a numbered heading with a tab after its #s in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "###\t19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading with spaces after its #s and a tab after its dot in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "##   19.\tLeft behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a procedure's numbered heading in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "## Restoring\n\n### 1. Stop the stack\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading that ends at its dot in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "### 19.\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading after a fence whose closer is set in three spaces, in MAINTAINING.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), frontText: "```sh\n# 1. fetch\n   ```\n\n### 19. Left behind\n", ceilings: {} }; }, ["section-in-fork"]],
+  ["a numbered heading in a fence, after a line of its backticks with a word after them, which closes none, in FORK.md", () => { const en = LAYOUT_ENTRIES(CH(18)); return { entries: en, indexText: INDEX_FOR(en), forkText: "```\n# 1. fetch\n```sh\n### 19. Quoted\n```\n", ceilings: {} }; }, []],
   ["a leading zero in the heading", () => { const en = LAYOUT_ENTRIES(["018-a-thing.md", "# 018. A thing\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["heading"]],
   ["a stray file of another extension", () => { const en = LAYOUT_ENTRIES(CH(18), ["notes.txt", "x"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
   ["a directory (or symlink, or pipe) under changes/", () => { const en = LAYOUT_ENTRIES(CH(18), ["drafts", null]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
@@ -4948,6 +4995,15 @@ function checkForkLayout() {
     "changes/smd-9-pr-2.md is 201 lines; a fragment becomes a change file and is held to the same 150 — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)",
   ];
   if (JSON.stringify([...said].sort()) !== JSON.stringify([...mustSay].sort())) fail(SELF, `check 15's refusals of four faulty fragments are ${JSON.stringify(said)}, expected ${JSON.stringify(mustSay)} (its own probe)`);
+  // What the refusal of a numbered heading says, whole: a procedure's step is refused as a change's record is, and
+  // each is told where it belongs (decided 2027-01-01, SMD-3795). No file is named by the number: 1–17 can have none.
+  const headingSaid = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18)), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "# MAINTAINING.md\n\n### 1. Stop the stack\n\n### 2.\n", forkText: "# FORK.md\n\n## 19. A thing — a consequence (SMD-1) ##\n", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
+  const headingMustSay = [
+    "MAINTAINING.md:3 carries the numbered heading `### 1. Stop the stack` — a numbered change is a file under changes/, which changes/README.md lists, not a section here, and a procedure's steps are a plain numbered list (`1. Stop the stack`), not headings",
+    "MAINTAINING.md:5 carries the numbered heading `### 2.` — a numbered change is a file under changes/, which changes/README.md lists, not a section here, and a procedure's steps are a plain numbered list (`2. <step>`), not headings",
+    "FORK.md:3 carries the numbered heading `## 19. A thing — a consequence (SMD-1) ##` — a numbered change is a file under changes/, which changes/README.md lists, not a section here, and a procedure's steps are a plain numbered list (`19. A thing — a consequence (SMD-1)`), not headings",
+  ];
+  if (JSON.stringify(headingSaid) !== JSON.stringify(headingMustSay)) fail(SELF, `check 15's refusals of a procedure's numbered heading and a change's are ${JSON.stringify(headingSaid)}, expected ${JSON.stringify(headingMustSay)} (its own probe, SMD-3795)`);
   const ruleInWords = "smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes, a letter first, as pr-3c-2; no number with a leading zero";
   if (FRAGMENT_NAME_RULE !== ruleInWords) fail(SELF, `the name's rule in words is "${FRAGMENT_NAME_RULE}", expected "${ruleInWords}": two refusals quote it (check 15's own probe)`);
 
@@ -12340,7 +12396,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/session.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time and reads before its claim (SMD-5562) (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it), and by the launcher, which reads a run's config directory's copy before a session to refuse one that imports a file (SMD-5562), never the repo's" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
-  "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
+  "MAINTAINING.md": { by: [".github/ci/reads.sh", "scripts/assemble-release.ts"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627), and of assemble-release.ts's refusal of a cut whose branch merged main in, as where the rule to rebuild the cut is (SMD-4644); neither script opens it" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/round-fixture.ts", "scripts/agent-runner/round-run-check.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle, run, round and round's push harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
   "SETUP.md": { by: ["deploy/operator-key.ts", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/approve.ts", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages, by the hook's test (repo-consistency), and in the operator-key command's and approve.ts's words, which point the operator to its \"Configure\" (SMD-5658)" },
   "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight/data-layer.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/runs.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
@@ -13333,7 +13389,8 @@ checkRunAllJobs();
 // commit-lint runs the config only over a PR's own commits, so a category
 // dropped from it, or one no longer held to ticket-ref, fails nothing until a
 // branch commits under it (a [fork] branch from before the rename, a quiet lost
-// warning). This reads the config itself.
+// warning). This reads the config itself — the review-pass tag's two errors
+// too (SMD-2076): one turned back into a warning would pass every PR.
 function checkCommitCategories() {
   const CONFIG = "scripts/commitlint.config.ts";
   const header = commitlintConfig.parserPreset.parserOpts.headerPattern;
@@ -13359,6 +13416,24 @@ function checkCommitCategories() {
     if (ticketRef({ type, header: `[${type}] A change (SMD-1)` })[0] !== true) fail(CONFIG, `ticket-ref warns on a [${type}] subject that ends in its ticket (check 52)`);
   }
   if (ticketRef({ type: "recipes", header: "[recipes] A recipe" })[0] !== true) fail(CONFIG, "ticket-ref holds a contribution category to an SMD ticket — a community PR carries none (check 52)");
+  // The review-pass tag's two errors (SMD-2076): found by name, each on at
+  // level 2, "always", and each failing its own case alone — a tag with prose
+  // after it, a mechanism outside the five — and passing a well-formed tag.
+  const PASS = "[core] Review pass 2: a finding (SMD-1)";
+  const cases = [
+    ["caught-tag-last", "- a finding (caught: cold-read). 758/758.", "a tag with prose after it"],
+    ["caught-tag-known", "- a finding (caught: cold-reed)", "a mechanism outside the five"],
+  ] as const;
+  for (const [name, body, what] of cases) {
+    const lint = commitlintConfig.plugins.find((pl) => name in pl.rules)?.rules[name];
+    const rule = rules[name];
+    const [lvl, always] = Array.isArray(rule) ? rule : []; // a bare number fails below, not as a throw
+    if (!lint) { fail(CONFIG, `no plugin defines ${name} — ${what} on a review-pass bullet lands on main unread by mechanism-yield (check 52, SMD-2076)`); continue; }
+    if (lvl !== 2 || always !== "always") fail(CONFIG, `${name} runs at ${JSON.stringify(rule ?? null)}, where [2, "always"] fails ${what} on a review-pass bullet — a warning lets it land (check 52, SMD-2076)`);
+    const other = cases.find(([n]) => n !== name)![1];
+    if (lint({ header: PASS, body })[0] !== false) fail(CONFIG, `${name} no longer fails ${what} on a review-pass bullet (check 52, SMD-2076)`);
+    if (lint({ header: PASS, body: other })[0] !== true || lint({ header: PASS, body: "- a finding, the tag last (caught: run-it)." })[0] !== true) fail(CONFIG, `${name} fails a bullet it does not hold: the other rule's case, or a well-formed tag with a period after it (check 52, SMD-2076)`);
+  }
 }
 checkCommitCategories();
 
@@ -13897,7 +13972,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
-  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 55 }, name: { why: KEPT.SELF, lines: 2 } }],
+  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 62 }, name: { why: KEPT.SELF, lines: 2 } }],
   ["scripts/ci-step-times.ts", { fork: { why: KEPT.SENSE, lines: 2 } }],
   ["scripts/fragments.ts", { fork: [{ why: KEPT.HISTORY, lines: 8 }, { why: KEPT.IDENT, lines: 5 }] }],
   ["scripts/mechanism-yield.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],

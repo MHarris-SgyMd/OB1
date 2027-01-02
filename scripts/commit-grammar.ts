@@ -107,10 +107,20 @@ export function bulletsOf(body: string): { findings: string[]; skipped: string[]
   return { findings, skipped };
 }
 
+/**
+ * What caught a finding: five, and only five (MAINTAINING.md, "Review passes:
+ * what caught a finding is written at the catch"). A finding a purpose-built
+ * harness caught — a rig written to drive the mechanism and read what it did —
+ * is `run-it`: write `run-it`, not `probe`. SMD-1960's thirteen `(caught: probe)`
+ * tags on main stay as they are (pushed history is not rewritten), and a new
+ * tag naming `probe` fails commitlint's caught-tag-known as any unknown
+ * mechanism does (SMD-2076, decided 2027-01-01).
+ */
 export const MECHANISMS = ["cold-read", "run-it", "mutant", "walkthrough", "automated"];
 // Applied to the bullet's tail from its LAST "(caught": mechanism, an optional
 // held clause that may itself hold parentheses, the closing paren, an optional
-// period, end of bullet.
+// period, end of bullet. The tag ENDS the bullet: prose after it (a count, a
+// second sentence) does not match, and commitlint's caught-tag-last fails it.
 export const TAG_TAIL_RE = /^\((?:caught|caught-by):\s*([a-z_-]+)\s*(?:;\s*held(?:-by)?:\s*(.+?))?\s*\)\s*\.?\s*$/i;
 
 /** What readTag returns for a bullet that carries a "(caught": the tag as read, or one that does not parse. */
@@ -156,12 +166,20 @@ function selfCheck() {
   ok(t && t.mechanism === "self-review" && t.known === false && /never run in CI/.test(t.held ?? ""), "a tag with an unknown (single-token) mechanism and a held clause reads, known:false");
   ok(readTag("no tag here") === null, "no (caught → null");
   // A multi-word mechanism the record uses ("CI, SQL data layer job") does not
-  // read as a mechanism, so it is unparsed — which the caught-tag rule treats as
-  // "carries a tag" (present) all the same.
+  // read as a mechanism, so it is unparsed — present, so the caught-tag warning
+  // passes it, and unreadable, so caught-tag-last fails it (SMD-2076).
   ok(readTag("a bug (caught: CI, SQL data layer job; held: x)")?.unparsed === true, "a multi-word mechanism is a present-but-unparsed tag");
   ok(readTag("a finding (caught but broken")?.unparsed === true, "a (caught that does not parse is unparsed");
   ok(readTag("cite (caught: self-review)")?.mechanism === "self-review", "a bare tag reads its mechanism");
   ok(readTag("held may nest (caught: mutant; held: the guard (two of them) bites)")?.held === "the guard (two of them) bites", "held may hold parens");
+  // The tag ends the bullet, and names one of the five (SMD-2076).
+  const mid = readTag("the auth suite counted a skipped row (caught: cold-read). test-auth 758/758.");
+  ok(mid?.unparsed === true && mid.head === "the auth suite counted a skipped row", "a tag with prose after it is unparsed, its head the finding before it");
+  ok(readTag("a fixture the guard never reached (caught: cold-reed)")?.known === false, "a misspelt mechanism reads, known:false");
+  ok(readTag("a stream aborted mid-answer (caught: probe)")?.known === false && !MECHANISMS.includes("probe"), "probe is not a mechanism: a purpose-built harness is run-it");
+  const period = readTag("a finding, the tag last (caught: cold-read).");
+  ok(period?.unparsed === undefined && period?.known === true && period.mechanism === "cold-read", "a tag followed only by a period reads");
+  ok(readTag("a finding (caught: run-it; held: test-x [3]).")?.held === "test-x [3]", "a held clause followed only by a period reads");
 
   const b = bulletsOf("- a real finding (caught: mutant)\n- 500/500 suites pass\n- a bare finding\n\nVerified: all green\n- toothless\nCo-Authored-By: x");
   ok(b.findings.length === 2 && /real finding/.test(b.findings[0]) && /bare finding/.test(b.findings[1]), "finding bullets kept; a run-result bullet skipped");

@@ -222,7 +222,14 @@ from what `ob1_config` records (006 would re-record it — run from a shell
 configured as the brain is, or change the record on purpose with `reembed.ts
 --switch-model`; `chunk_context` is re-recorded from the shell, which by 013's
 own definition is the update). The checks read the catalog and `ob1_config`
-under a 10 s lock timeout of their own. A plain run on a brain whose ledger
+under a 10 s lock timeout of their own. A lock not granted to a read before
+any of the run's transactions — those checks' of `ob1_config`, or a read of
+the ledger, a plain run's included, or a plain run's read of the plugins'
+ledger, `plugin_migrations`, before the core's files — is refused, exit 2, naming each session
+holding or waiting for an ACCESS EXCLUSIVE lock on the table (`pg_locks`,
+beside `pg_stat_activity`) and the `pg_terminate_backend` that ends it: end
+it, or let its transaction finish, and run again once the lock is released
+(SMD-2886). A plain run on a brain whose ledger
 is ahead of its schema, where 030 is pending, fails at 030 with what is missing and this command,
 rather than a bare "does not exist"; preflight's `edit signature`, `delete
 signature`, `vector models` and `atomic capture` remedies name it where the
