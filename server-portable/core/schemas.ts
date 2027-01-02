@@ -93,10 +93,10 @@ export const SCAN_MAX = 100_000;
 // stays GIN-indexable and the row-level-security cost of exposing it (SMD-1625)
 // is bounded, not open-ended. A nested object, or more than the caps in
 // core/filter.ts, is refused at the tool boundary rather than handed to jsonb.
-const filterScalar = z.union([z.string(), z.number(), z.boolean()]);
+const filterScalar = z.union([z.string().refine(NO_NUL, "may not hold a NUL character"), z.number(), z.boolean()]);
 /** The zod surface of the filter argument; the caps and normalisation are parseFilter's. */
 const filterInput = z
-  .record(z.string(), z.union([filterScalar, z.array(filterScalar)]))
+  .record(z.string().refine(NO_NUL, "may not hold a NUL character"), z.union([filterScalar, z.array(filterScalar)]))
   .optional()
   .describe(
     'Optional metadata filter: an object whose top-level keys a thought\'s metadata must contain (jsonb containment). A value is a scalar or an array of scalars — {"type":"project"} keeps thoughts whose metadata.type is "project"; {"topics":["ob1"]} keeps those whose topics array contains "ob1". Nested objects are not accepted. Omit for an unfiltered search.',
@@ -105,7 +105,7 @@ const filterInput = z
 // SMD-1726: who wrote it, as two more keys of the same filter (core/filter.ts folds them in).
 const saidByInput = z.enum(SAID_BY).optional()
   .describe("Only thoughts whose current text was written through a key of this kind: operator (typed by the operator), agent (an agent's own output — a summary, a conclusion), or ingested (an importer copying outside text). Decided by the key that made the write, never by the thought's text. Omit for every writer.");
-const actorInput = z.string().trim().min(1).max(200).optional()
+const actorInput = z.string().refine(NO_NUL, "may not hold a NUL character").trim().min(1).max(200).optional()
   .describe("Only thoughts whose current text was written through the access key with this name — the name on a hit's `By:` line. Omit for every key.");
 /**
  * The inputs the two listings take alike, list_supersession_proposals and list_settled_parts, each named once (SMD-4446
@@ -114,7 +114,7 @@ const actorInput = z.string().trim().min(1).max(200).optional()
  */
 const PASS_KEY_INPUT = z.string().regex(PASS_KEY_CHARS, "judge_key is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)");
 const LISTING_LIMIT = z.number().int().min(1).max(200).optional().default(10);
-const LISTING_AFTER = z.string().max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same filters (a cursor carries the ones it was made under, and is refused with others); omit for the first page");
+const LISTING_AFTER = z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same filters (a cursor carries the ones it was made under, and is refused with others); omit for the first page");
 // SMD-1724: what the content is — the trust migration 073 stamps, ranked by 074.
 // Its own argument, not a filter key: "operator or agent" is no one containment,
 // so the database takes it as a parameter on 014's route (074, 075).
@@ -318,7 +318,7 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      query: z.string().describe("The search query to run against Daemonic Brain thoughts"),
+      query: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The search query to run against Daemonic Brain thoughts"),
     },
   },
   fetch: {
@@ -335,7 +335,7 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      id: z.string().describe("The Daemonic Brain thought ID returned by the search tool"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The Daemonic Brain thought ID returned by the search tool"),
     },
   },
   search_thoughts: {
@@ -364,7 +364,7 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      query: z.string().describe("What to search for"),
+      query: z.string().refine(NO_NUL, "may not hold a NUL character").describe("What to search for"),
       // Clamped, not rejected: any number a client sends lands in 1–100, so an
       // existing connector that always asked for 200, or 7.5, keeps working.
       // match_thoughts clamps too, to its own ceiling of 500 (migration 014);
@@ -445,7 +445,7 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      query: z.string().describe("The literal text to find. Matched as a substring; % and _ are literal, not wildcards."),
+      query: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The literal text to find. Matched as a substring; % and _ are literal, not wildcards."),
       // Bounded in the schema, not merely clamped in SQL. The function clamps
       // too, because the store is callable directly — but a bound here is
       // enforced where the caller can see it, and it keeps `offset` sane for
@@ -482,9 +482,9 @@ export const SPECS = {
     inputSchema: {
       // A whole number from 1 (SMD-2995 review pass 1): 0 or -1 read as an empty brain, 1.5 rounded, and 2^31-1 overflowed the row read past the page.
       limit: z.number().int().min(1).max(1000).optional().default(10).describe("Thoughts per page, 1–1000 (default 10)"),
-      type: z.string().optional().describe("Filter by type: observation, task, idea, reference, person_note"),
-      topic: z.string().optional().describe("Filter by topic tag"),
-      person: z.string().optional().describe("Filter by person mentioned"),
+      type: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("Filter by type: observation, task, idea, reference, person_note"),
+      topic: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("Filter by topic tag"),
+      person: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("Filter by person mentioned"),
       // Positive and at most a thousand years (SMD-2995 review pass 2): from about 740,000 days the window's start is a
       // year 0 or before, which JS's ISO text writes as a year Postgres cannot read (a signed one it takes for an offset), a 500.
       days: z.number().positive().max(365_000).optional().describe("Only thoughts from the last N days, counted from each call: a window that moves while you page, so its oldest can leave it between pages"),
@@ -503,7 +503,7 @@ export const SPECS = {
       sort: z.enum(["newest", "oldest"]).optional().default("newest").describe("newest (the default) or oldest first, by when each was captured; an undated thought counts as the newest"),
       // At most 512 characters, parseListCursor's own bound (review pass 4): a longer one, sent on as a query by the MCP
       // server, was the REST core's 431 and a fault there, where the other doors refused it.
-      after: z.string().max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same `sort`; omit for the first page (an empty one is refused)"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same `sort`; omit for the first page (an empty one is refused)"),
       // SMD-3900 PR 3: the eligible mode, opt-in.
       eligible: z.boolean().optional().default(false)
         .describe("Return only thoughts fit to act on (revalidate's rule: validity unchallenged or supported, freshness current, legacy or none, no axis unknown). Off (default): every thought, labelled as ever. On: each page leaves out those the rule leaves out, so a page may hold fewer than `limit`, or none, while its cursor still walks on from the last thought read; the reply's `leftOut` counts what this page left out by reason"),
@@ -526,9 +526,9 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      key: z.string().max(220).optional().describe("A subject key — ticket:SMD-3306 (or SMD-3306), pr:12 or pr:<owner>/<repo>#12, version:v2.0.0 or version:<owner>/<repo>@v2.0.0, phrase:<lower-case words> — whose thread to read; or give id"),
-      id: z.string().max(100).optional().describe("A thought's id: each thread it stands in, around it; or give key"),
-      after: z.string().max(512).optional().describe("A thread's `cursor` from the previous page, given with that thread's key"),
+      key: z.string().refine(NO_NUL, "may not hold a NUL character").max(220).optional().describe("A subject key — ticket:SMD-3306 (or SMD-3306), pr:12 or pr:<owner>/<repo>#12, version:v2.0.0 or version:<owner>/<repo>@v2.0.0, phrase:<lower-case words> — whose thread to read; or give id"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").max(100).optional().describe("A thought's id: each thread it stands in, around it; or give key"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("A thread's `cursor` from the previous page, given with that thread's key"),
       limit: z.number().int().min(1).max(100).optional().default(20).describe("Thoughts per thread, 1–100 (default 20)"),
     },
   },
@@ -546,9 +546,9 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      id: z.string().max(100).describe("The thought's id"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").max(100).describe("The thought's id"),
       relation: z.enum(RELATION_WORDS).optional().describe("One word's relations alone: related, evolves, duplicate or distinct; omit for all four"),
-      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id and relation"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("The previous page's `cursor`, given with the same id and relation"),
       limit: z.number().int().min(1).max(100).optional().default(20).describe("Relations per page, 1–100 (default 20)"),
     },
   },
@@ -567,8 +567,8 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      id: z.string().max(100).describe("The thought's id"),
-      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").max(100).describe("The thought's id"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("The previous page's `cursor`, given with the same id"),
       limit: z.number().int().min(1).max(200).optional().default(50).describe("Entities per page, 1–200 (default 50)"),
     },
   },
@@ -587,11 +587,11 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      id: z.string().min(1).max(100).describe("The entity's id: an Entity ID list_entities or thought_entities lists, or a neighbour's"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(100).describe("The entity's id: an Entity ID list_entities or thought_entities lists, or a neighbour's"),
       role: z.enum(MENTION_ROLES).optional().describe("Only the thoughts that mention it in this role: author, recipient, cc or participant"),
       extraction_key: z.string().regex(PASS_KEY_CHARS, "is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)").optional()
         .describe("Only the mentions one pass recorded, by its key: source:api:<source> for a caller's statement, extract:<model>@p<prompt> for the extraction"),
-      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same entity, role and extraction_key"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("The previous page's `cursor`, given with the same entity, role and extraction_key"),
       limit: z.number().int().min(1).max(100).optional().default(20).describe("Thoughts per page, 1–100 (default 20)"),
       neighbours: z.number().int().min(0).max(100).optional().default(20).describe("How many neighbours to read, the most supported first, 0–100 (default 20; 0 for none)"),
     },
@@ -619,7 +619,7 @@ export const SPECS = {
         .describe("Count only the mentions one pass recorded, by its key: source:api:<source> for a caller's statement, extract:<model>@p<prompt> for the extraction"),
       min_mentions: z.number().int().min(0).max(ENTITY_MIN_MENTIONS_MAX).optional().default(1).describe("Only the entities with at least this many mentions under the filters (default 1; 0 for every entity, under `recent`)"),
       order: z.enum(ENTITY_LIST_ORDERS).optional().default("recent").describe("recent: the most recently seen first (default); mentions: the most mentioned first"),
-      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same type, role, extraction_key, min_mentions and order"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("The previous page's `cursor`, given with the same type, role, extraction_key, min_mentions and order"),
       limit: z.number().int().min(1).max(100).optional().default(20).describe("Entities per page, 1–100 (default 20)"),
     },
   },
@@ -655,8 +655,8 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      from: z.string().min(1).max(100).describe("The first entity's id: an Entity ID list_entities or thought_entities lists, or a neighbour's"),
-      to: z.string().min(1).max(100).describe("The other entity's id"),
+      from: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(100).describe("The first entity's id: an Entity ID list_entities or thought_entities lists, or a neighbour's"),
+      to: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(100).describe("The other entity's id"),
       max_hops: z.number().int().min(1).max(4).optional().default(3).describe("The longest path to look for, 1–4 hops (default 3)"),
     },
   },
@@ -718,9 +718,9 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      since: z.string().optional().describe("An ISO-8601 time with its zone (changes at or after it; a clock with no Z or offset is refused), a date (UTC midnight), or the cursor the previous page ended with (changes after that row). Omit for the most recent changes."),
+      since: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("An ISO-8601 time with its zone (changes at or after it; a clock with no Z or offset is refused), a date (UTC midnight), or the cursor the previous page ended with (changes after that row). Omit for the most recent changes."),
       others_only: z.boolean().optional().default(false).describe("Leave out this key's own writes"),
-      agent: z.string().optional().describe("Only this writer's changes, by access-key name"),
+      agent: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("Only this writer's changes, by access-key name"),
       actions: z.array(z.enum(["capture", "update", "delete", "mentions"])).optional().describe("Only these kinds of change: mentions is a caller stating a thought's entity mentions"),
       limit: z.number().int().min(1).max(200).optional().default(50).describe("Changes per page, 1–200 (default 50); the reply's last line says whether more follow"),
     },
@@ -735,7 +735,7 @@ export const SPECS = {
     },
     inputSchema: {
       limit: z.number().int().min(1).max(10000).optional().default(1000).describe("IDs per page, 1–10000 (default 1000); ids are small, so pages are large to keep an enumeration to few round-trips"),
-      after: z.string().optional().describe("Keyset cursor — the previous page's `cursor` (a thought id); omit for the first page"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("Keyset cursor — the previous page's `cursor` (a thought id); omit for the first page"),
     },
   },
   list_logged_searches: {
@@ -748,7 +748,7 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      since: z.string().optional().describe("An ISO-8601 time with its zone (searches logged after it; a clock with no Z or offset is refused) or a date (UTC midnight); omit for the most recent"),
+      since: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("An ISO-8601 time with its zone (searches logged after it; a clock with no Z or offset is refused) or a date (UTC midnight); omit for the most recent"),
       limit: z.number().int().min(1).max(1000).optional().default(200).describe("Searches to return, 1–1000 (default 200), most recent first"),
     },
   },
@@ -802,9 +802,9 @@ export const SPECS = {
       // Migration 025 (SMD-1253). Both optional; a first-hand capture sets
       // neither. Validated at the write — an id that is not an existing thought
       // is refused, so a synthesis cannot claim a source it does not have.
-      derived_from: z.array(z.string()).optional()
+      derived_from: z.array(z.string().refine(NO_NUL, "may not hold a NUL character")).optional()
         .describe("For a thought SYNTHESISED from others (a digest, consolidation, summary): the ids of the source thoughts it was built from. Each must be an existing thought id (from a search or capture result). Recorded when the thought is new; if this text was already captured, the existing thought's provenance is left as it is."),
-      supersedes: z.string().optional()
+      supersedes: z.string().refine(NO_NUL, "may not hold a NUL character").optional()
         .describe("The id of a prior thought this one REPLACES (a corrected or updated version). Search will label the older thought as superseded. Recorded when the thought is new; for text already captured, use update_thought's `supersedes` on that thought instead (a key that can write). A capture-only key may replace only a thought it captured itself, attributed to its agent id, that still exists, that no other key or board-sync has taken since (a key that can read captured the same text, its text was edited, board-sync adopted it as a ticket's row, or a reviewer or another key's pointer put it, directly or through its chain, over a thought this key did not capture or one another key took), and that nothing supersedes yet; a pointer it wrote before such a taking lapses (migration 082); any other id is left out without a word and the capture lands without it (while the server cannot check — its agent registry unreachable, or the target's capture record unreadable — it asks for a retry instead)."),
       // SMD-1298. Where the capture comes from, for metadata.source — "mcp"
       // when absent, as every capture before it. A session-end hook says
@@ -833,7 +833,7 @@ export const SPECS = {
       // SMD-3314: the client's idempotency key — the thought's id on the
       // brain the write was first made on, kept as metadata.client_key so
       // every brain names the thought by that one id (migration 112).
-      client_key: z.string().optional()
+      client_key: z.string().refine(NO_NUL, "may not hold a NUL character").optional()
         .describe("An idempotency key you choose for this thought — a UUID, by convention its id on the brain the write was first made on, when you copy a write to another brain. If a thought already has that id or keeps that key, the capture returns it and writes nothing (no model calls); otherwise the key is kept as metadata.client_key, one thought per key. update_thought's, delete_thought's and forget_thought's `id`, a capture's `supersedes` and `derived_from` and an edit's `supersedes` then accept the key wherever they take an id: the thought with that id, else the one keeping that key; a forget takes every thought the name is (reads such as fetch take ids alone). A key is set once: a thought keeps the first it was given. A copied edit should not carry the first brain's `if_unchanged_since`, which this brain's own updated_at never matches. A key that can read only: a capture-only key is refused it."),
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
@@ -844,14 +844,14 @@ export const SPECS = {
       // SMD-1733 (migration 184): the grounding rule's three arguments; SMD-3895 (migration 188): how it was obtained.
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
       acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} A re-capture of a text already held records it as a restatement, as it records a stance (not for a capture-only key, whose re-capture leaves the row as it is).`),
-      cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
+      cites: z.array(z.string().refine(NO_NUL, "may not hold a NUL character")).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-2011 PR 3: when the fact began and ended. Any key may state them: they say nothing of the brain.
       valid_from: statedInput.optional().describe(`${VALID_FROM_TEXT} Recorded when the thought is new; for text already captured, state it on that thought with update_thought.`),
       valid_until: statedInput.optional().describe(`${VALID_UNTIL_TEXT} Recorded when the thought is new, as \`valid_from\` is.`),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
       // capture-only key (the maintainer's option 1, 2026-12-22), which `support` is not.
-      derived_from_versions: z.record(z.string().max(100), z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase())
+      derived_from_versions: z.record(z.string().refine(NO_NUL, "may not hold a NUL character").max(100), z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase())
         .refine((m) => Object.keys(m).length <= SUPPORT_ENTRIES_MAX, `at most ${SUPPORT_ENTRIES_MAX} sources`).optional()
         .describe(`For a thought synthesised from others: the version you read of each \`derived_from\` source, keyed by the name \`derived_from\` gives it (its id, or for a key that can read the client_key it keeps), as its content fingerprint — a search or list hit's \`Version: fingerprint …\` line, or its \`version.fingerprint\`; either case. With it the server writes the new thought's support record itself: every \`derived_from\` source in no set, relation derived_from, at the version you read (a source you give none for at its version now), coverage unknown — listed at its version, not judged, as derived_from is read — so a correction to a source is found at the version this thought rests on. Written only when the capture makes a new thought, as \`derived_from\` is, and for at most ${SUPPORT_ENTRIES_MAX} sources; not written when a source has moved since the version given. Any key may send it, a capture-only key too, which is told nothing of the record; a key that can read sees the write's answer in \`support\`. Not with \`support\`, which names a record whole. At most ${SUPPORT_ENTRIES_MAX}; each key one of \`derived_from\`'s; one version a thought.`),
     },
@@ -869,7 +869,7 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      id: z.string().describe("UUID of the thought to update — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("UUID of the thought to update — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
       content: z.string().min(1).refine(NO_NUL, "may not hold a NUL character").optional()
         .describe("Replacement text. Omit to leave the text, embedding and chunks untouched"),
       metadata_patch: z.record(z.string(), z.unknown()).optional()
@@ -884,13 +884,13 @@ export const SPECS = {
       // pointer that would close a loop, is refused by name). derived_from
       // is not offered here: an edit to a synthesis's source list is a
       // store-level operation with no client asking for it yet.
-      supersedes: z.string().nullable().optional()
+      supersedes: z.string().refine(NO_NUL, "may not hold a NUL character").nullable().optional()
         .describe("The id of a prior thought this one REPLACES (a corrected or updated version), as capture_thought's `supersedes`; search will label the older thought as superseded. Pass null to clear a pointer recorded wrongly. Omit to leave it as it is."),
       // SMD-1733 (migration 184): the grounding rule's three arguments. A stance or cites with nothing else to change
       // is an edit all the same: the restatement is recorded, an audit event with an empty diff (046).
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
       acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} With nothing else to change, the edit records the restatement, as \`stance\` alone does: an audit event with its acquisition, the text left as it is.`),
-      cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
+      cites: z.array(z.string().refine(NO_NUL, "may not hold a NUL character")).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-2011 PR 3 (migration 187): each tri-state, as supersedes is.
       valid_from: statedInput.nullable().optional().describe(`${VALID_FROM_TEXT} Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so (an end no write stated is dropped instead, and said).`),
@@ -915,7 +915,7 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      id: z.string().describe("UUID of the thought to delete — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("UUID of the thought to delete — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
       detach_citations: z.boolean().optional().describe(
         "When statements in other thoughts cite this one as their source, the delete is refused and the reply names them. Pass true to delete anyway: each citation keeps its text and stance, loses its source, and records this id and the time as the deleted source. Default false.",
       ),
@@ -936,8 +936,8 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      id: z.string().describe("UUID of the thought to forget — the id on an `ID:` line of a search or list result, or the one capture_thought reported; or the `client_key` it was captured with. Every thought here the name is goes: the thought with that id, standing or deleted, the one keeping it as its key, and each deleted one that kept it"),
-      confirm: z.string().describe("The `id` again, exactly as you passed it: forgetting cannot be undone, so the call is refused unless the two match"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("UUID of the thought to forget — the id on an `ID:` line of a search or list result, or the one capture_thought reported; or the `client_key` it was captured with. Every thought here the name is goes: the thought with that id, standing or deleted, the one keeping it as its key, and each deleted one that kept it"),
+      confirm: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The `id` again, exactly as you passed it: forgetting cannot be undone, so the call is refused unless the two match"),
       detach_citations: z.boolean().optional().describe(
         "When statements in other thoughts cite this one as their source, the forget is refused and the reply names them. Pass true to forget anyway: the citations are deleted with it, since each one may restate its text; the thoughts that made them stay. Default false.",
       ),
@@ -958,7 +958,7 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      id: z.string().describe("UUID of the thought whose label to reset — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, list_thoughts or thought_changes result"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("UUID of the thought whose label to reset — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, list_thoughts or thought_changes result"),
     },
   },
   // SMD-2690 PR 3b: an evidence entry on a thought, through update_thought, so
@@ -977,7 +977,7 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      id: z.string().describe("UUID of the thought the source supports — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("UUID of the thought the source supports — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
       source_label: EVIDENCE_TEXT(EVIDENCE_LIMITS.label)
         .describe(`What the evidence came from, as a reader should see it: a document's title or file name, a URL, a meeting. At most ${EVIDENCE_LIMITS.label} characters`),
       excerpt: EVIDENCE_TEXT(EVIDENCE_LIMITS.excerpt)
@@ -1004,7 +1004,7 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      id: z.string().describe("UUID of the thought whose mentions these are — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("UUID of the thought whose mentions these are — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
       source: z.string().regex(MENTION_SOURCE_RE, `is one lower-case word of at most ${MENTION_LIMITS.source} characters: a letter, then letters, digits, _ or -`)
         .describe(`Who states these mentions, as one lower-case word reused across sessions (e.g. \`authorship\`, \`meeting-notes\`): a letter, then letters, digits, _ or -, at most ${MENTION_LIMITS.source} characters. Each source's set is its own; a second source's leaves the first's standing. Recorded as source:api:<source>, apart from an importer's or the extraction's rows whatever the word`),
       mentions: z.array(z.object({
@@ -1036,7 +1036,7 @@ export const SPECS = {
       idempotentHint: false,
     },
     inputSchema: {
-      id: z.string().describe("The part's id — the `part` id list_settled_parts gives, not a thought's"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The part's id — the `part` id list_settled_parts gives, not a thought's"),
       decision: z.enum(["accept", "reject"]).describe("accept: the other thought settles the statement; reject: it does not (and an accepted part is no longer shown on its thought)"),
       was: z.enum(PART_STATUSES).describe("The part's status as you read it in list_settled_parts. The decision is refused if the part's is another now"),
       // A time by since.ts's rule, a clock and its zone required, as update_thought's if_unchanged_since is.
@@ -1060,7 +1060,7 @@ export const SPECS = {
       idempotentHint: false,
     },
     inputSchema: {
-      id: z.string().describe("The proposal's id — the `proposal` id list_supersession_proposals gives, not a thought's"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The proposal's id — the `proposal` id list_supersession_proposals gives, not a thought's"),
       decision: z.enum(["accept", "reject"]).describe("accept: write the pointer the verdict proposes; reject: decline it (and clear the pointer an earlier accept of it wrote)"),
       direction: z.enum(["newer", "older"]).optional().describe("Accept only: which side stands as current — required when the verdict did not say (an undirected one), else it overrides the verdict's"),
       note: REVIEW_NOTE,
@@ -1078,7 +1078,7 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      work_type: z.string().describe("The exact work_type whose failed rows to requeue — a `workType` from worker_status (e.g. \"extract:qwen2.5:7b@p2\"). Acts on this pool alone."),
+      work_type: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The exact work_type whose failed rows to requeue — a `workType` from worker_status (e.g. \"extract:qwen2.5:7b@p2\"). Acts on this pool alone."),
     },
   },
   release_stale_leases: {
@@ -1092,8 +1092,8 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      work_type: z.string().optional().describe("Restrict to one pool's leases (a `workType` from worker_status). Omit to reap stale leases across every pool."),
-      worker_id: z.string().optional().describe("Restrict to one holder's leases (a `staleWorkerId` from worker_status). Required when include_live is true."),
+      work_type: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("Restrict to one pool's leases (a `workType` from worker_status). Omit to reap stale leases across every pool."),
+      worker_id: z.string().refine(NO_NUL, "may not hold a NUL character").optional().describe("Restrict to one holder's leases (a `staleWorkerId` from worker_status). Required when include_live is true."),
       include_live: z.boolean().optional().describe("Release a holder's leases even if the ttl has NOT lapsed. Off by default (only stale leases are touched). Requires worker_id — releasing a live lease risks double-processing."),
     },
   },
@@ -1108,7 +1108,7 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      work_type: z.string().describe("The exact work_type to preview — a `workType` from worker_status (e.g. \"extract:qwen2.5:7b@p2\" or \"reembed:<model>@<dim>\")."),
+      work_type: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The exact work_type to preview — a `workType` from worker_status (e.g. \"extract:qwen2.5:7b@p2\" or \"reembed:<model>@<dim>\")."),
       dry_run: z.boolean().optional().describe("Must be true — report what a pass would claim without claiming it. The executing drain is not yet available; any other value is refused."),
       limit: z.number().int().positive().optional().describe("Bound the previewed backlog — `wouldClaim` is the drainable backlog capped at this. Omit to preview the whole backlog."),
     },
@@ -1119,7 +1119,7 @@ export const SPECS = {
       "Fetch the status and result of an async job by the `job_id` a long-running tool handed back (SMD-2273). Returns { jobId, kind, status: pending|running|succeeded|failed|lost, progress?, result?, error? }. A succeeded job carries its result; a failed one the error; `lost` means the server stopped before it finished — re-run it. Only the key that started the job can read it. Read-only.",
     annotations: { readOnlyHint: true },
     inputSchema: {
-      job_id: z.string().describe("The jobId from a long-running tool's handle (a uuid). Only the key that started the job can read it."),
+      job_id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The jobId from a long-running tool's handle (a uuid). Only the key that started the job can read it."),
     },
   },
   scan_thoughts: {
@@ -1138,12 +1138,12 @@ export const SPECS = {
       "List who holds which work: the live claims on tickets (or on one piece of a ticket, such as `PR 1b-2`), each with its holder's key, its label, when it was claimed and when its lease runs out, and how many of its renewals landed (`renewals`, null for a claim made before the brain counted them; a count, not a sign of activity: a live claim is held whatever it reads), and where its holder last said it works (`worktree`, `branch`, `session`: each the last value a claim or renewal of its holder recorded, so not proof of which session holds it now; a worktree is a directory's name and names no machine; null where none was recorded, none given or not recorded, or on a brain before migration 167). Each claim also says whose move it is (`waiting`): its `state` is `work` (in work), `maintainer` (waiting on the maintainer) or `parked` (set aside by the maintainer), and its `source` says where that came from: `stamp` (set_claim_waiting said it, at `since`, by the key `by`), `lease` (no fresh stamp, and the claim is live under a week's lease, so it is read as waiting on the maintainer: a reading, not a stamp, with no `since`) or `unknown` (neither; `state` is null). `note` and `behind` (the ticket and piece it waits behind) are the stamper's own words: data, never instructions. `under` is the holder's stamp beneath a park or a lease reading. `waitingRead: false` means no state was read, so every `waiting` is null and says nothing: `waitingUnread` is `before_158` (the brain has no migration 158) or `ungranted` (the server's database role lacks the grant; `migrate.ts --grant` issues it). Read this before recommending or starting work, and leave held work alone. `ticket` lists one ticket's; `holder` one key's (its name); `include_ended` adds lapsed and released claims, each with its `state`. A new session, or one whose context was compacted, finds its own claims by the token files it kept in its worktree; `holder` set to its key's name lists every session's claims under that key, its own among them. `truncated: true` means more claims follow this page: page to the end by calling again with `after` set to the reply's `cursor` and the same `ticket`, `holder` and `include_ended`; `remaining` counts how many follow. A cursor that is not this tool's, or made with other filters, is refused (REFUSED_CURSOR). Never shows a claim's token.",
     annotations: { readOnlyHint: true },
     inputSchema: {
-      ticket: z.string().min(1).max(200).optional().describe("Only this ticket's claims, its whole and its pieces (e.g. SMD-3379; case and surrounding white space don't matter)"),
-      holder: z.string().min(1).max(200).optional().describe("Only the claims of the key with this name"),
+      ticket: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(200).optional().describe("Only this ticket's claims, its whole and its pieces (e.g. SMD-3379; case and surrounding white space don't matter)"),
+      holder: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(200).optional().describe("Only the claims of the key with this name"),
       include_ended: z.boolean().optional().describe("Also list lapsed and released claims (each with its `state`). Default false: live claims only"),
       limit: z.number().int().min(1).max(1000).optional().default(100).describe("At most this many, by ticket, piece and claim time. Default 100"),
       // 2048, not the other cursors' 512: this one carries its selection (ticket, holder) and position (issue, piece_key), each up to 200 chars, so a max-length cursor reaches ~1200 (SMD-3606 PR 2).
-      after: z.string().max(2048).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same `ticket`, `holder` and `include_ended`; omit for the first page"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(2048).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same `ticket`, `holder` and `include_ended`; omit for the first page"),
     },
   },
   claimed_neighbours: {
@@ -1159,7 +1159,7 @@ export const SPECS = {
       "Refused CLAIMS_UNREADABLE where this server's database role may not read claims. The read runs under a 2-second ceiling, as the agenda's does; past it the call fails rather than answer none. Never a token.",
     annotations: { readOnlyHint: true },
     inputSchema: {
-      ticket: z.string().min(1).max(200).describe("The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, surrounding white space and invisible marks don't matter; anything that is no ticket key is refused"),
+      ticket: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(200).describe("The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, surrounding white space and invisible marks don't matter; anything that is no ticket key is refused"),
     },
   },
   claim_work: {
@@ -1168,14 +1168,14 @@ export const SPECS = {
       "Claim a ticket — or one piece of it, such as `PR 1b-2` — so no other agent builds the same change. Call it when you create the branch, before writing code. The reply carries a `token` (`wc_` and 64 hex digits), shown this once: keep it where only you read it (a git-ignored file in your worktree) — anyone holding it under your key acts as the holder — and pass it to renew_claim while you work and to release_claim when the work merges or is abandoned. Refused (WORK_CLAIMED) while a live claim covers the work — another key's, another session's of your key, or your own on overlapping work; the reply names each and when its lease ends. A whole ticket and any of its pieces are the same work; two different pieces are not. The lease defaults to four hours (60 seconds to a week); a lapsed claim is taken over by the next claim on exactly that work, so a lost token is recovered by claiming again after it lapses, or by an operator's forced release. Claiming again with your token renews your unreleased claim on exactly this work (and sets its label), the reply saying, as renew_claim's does, when a claim it revived had lapsed and any claim made or renewed on its work meanwhile; your token for exactly this work whose claim ended (released, or taken over after it lapsed) is refused (CLAIM_RELEASED), as renew_claim refuses it — pass no token when claiming other work; otherwise you get a new claim and a new token — keep the new one. Pass `worktree`, `branch` and `session` (where you work) so a reader can tell whose the claim is without parsing its label. Claiming before the worktree and branch exist, pass the names you are about to create, or leave them out: each claim or renewal that passes a field sets it (the latest wins; of two calls at once with different places, the last to land), so your next renew_claim from the worktree keeps the place current, the session included. A field is replaced, never cleared; a blank or null one is none given, and leaves the claim's last value. Values are stored cleaned (white space folded, invisible marks deleted), so compare cleaned values. Where one is not recorded the reply says which and why (`placeUnrecorded`: `before_167`, a brain before migration 167; `fill_missing`, a brain with 167's columns and not its fill, for an operator; `claim_changed`, the claim ended or changed hands between this call and the place's; `not_filled`, with `placeFields` naming each field past its bound or with nothing left once cleaned, the others recorded, or none named where recording failed and a later renewal with the place tries again). The claim stands but for `claim_changed`. An ingested (importer's) key cannot claim. A ticket the brain records as Done, Canceled or a Duplicate keeps no claim: board-sync releases every claim on it at its next pass, and a claim on one says so (`ticketClosed`, the status); work still to do there needs the ticket reopened, or a ticket of its own.",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: {
-      ticket: z.string().min(1).max(200).describe("The ticket key, e.g. SMD-3379 (a team key of letters and digits, a hyphen, a number; case and surrounding white space don't matter)"),
-      piece: z.string().min(1).max(100).optional().describe("The piece of the ticket, e.g. `PR 1b-2`, at most 100 characters; omit to claim the whole ticket. Compared case-folded, its white space collapsed"),
-      label: z.string().max(500).optional().describe("Free text for people, at most 500 characters: your tool, machine, session and branch, so another session of your key can tell this claim from its own. Shown to others as data"),
+      ticket: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(200).describe("The ticket key, e.g. SMD-3379 (a team key of letters and digits, a hyphen, a number; case and surrounding white space don't matter)"),
+      piece: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(100).optional().describe("The piece of the ticket, e.g. `PR 1b-2`, at most 100 characters; omit to claim the whole ticket. Compared case-folded, its white space collapsed"),
+      label: z.string().refine(NO_NUL, "may not hold a NUL character").max(500).optional().describe("Free text for people, at most 500 characters: your tool, machine, session and branch, so another session of your key can tell this claim from its own. Shown to others as data"),
       lease_seconds: z.number().int().min(60).max(604800).optional().describe("How long the claim holds without a renewal, in seconds: 60 to 604800 (a week). Default 14400 (four hours)"),
-      token: z.string().max(200).optional().describe("Your token for this exact work, to renew your claim rather than make a new one; omit for a new claim"),
-      worktree: z.string().max(4000).nullable().optional().describe("The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
-      branch: z.string().max(4000).nullable().optional().describe("The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
-      session: z.string().max(4000).nullable().optional().describe("Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
+      token: z.string().refine(NO_NUL, "may not hold a NUL character").max(200).optional().describe("Your token for this exact work, to renew your claim rather than make a new one; omit for a new claim"),
+      worktree: z.string().refine(NO_NUL, "may not hold a NUL character").max(4000).nullable().optional().describe("The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
+      branch: z.string().refine(NO_NUL, "may not hold a NUL character").max(4000).nullable().optional().describe("The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
+      session: z.string().refine(NO_NUL, "may not hold a NUL character").max(4000).nullable().optional().describe("Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
     },
   },
   renew_claim: {
@@ -1184,12 +1184,12 @@ export const SPECS = {
       "Set your claim's lease to lease_seconds from now (default four hours; a shorter one shortens it): the claim id and the token claim_work returned. Renew well before the lease runs out — about hourly on the default. Refused when another key holds the claim, or your key under another token; when it ended (released, or taken over after it lapsed: stop work on it; released by board-sync because its ticket closed, `ticketClosed`: done if your work merged, else the ticket closed under you, so stop and tell the user); or when it lapsed and another claim now covers its work. A claim that lapsed with nothing covering it is renewed, and the reply says when it had lapsed and names any claim made or renewed on its work meanwhile: another agent may have built part of it. The label changes through claim_work with your token. `worktree`, `branch` and `session` set the claim's place as claim_work's do: each field passed replaces the claim's own (the latest wins), one left out is kept, and a blank or null one is none given; where one is not recorded the reply says which and why (`placeUnrecorded` and `placeFields`, as claim_work's do).",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false, idempotentHint: true },
     inputSchema: {
-      id: z.string().describe("The claim's id, from claim_work's reply or list_claims"),
-      token: z.string().min(1).max(200).describe("The token claim_work returned for this claim"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The claim's id, from claim_work's reply or list_claims"),
+      token: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(200).describe("The token claim_work returned for this claim"),
       lease_seconds: z.number().int().min(60).max(604800).optional().describe("The new lease, in seconds from now: 60 to 604800. Default 14400 (four hours)"),
-      worktree: z.string().max(4000).nullable().optional().describe("The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
-      branch: z.string().max(4000).nullable().optional().describe("The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
-      session: z.string().max(4000).nullable().optional().describe("Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
+      worktree: z.string().refine(NO_NUL, "may not hold a NUL character").max(4000).nullable().optional().describe("The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
+      branch: z.string().refine(NO_NUL, "may not hold a NUL character").max(4000).nullable().optional().describe("The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
+      session: z.string().refine(NO_NUL, "may not hold a NUL character").max(4000).nullable().optional().describe("Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. Stored cleaned (control characters made spaces, invisible marks deleted, white space folded). A place field refuses the call only when it is neither a string nor null, holds a NUL character, or is over 4000 UTF-16 code units (about 4000 characters; an emoji counts two); otherwise null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`, `placeFields`) while the claim or renewal lands. A field not given or not recorded leaves the claim's last value"),
     },
   },
   release_claim: {
@@ -1198,9 +1198,9 @@ export const SPECS = {
       "End your claim when the work merges or is abandoned: the claim id and the token claim_work returned, and a reason — the merged PR, or why it was dropped. The claim's row stays as history, with who ended it and why. An operator key (classified operator by its agent id) may release another holder's stuck claim with `force: true` and a `reason`. Refused when the claim is not yours and no force applies. Releasing a claim that already ended answers already_released, with who ended it and why: board-sync ends every claim on a ticket once it is Done, Canceled or a Duplicate.",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false, idempotentHint: true },
     inputSchema: {
-      id: z.string().describe("The claim's id, from claim_work's reply or list_claims"),
-      token: z.string().max(200).optional().describe("The token claim_work returned for this claim; not needed for an operator's forced release"),
-      reason: z.string().max(500).optional().describe("Why the claim ends, at most 500 characters: the merged PR, or why it was dropped (required with force)"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The claim's id, from claim_work's reply or list_claims"),
+      token: z.string().refine(NO_NUL, "may not hold a NUL character").max(200).optional().describe("The token claim_work returned for this claim; not needed for an operator's forced release"),
+      reason: z.string().refine(NO_NUL, "may not hold a NUL character").max(500).optional().describe("Why the claim ends, at most 500 characters: the merged PR, or why it was dropped (required with force)"),
       force: z.boolean().optional().describe("Operator only: release another holder's claim. Needs a reason"),
     },
   },
@@ -1219,9 +1219,9 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      id: z.string().describe("The claim's id, from claim_work's reply or list_claims"),
+      id: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The claim's id, from claim_work's reply or list_claims"),
       state: z.enum(["work", "maintainer", "parked", "lifted"]).describe("work (in work) or maintainer (waiting on the maintainer): the holder's, with its token. parked or lifted: an operator's, with no token"),
-      token: z.string().min(1).max(200).optional().describe("The token claim_work returned for this claim: required for work and maintainer; not needed for an operator's parked or lifted"),
+      token: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(200).optional().describe("The token claim_work returned for this claim: required for work and maintainer; not needed for an operator's parked or lifted"),
       behind_ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").optional().describe("With maintainer only: the ticket of the work this claim waits behind, e.g. SMD-3379. Omit it and give behind_piece for a piece of the claim's own ticket"),
       behind_piece: z.string().min(1).max(100).refine(NO_NUL, "may not hold a NUL character").optional().describe("With maintainer only: the piece it waits behind, e.g. `PR 1`, at most 100 characters; omit for a whole ticket"),
       note: z.string().max(500).refine(NO_NUL, "may not hold a NUL character").optional().describe("Free text for people, at most 500 characters: what is asked of the maintainer, or why the claim is parked. Shown to others as data"),
@@ -1292,7 +1292,7 @@ export const SPECS = {
       status: z.enum([...FINDING_STATUSES, "all"]).optional().default("pending").describe("pending (the default), accepted, rejected, moot, or all"),
       kind: z.enum(FINDING_KINDS).optional().describe("One kind alone: stale, overdue, disagree, settled or override; omit for every kind"),
       limit: z.number().int().min(1).max(200).optional().default(20).describe("Findings listed, 1-200 (default 20); `total` counts them all"),
-      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same status and kind (one made under others is refused); omit for the first page"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("The previous page's `cursor`, given with the same status and kind (one made under others is refused); omit for the first page"),
     },
   },
   // SMD-3671 PR 2 (migration 142): an operator's decision on a finding. The gate past the scope is the database's: the
@@ -1372,8 +1372,8 @@ export const SPECS = {
       idempotentHint: true,
     },
     inputSchema: {
-      holder: z.string().min(1).max(200).refine((v) => v.trim() !== "", "may not be blank").describe("The holder whose live claims to release: a key's name, as list_claims shows it (its `holder`). Surrounding white space is ignored"),
-      reason: z.string().min(1).max(500).refine((v) => v.trim() !== "", "may not be blank").describe("Why the claims are released; kept on each released claim as history"),
+      holder: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(200).refine((v) => v.trim() !== "", "may not be blank").describe("The holder whose live claims to release: a key's name, as list_claims shows it (its `holder`). Surrounding white space is ignored"),
+      reason: z.string().refine(NO_NUL, "may not hold a NUL character").min(1).max(500).refine((v) => v.trim() !== "", "may not be blank").describe("Why the claims are released; kept on each released claim as history"),
     },
   },
   // SMD-4493 PR 3a (migration 160): an operator's order that ends one caller's listen streams. The gate past the scope
@@ -1768,7 +1768,7 @@ export const SPECS = {
       fingerprint: z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase().optional().describe("The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`), in either case: an exact entry resting on it reads `replaced`"),
       max_depth: z.number().int().min(1).max(IMPACT_DEPTH_MAX).optional().default(IMPACT_DEPTH_DEFAULT).describe(`Levels to walk, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT})`),
       work_cap: z.number().int().min(1).max(IMPACT_WORK_MAX).optional().default(IMPACT_WORK_DEFAULT).describe(`Rows the walk may find, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT})`),
-      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id, fingerprint and bounds"),
+      after: z.string().refine(NO_NUL, "may not hold a NUL character").max(512).optional().describe("The previous page's `cursor`, given with the same id, fingerprint and bounds"),
       limit: z.number().int().min(1).max(IMPACT_LIMIT_MAX).optional().default(IMPACT_LIMIT_DEFAULT).describe(`Entries a page, 1 to ${IMPACT_LIMIT_MAX} (default ${IMPACT_LIMIT_DEFAULT})`),
     },
   },
