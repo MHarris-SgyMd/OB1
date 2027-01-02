@@ -190,7 +190,7 @@ import type { SQL } from "bun";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, errorReason, LOOPBACK_HOSTS, openSql, reachedDatabaseRefusal } from "./connect.ts";
 import { heldByPatterns, heldTiers, sensitivityColumn, sensitivityOf, tierExcluded } from "./sensitivity.ts";
-import { classifyError, egressDescription, egressRefusal, TRANSIENT_PAUSES_MS, workerIdentity } from "./worker-bootstrap.ts";
+import { classifyError, egressDescription, egressRefusal, providerFailure, providerHost, TRANSIENT_PAUSES_MS, workerIdentity } from "./worker-bootstrap.ts";
 import { ProviderError, providerCallPrepared, resolveEmbedConfig, type EmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { hostOf, mayLeaveBox, ROW_UNITS, type EgressSubject } from "../server-portable/egress.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
@@ -502,26 +502,22 @@ const safeReason = (s: string) => clipTo(s, 500);
 /**
  * A provider's failure in words this code owns: never the provider's own (an error body may echo the prompt, a thought,
  * or the Authorization header) nor the base URL (its query may hold a key): the kind, the status, the host, a runtime's
- * code (review pass 5; an allowlist, not a mask).
+ * code (review pass 5; an allowlist, not a mask). The allowlist is worker-bootstrap.ts's providerFailure, which the
+ * profile's, metadata-norm's and the digest's retries say too (SMD-5544); this adds a hint to a 400, 401, 402, 403 or
+ * 404, and says a timeout by its knob.
  */
 function providerReason(e: unknown, cfg: EmbedConfig): string {
-  const host = hostOf(cfg.chat.base.replace(/[?#].*$/, ""));
-  if (e instanceof ProviderError) {
-    if (e.kind === "http") {
-      const hint = e.status === 400 ? " (often response_format or reasoning_effort, which this call sends, not supported by this model or endpoint)"
-        : e.status === 401 || e.status === 403 ? " (the key: OB1_LLM_API_KEY, OB1_CHAT_API_KEY or OPENROUTER_API_KEY; a 403 can be the provider's refusal of the text)"
-        : e.status === 402 ? " (the account's credit or spend limit)"
-        : e.status === 404 ? " (the model, --model or OB1_METADATA_MODEL, or the base URL's path)" : "";
-      return `${host} answered ${e.status ?? "with an error"}${hint}`;
-    }
-    if (e.kind === "timeout") {
-      return `${host} did not answer within OB1_LLM_TIMEOUT (${cfg.timeoutMs / 1000} s): raise it${reasoningOn(cfg) ? ", or turn OB1_METADATA_REASONING off (a batch of 20 took over 150 s reasoning on a 27b model)" : ""}`;
-    }
-    if (e.kind === "body") return `${host}'s answer could not be read`;
-    return `the egress gate refused the call to ${host}`;
+  if (e instanceof ProviderError && e.kind === "http") {
+    const hint = e.status === 400 ? " (often response_format or reasoning_effort, which this call sends, not supported by this model or endpoint)"
+      : e.status === 401 || e.status === 403 ? " (the key: OB1_LLM_API_KEY, OB1_CHAT_API_KEY or OPENROUTER_API_KEY; a 403 can be the provider's refusal of the text)"
+      : e.status === 402 ? " (the account's credit or spend limit)"
+      : e.status === 404 ? " (the model, --model or OB1_METADATA_MODEL, or the base URL's path)" : "";
+    return `${providerFailure(e, cfg.chat.base)}${hint}`;
   }
-  const code = (e as { code?: unknown })?.code;
-  return typeof code === "string" && /^[A-Za-z_]{2,40}$/.test(code) ? `${host}: ${code}` : `${host}: the request failed`;
+  if (e instanceof ProviderError && e.kind === "timeout") {
+    return `${providerHost(cfg.chat.base)} did not answer within OB1_LLM_TIMEOUT (${cfg.timeoutMs / 1000} s): raise it${reasoningOn(cfg) ? ", or turn OB1_METADATA_REASONING off (a batch of 20 took over 150 s reasoning on a 27b model)" : ""}`;
+  }
+  return providerFailure(e, cfg.chat.base);
 }
 
 /**

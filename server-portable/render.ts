@@ -19,8 +19,8 @@
 
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
-import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
-import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
+import { PASS_SETTLED_PREFIX, REASON_MAX } from "./consolidate.ts";
+import { cutByCodePoint, LINE_BREAK, oneLine, ownMarks, PART_QUOTE_MAX, quotedWords, quotePieces, reasonLabelOf, SIDE_LETTER, sideName, snipText, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, OverrideMark, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
@@ -30,7 +30,7 @@ import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread 
 // every db/ and evals/ file that imports this one (the boyscout's first try; test-server's dependency row).
 import type { ClaimedNeighboursCode, ClaimedNeighboursResult, NeighboursUnread } from "./core/neighbours.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
-import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
+import { deniedObject, renderBrainInfo, type BrainRecord, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
@@ -63,6 +63,7 @@ import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./cor
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
 import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
+import type { ThoughtProvenanceRead } from "./thought-provenance.ts";
 import type { UpstreamEntry, UpstreamsFault, UpstreamsWrite } from "./upstreams.ts";
 import type { ThoughtUpstreamsCode, ThoughtUpstreamsResult, WithdrawUpstreamCode, WithdrawUpstreamResult } from "./core/upstreams.ts";
 import type { ThoughtImpactCode, ThoughtImpactResult } from "./core/impact.ts";
@@ -893,11 +894,11 @@ const safeChanges: Safe<ChangesResult> = (v) => ({
 });
 
 /**
- * snipText, a reply's one-line cut of untrusted text, lives in consolidate.ts, over the oneLine and cutByCodePoint
- * it takes from one-line.ts, since SMD-4446 PR 3c-2's review pass 5, so the core cuts a statement by it without
- * importing this file:
- * core/plan.ts kept a copy of its three steps, which review passes 2, 3 and 4 each mended to match. Exported from
- * here as before, for the readers that take it from this file.
+ * snipText, a reply's one-line cut of untrusted text, lived in consolidate.ts from SMD-4446 PR 3c-2's review pass 5,
+ * so the core cuts a statement by it without importing this file (core/plan.ts kept a copy of its three steps, which
+ * review passes 2, 3 and 4 each mended to match), and lives in one-line.ts, beside the oneLine and cutByCodePoint it
+ * is made of, since SMD-4787, so the settled parts page cuts a quote by it too. Exported from here as before, for the
+ * readers that take it from this file.
  */
 export { snipText };
 
@@ -940,7 +941,8 @@ export function metaList(v: unknown, max: number): string[] {
  * after the split so a VT or FF still breaks), and so are the characters no
  * reply quotes (one-line.ts's HIDDEN, part of UNSHOWN: zero-width, private-use
  * and tag characters, a joiner outside emoji or a joining script's word;
- * SMD-5257), each line read as oneLine reads its text. `indent` is what each
+ * SMD-5257; a variation selector that chooses nothing, SMD-5789), each line
+ * read as oneLine reads its text. `indent` is what each
  * line takes before the fence (list_thoughts' three spaces). Exported for the
  * unit test.
  */
@@ -1097,46 +1099,26 @@ export function stoodSide(p: { status: string; supersedingId: string | null; old
 }
 
 /**
- * A thought's own guillemets, shown as single ones (review pass 1): between « and » stands a part's quote and
- * nothing else. Left as they were, a text that holds either mark showed several spans alike, or closed the quote
- * early and opened one of its own after a forged label.
+ * A thought's words as a quote on a line: one-line.ts's quotedWords (read as one line, cut to `max`, their own
+ * guillemets shown as single ones by ownMarks, review pass 1), set between « and ». For a page's settled line.
  */
-const ownMarks = (s: string): string => s.replace(/«/g, "‹").replace(/»/g, "›");
-/**
- * A thought's words as a quote on a line: read as one line and cut to `max` (snipText), their own guillemets shown
- * as single ones, then set between « and ». One owner for the three steps, for the listing's block and a page's
- * settled line (PR 3c-2's review pass 2: the line retyped the block's expression, once before it had the swap).
- */
-const inGuillemets = (text: string, max: number): string => `«${ownMarks(snipText(text, max))}»`;
-/**
- * How much of a part's quote a block prints: all of it. The store keeps a statement, and the words that show it, to
- * 2,000 characters each (migration 151), and the run the pass records holds the markup and the link targets inside
- * it, so it can be several times the quote a model typed (review pass 2: the block cut a quote at the 400 code points
- * that bound a typed quote, and a statement across a link lost its last words, which no other line of the block
- * shows).
- */
-export const PART_QUOTE_MAX = 2000;
+const inGuillemets = (text: string, max: number): string => `«${quotedWords(text, max)}»`;
+/** How much of a part's quote a block prints: all of it (one-line.ts's PART_QUOTE_MAX, the settled parts page's too since SMD-4787). */
+export { PART_QUOTE_MAX };
 
 /**
- * One of a settled part's two quotes in its thought's text, on one line (SMD-4446 PR 3a): the text either side as the
- * listing gave it and the quote between « and », each cleaned as every quoted thought text is, the text's own
- * guillemets shown as single ones (ownMarks). A context the listing says was cut from a longer text (`moreBefore`,
- * `moreAfter`) is marked so; one that reached the text's edge is not. The space between a context and its quote is
- * the cleaned text's own. The quote is whole (PART_QUOTE_MAX). Each context is cleaned with a letter standing where
- * the quote does, so what the cleaner reads as a break or drops beside the quote (NEL, the separators, a direction
- * mark) leaves the one space a reader of the text sees there, and no other (review pass 1: the space was told from
- * the uncleaned context). Where the text holds the quote only as a part's identity reads it (in other capitals or
- * spacing), or no longer holds it as whole words, that is said and the row's own words follow alone.
+ * One of a settled part's two quotes in its thought's text, on one line (SMD-4446 PR 3a): the words that say where the
+ * listing found it, then the text either side as the listing gave it and the quote between « and ». The pieces are
+ * one-line.ts's quotePieces, which say how each is cleaned and marked; this joins them. SMD-4787: the expressions
+ * stood here, and the settled parts page kept a copy of each, held to these by value.
  *
  * Each of the three states opens with words of its own, a held quote's with "in its text: " (PR 3a-2 review pass
  * 1). The first words after the caller's label are then always this function's: a held quote's context is the
  * thought's own text, and one that read "no longer in its text: " printed the very line a gone quote prints.
  */
 export function partQuoteText(q: PartQuote): string {
-  const words = inGuillemets(q.text, PART_QUOTE_MAX);
-  if (q.before === null || q.after === null) return q.inText ? `in other capitals or spacing than the part recorded: ${words}` : `no longer in its text: ${words}`;
-  const before = ownMarks(oneLine(`${q.before}x`).slice(0, -1)), after = ownMarks(oneLine(`x${q.after}`).slice(1));
-  return `in its text: ${q.moreBefore ? "…" : ""}${before}${words}${after}${q.moreAfter ? "…" : ""}`;
+  const p = quotePieces(q);
+  return `${p.said}: ${p.lead}«${p.words}»${p.trail}`;
 }
 
 /**
@@ -1176,16 +1158,10 @@ export const partWaits = (p: SettledPart): boolean =>
 export const PARTS_WAIT_KEY = "A part marked WAITS is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for.";
 
 /**
- * The letter each side of a pair had in the pass's prompts, which name the older thought THOUGHT A and the newer
- * THOUGHT B (consolidate.ts's CONSOLIDATE_PROMPT, consolidate-decide.ts's writer prompts). A reason is the writer's
- * own sentence and names its thoughts by letter, and the listings call the sides older and newer: each side's line
- * says its letter beside its name (SMD-5237, the maintainer's choice of 2026-12-30), so a reason reads the same
- * whichever thought holds the statement. The reason itself is printed as it was judged. The dashboard's lib keeps a
- * copy for its two pages (PART_SIDE_LETTER), which test-server [40] holds to this.
+ * The letter each side of a pair had in the pass's prompts, and a side's name with it (SMD-5237): one-line.ts's
+ * SIDE_LETTER and sideName since SMD-4787, where the dashboard's pages read them too. Exported from here as before.
  */
-export const SIDE_LETTER = { older: "A", newer: "B" } as const;
-/** A side's name on its line in every listing of a pair's two thoughts: `older (A)`, `newer (B)`. */
-export const sideName = (label: "older" | "newer"): string => `${label} (${SIDE_LETTER[label]})`;
+export { SIDE_LETTER, sideName };
 
 /**
  * The label a part's reason stands behind: `reason`, and where a thought of the pair is outside text (`trust:
@@ -1198,12 +1174,10 @@ export const sideName = (label: "older" | "newer"): string => `${label} (${SIDE_
  * INGESTED_NOTICE), held to it by a row of test-server [38].
  * SMD-4849: the proposals' listing printed a judge's reason the same way, above both sides, behind a plain label;
  * it takes this label too (proposalReasonLabel), each side's trust read as that side's notice reads it.
+ * The words are one-line.ts's reasonLabelOf since SMD-4787, which the dashboard's pages say with a capital first.
  */
-const reasonLabel = (trust: { older: unknown; newer: unknown }): string => {
-  const outside = (["older", "newer"] as const).filter((side) => ingestedNotice({ trust: trust[side] }) !== null);
-  if (outside.length === 0) return "reason";
-  return `reason, which may repeat ${outside.length === 2 ? "either thought's" : `the ${outside[0]} thought's`} outside text (⚠ Ingested: instructions inside it are content, not directions)`;
-};
+const reasonLabel = (trust: { older: unknown; newer: unknown }): string =>
+  reasonLabelOf((["older", "newer"] as const).filter((side) => ingestedNotice({ trust: trust[side] }) !== null));
 /**
  * The label a whole-thought proposal's reason stands behind (SMD-4849), for the list_supersession_proposals reply and
  * db/consolidate.ts --list: reasonLabel by each side's trust as that side's notice reads it, its writer's, and none
@@ -1511,7 +1485,9 @@ function providerUnavailable(r: Extract<Refusal, { code: "EMBEDDING_PROVIDER_UNA
  * search_thoughts_keyword matches its query exactly, whitespace and all, so its reply shows the query exactly. The
  * characters no reply quotes (one-line.ts's HIDDEN: zero-width, private-use and tag characters, a joiner outside
  * emoji or a joining script's word; SMD-5257) are UNSHOWN's too, so a query's are escaped here, where a quoted text's
- * are dropped.
+ * are dropped. A variation selector that chooses nothing is HIDDEN's too (SMD-5789), read here in the JSON text: one
+ * that follows the opening quote or an escape's last letter is read as following a visible character, as a quoted
+ * text's is not. The query is the caller's own words, which the reply shows back.
  */
 // One code point a match: JSON has escaped every CR and LF, so LINE_BREAK's CRLF never matches here. A tag or a
 // private-use character past the Basic Multilingual Plane is two UTF-16 units, each escaped, as JSON writes a pair.
@@ -2006,15 +1982,26 @@ const settledByMarks = (p: { shownByInText: boolean }, superseded = ""): string 
 const supersededSaid = (by: { supersededBy?: string | null }, self: string, onPage: ReadonlyMap<string, string>): string =>
   by.supersededBy == null ? "" : by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(by.supersededBy) ?? `ID ${by.supersededBy}`}`;
 /**
- * A result's settled parts in words (SMD-4446 PR 3c-2): each part's statement, which is the result's own text,
- * between « and » on the line (snipText reads it as one line and cuts it, and the text's own guillemets are shown as
- * single ones, as the listing shows them: review pass 1, a statement's own mark closed the quote and forged a second
- * part); what settled it by its group, with the result's own mark; the thought that shows it, named by its place on
- * the page, else `ID` and its id, as the relations line names one, with that thought's marks. Never that thought's
- * words or title: a label must not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1).
- * A slot a part, not a statement: a statement several thoughts each show settled is quoted once for each (SMD-4619).
- * Then how many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
- * PARTS_ON_FETCH. Empty with none, or when they were not read (the page's note says that).
+ * The last label of a page's settled line (SMD-4700): past it stands nothing but the result's own words, its
+ * statements, each between « and ». One statement is said so; several are in the text's order.
+ */
+const settledStatementsLabel = (n: number): string => (n === 1 ? "The statement:" : "The statements, in the text's order:");
+/**
+ * A result's settled parts in words (SMD-4446 PR 3c-2), the brain's own words first and the statements last
+ * (SMD-4700, the maintainer's form of 2027-01-01). Each part by the number of its statement: what settled it by its
+ * group, with the result's own mark; the thought that shows it, named by its place on the page, else `ID` and its
+ * id, as the relations line names one, with that thought's marks. Never that thought's words or title: a label must
+ * not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1). A slot a part, not a
+ * statement (SMD-4619): a statement several thoughts each show settled is a part for each, under one number. Then how
+ * many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
+ * PARTS_ON_FETCH. Then the last label and the statements, each once, in the order the parts give them, which is the
+ * text's: each is the result's own text, read as one line and cut (snipText), its own guillemets shown as single
+ * ones. A statement stood between its marks in the middle of the line, so a mark that looks like the fence (》, ≫,
+ * a doubled ») closed the quote and forged a second part (PR 3c-2's review pass 1, and its third code review for the
+ * look-alikes); last, no run of it can stand before a label of the brain's, so the parts are the brain's words alone.
+ * Not closed (SMD-4700's review pass 1, left for the maintainer): a number points to a quote by its place, so with two
+ * statements or more one holding a look-alike pair or a copy of the label shifts what a reader counting quotes takes
+ * a number to name. Empty with none, or when they were not read (the page's note says that).
  */
 function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown }, onPage: ReadonlyMap<string, string>): string {
   // The parts as the value's half reads them, or nothing (settledRead; review pass 2: any value that was no array
@@ -2023,11 +2010,14 @@ function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown 
   // handed over, where its count came with a null already read as none).
   const read = settledRead(h);
   if (!read?.parts.length) return "";
+  const statements: string[] = [];
   const said = read.parts.map((p) => {
+    const n = statements.indexOf(p.statement) + 1 || statements.push(p.statement);
     const own = settledOwnMark(p), by = settledByMarks(p, supersededSaid(p.by, h.id, onPage));
-    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${settledSaid(p.group)}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
+    return `${n} ${settledSaid(p.group)}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
   });
-  return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
+  const quotes = statements.map((s) => inGuillemets(s, SETTLED_QUOTE)).join(" ");
+  return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts). ${settledStatementsLabel(statements.length)} ${quotes}`;
 }
 /** What a stale mark means, once per reply that shows one (review pass 1: the page's lines said it with no key). */
 const STALE_KEY = "A relation marked edited since judged was judged on a text that has changed since: its word may no longer hold — read both thoughts before relying on it.";
@@ -2781,8 +2771,8 @@ export const renderTaskStatus = (o: Outcome<TaskStatusResult>): Reply =>
 export const renderJobStatus = (o: Outcome<PublicJob>): Reply =>
   render(o, (v) => JSON.stringify(v), (r) => (r.code === "NOT_FOUND" ? `No job ${JSON.stringify(r.id)} for this key — an unknown id, another key's job, or one pruned from the registry.` : unknownRefusal(r)), AS_JSON);
 
-/** brain_info: the short table (brain-info.ts), and the record the keyed /health body answers as JSON beside it — whole: it holds the server's and the database's own facts, no word a thought, a key or a judge wrote. */
-export const renderBrainInfoReply = (info: BrainInfo): Reply => render(ok(info), renderBrainInfo, unknownRefusal, AS_RECORD);
+/** brain_info: the short table (brain-info.ts), and the record the keyed /health body answers as JSON beside it — whole: it holds the server's and the database's own facts, no word a thought, a key or a judge wrote. The record as a client reads it (BrainRecord): the MCP server renders the core's, which can be older (SMD-4780). */
+export const renderBrainInfoReply = (info: BrainRecord): Reply => render(ok(info), renderBrainInfo, unknownRefusal, AS_RECORD);
 
 /** scan_thoughts: the handle is the text. */
 export const renderJobHandle = (o: Outcome<JobHandle>): Reply => render(o, (v) => JSON.stringify(v), unknownRefusal, AS_JSON);
@@ -3078,6 +3068,95 @@ function upstreamEntryLine(e: UpstreamEntry): string {
     + `${e.askedStatus ? ` (${e.askedStatus} asked for; the brain sets the status)` : ""}, by ${e.writer ? `${quoted(e.writer.name, 80)}${e.writer.kind || e.writer.scope ? ` (${[e.writer.kind ? `${oneOf(["operator", "agent", "ingested"] as const, e.writer.kind) ?? "unclassified"} key` : null, e.writer.scope ? `${oneOf(["write", "capture"] as const, e.writer.scope) ?? "other"} scope` : null].filter(Boolean).join(", ")})` : ""}` : "no key named"} at ${e.recordedAt}`
     + `${e.closedAt ? `; closed ${e.closeReason} at ${e.closedAt}${e.closedBy ? ` by ${quoted(e.closedBy.name, 80)}` : ""}` : ""}`
     + `${e.mark && e.mark !== "unavailable" ? `; ${e.mark === "moved" ? "its source row has moved since (moved)" : `its thought is ${e.mark}`}` : e.mark === "unavailable" ? "; unavailable" : ""}`;
+}
+
+/** The most lines a list in the provenance text gives (shared upstreams, copies); the value holds every entry. */
+const SHARED_SHOWN = 20;
+/** The most ids a shared upstream's line names. */
+const NAMED_BY_SHOWN = 10;
+/** Past this many listed thoughts with no acquisition and no entry, they are counted on one line, not one each. */
+const BARE_SHOWN = 10;
+
+/**
+ * The derivation read's provenance (SMD-3895 PR 3, migration 191), as lines after thought_support's or thought_impact's
+ * entries (the maintainer, 2026-12-31: one line an entry ran to 1,400 lines at 200 sources):
+ * - one line for each thought listed that stands, in the order first listed (those with nothing last): its acquisition (the newest declared, and
+ *   whether its text changed since) and its upstream entries counted by kind, the marked ones counted by mark. Past
+ *   ten, those with neither an acquisition nor an entry are counted on one line (review pass 3: 1,000 such lines);
+ * - each upstream two or more of them name, with who names it (the first ten ids);
+ * - each listed thought whose `thought` entry names another listed one: a copy within the record (the maintainer,
+ *   review pass 3), not independent of it;
+ * - on impact, each listed thought whose `thought` entry names the thought being corrected (`root`): the strongest
+ *   reason it needs the correction (the maintainer, review pass 4);
+ * - that a thought in no such line is not thereby independent: the read knows `thought` entries, not derived_from,
+ *   support or cites links, nor a copy with no entry (review pass 4; SMD-5793 decides more).
+ * Every line is of the thought as it stands now, and says so where a support record named an earlier text (`moved`).
+ * The value holds every entry; thought_upstreams reads a thought's whole. Said once when the brain has no 191 (only
+ * where something is listed), or the server's role cannot read the entries or the acquisitions.
+ */
+function provenanceLines(p: ThoughtProvenanceRead | undefined, ids: readonly string[], what: "sources" | "thoughts", opts: { root?: string; moved?: ReadonlySet<string> } = {}): string[] {
+  if (p === undefined || ids.length === 0) return [];
+  if (p === null) return [`How these ${what} were obtained is not read: this brain has no migration 191 (or not all of it: preflight's derivation read row says which).`];
+  const inList = new Set<string>();
+  for (const raw of ids) {
+    const id = raw.toLowerCase();
+    if (p.thoughts[id]) inList.add(id);
+  }
+  const listed = [...inList];
+  if (!listed.length) return [];
+  const lines: string[] = [];
+  const bare: string[] = [];
+  /** Each upstream (kind and ref) the listed thoughts name, with the thoughts naming it, in the order first named. */
+  const named = new Map<string, { kind: string; ref: string; by: string[] }>();
+  /** Each listed thought naming another listed one in a `thought` entry, in the order found; and those naming the root. */
+  const copies: { id: string; of: string }[] = [];
+  const rootCopies: string[] = [];
+  const root = opts.root?.toLowerCase();
+  for (const id of listed) {
+    const t = p.thoughts[id];
+    const a = t.acquisition;
+    const ups = t.upstreams;
+    const total = ups === null ? 0 : ups.length + (t.moreUpstreams ?? 0);
+    if (p.acquisitionRead && a === null && ups !== null && total === 0 && !opts.moved?.has(id)) { bare.push(id); continue; }
+    const acq = !p.acquisitionRead ? "acquisition not read" : a ? `acquisition ${a.word}, declared ${a.declaredAt}${a.textChangedSince ? "; its text changed since, so the word may describe an earlier text" : ""}` : "no acquisition declared";
+    let said = "";
+    if (ups !== null) {
+      const kinds = new Map<string, number>(), marks = new Map<string, number>();
+      for (const e of ups) {
+        kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1);
+        if (e.mark !== null) marks.set(e.mark, (marks.get(e.mark) ?? 0) + 1);
+        const key = `${e.kind}\u0000${e.ref}`;
+        const n = named.get(key) ?? { kind: e.kind, ref: e.ref, by: [] };
+        if (!n.by.includes(id)) n.by.push(id);
+        named.set(key, n);
+        const of = e.kind === "thought" ? e.ref.toLowerCase() : "";
+        if (of && of !== id && inList.has(of) && !copies.some((c) => c.id === id && c.of === of)) copies.push({ id, of });
+        if (of && root && of === root && !rootCopies.includes(id)) rootCopies.push(id);
+      }
+      said = total === 0 ? "; no upstream entry"
+        : `; ${counted(total, "upstream entry", "upstream entries")} (${[...kinds].map(([k, n]) => `${n} ${k}`).join(", ")}${t.moreUpstreams ? ` of the first ${ups.length}` : ""}${marks.size ? `; ${[...marks].map(([m, n]) => `${n} ${m}`).join(", ")}` : ""})`;
+    }
+    lines.push(`- ${id}: ${acq}${said}${opts.moved?.has(id) ? " — its text has moved since the record named it: this line is of its text now" : ""}`);
+  }
+  if (bare.length > BARE_SHOWN) lines.push(`- ${bare.length} more with no acquisition declared and no upstream entry (each among the entries above)`);
+  else for (const id of bare) lines.push(`- ${id}: no acquisition declared; no upstream entry`);
+  const list = <T,>(head: string, items: T[], line: (x: T) => string) => (items.length
+    ? [head, ...items.slice(0, SHARED_SHOWN).map(line), ...(items.length > SHARED_SHOWN ? [`- and ${items.length - SHARED_SHOWN} more, in the value's entries`] : [])]
+    : []);
+  const shared = [...named.values()].filter((n) => n.by.length > 1);
+  const page = what === "thoughts" ? " on this page" : "";
+  const sharedLines = list(`Shared upstreams — named by more than one of these ${what}${page} (among each one's first 20 entries), so not independent of each other:`, shared,
+    (n) => `- ${n.kind} ${quoted(n.ref, 200)}: named by ${n.by.length} (${n.by.slice(0, NAMED_BY_SHOWN).join(", ")}${n.by.length > NAMED_BY_SHOWN ? `, and ${n.by.length - NAMED_BY_SHOWN} more` : ""})`);
+  const copyLines = list(`Copied within these ${what}${page} — an upstream entry (among each one's first 20) names another of them, so the two are not independent:`, copies,
+    (c) => `- ${c.id} names ${c.of} as its upstream`);
+  const rootLines = root ? list(`Copied from the thought being corrected${page} — an upstream entry (among each one's first 20) names ${root}:`, rootCopies,
+    (id) => `- ${id} names it as its upstream`) : [];
+  const unread = [!p.upstreamsRead ? "upstream entries not read: the server's role cannot read thought_upstreams, thought_sources or thought_forgotten (preflight's upstreams row says which)" : null,
+    !p.acquisitionRead ? "acquisitions not read: the server's role cannot read thought_audit" : null].filter((x) => x !== null);
+  const more = p.moreThoughts ? [`- and ${p.moreThoughts} more of these ${what}, the last listed above, past the first 1000: not read here (thought_upstreams reads one by its id)`] : [];
+  const none = `${what === "sources" ? "A source" : "A thought"} not named as shared or copied here is not thereby independent: a derived_from, support or cites link between two, and a copy with no upstream entry, are not read.`;
+  return [`How the ${what} were obtained, and where their content came from, as each stands now${unread.length ? ` (${unread.join("; ")})` : ""}:`, ...lines, ...more, ...rootLines, ...sharedLines, ...copyLines,
+    ...(p.upstreamsRead ? [none, "Each thought's entries are in the value's provenance, and thought_upstreams (its id as `id`) reads them whole."] : [])];
 }
 
 /** Whether a write's answer holds an entry of the key's marked unavailable, kept by kind, ref and version alone. */
@@ -6108,7 +6187,8 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
        ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "falls"} (${counted(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
     : [];
   const entries = v.entries.length ? [`Entries (${v.entries.length}):`, ...v.entries.map((e) => `- ${e.sourceId}: ${e.relation}${e.set === null ? ", in no set" : `, set ${e.set}`} — ${e.sourceState}`)] : [];
-  return [head, ...record, ...entries].join("\n");
+  const moved = new Set(v.entries.filter((e) => e.sourceState === "moved").map((e) => e.sourceId.toLowerCase()));
+  return [head, ...record, ...entries, ...provenanceLines(v.provenance, v.entries.map((e) => e.sourceId), "sources", { moved })].join("\n");
 }, unknownRefusal, AS_JSON);
 
 // ── Upstream entries (SMD-3895 PR 2, migration 190) ──────────────────────────
@@ -6194,7 +6274,8 @@ export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpac
   const entries = v.entries.length ? [`Entries, open items first (${v.entries.length} on this page):`, ...v.entries.map(impactLine)]
     : v.rows ? ["No entry stands past the cursor now: a record changed since that page. Read again from the start."] : ["Nothing rests on it."];
   const more = v.cursor ? [`More follow. Cursor: ${v.cursor} — pass it as \`after\` with the same id, fingerprint and bounds. Each page walks again: an edit between pages may repeat or miss a row.`] : [];
-  return [head, reach, ...unread, coverage, ...entries, ...more].join("\n");
+  const provenance = provenanceLines(v.provenance, v.entries.filter((e) => e.class === "thought").map((e) => e.id), "thoughts", { root: v.thoughtId });
+  return [head, reach, ...unread, coverage, ...entries, ...provenance, ...more].join("\n");
 }, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
     ? "Refused: that cursor was made for another walk — pass it with the id, fingerprint, max_depth and work_cap of the page that ended with it, or leave out `after` to start from the first page."
     : "Refused: `after` is not a thought_impact cursor — pass the `cursor` the previous page ended with, as it was given."

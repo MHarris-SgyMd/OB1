@@ -34,7 +34,7 @@ import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { answerText, clampConfidence, stripFences, type ChatCompletion } from "./model-answer.ts";
-import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN } from "./one-line.ts";
+import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, snipText, UNSHOWN } from "./one-line.ts";
 import { foldForQuote, foldQuote, holdsWords, plainText, withoutMarkdown, wordPlaces, type Folded } from "./quote-fold.ts";
 import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/pass-keys.mjs";
 
@@ -319,25 +319,10 @@ export function buildJudgeMessages(older: PairSide, newer: PairSide): { role: "s
 
 // The display cleaner lives in one-line.ts, which imports nothing, so the operator GUI's build takes it alone
 // (SMD-4446 PR 3d-1, review pass 2: the GUI's settled parts page kept a hand copy of it). Exported from here as
-// before, for every reader that takes it from this module.
-export { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN };
-
-/**
- * Untrusted text — a thought's, a citation's, a judge's reason — on one line
- * of a reply: oneLine's cleaner, whitespace collapsed, cut with an ellipsis
- * past `max` characters, counted by code point. One spelling for every place
- * a reply quotes a thought. Every break fenceText splits on is a space here,
- * NEL and FS/GS/RS among them (`\s` matches none of the four), and what
- * fenceText drops from a line is dropped (SMD-2510). It lived in render.ts,
- * which the core does not import: here since SMD-4446 PR 3c-2's review pass
- * 5, so plan_context's kept statement is cut by the line's own function
- * (core/plan.ts) and not by a copy of it. render.ts exports it as before.
- */
-export function snipText(text: string, max: number): string {
-  const t = oneLine(text);
-  const cut = cutByCodePoint(t, max);
-  return cut === t ? t : cut + "…";
-}
+// before, for every reader that takes it from this module. snipText, a reply's one-line cut of untrusted text, lived
+// here from SMD-4446 PR 3c-2's review pass 5 (core/plan.ts cuts a statement by it) and in one-line.ts since SMD-4787,
+// so the settled parts page cuts a quote by it too.
+export { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, snipText, UNSHOWN };
 
 /** Where parseJudgement cuts the judge's reason, in code points. */
 export const REASON_MAX = 400;
