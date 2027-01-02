@@ -1549,13 +1549,48 @@ services:
       # api keep their own shares (OB1_BACKGROUND_SLOTS), as before.
       OB1_SLOT_BROKER_URL: ${OB1_SLOT_BROKER_URL:-}
       OB1_SLOT_BROKER_KEY: ${OB1_SLOT_BROKER_KEY:-}
+      # How long a pass may wait on its model server or decision tier before
+      # the coordinator opens an item in the brain to say so, in whole minutes
+      # (15; 0 for none), closed once the pass is back (SMD-5704,
+      # db/outage-notice.ts). The coordinator's alone.
+      OB1_OUTAGE_NOTICE_MINUTES: ${OB1_OUTAGE_NOTICE_MINUTES:-}
+      # The dispatch (SMD-5504; docs/brain-coordinator.md, "The dispatch").
+      # The dispatch key: set, the coordinator listens on the brain's own
+      # networks (coordinator:8097) for the REST core's requests to start a
+      # run it opened, a plugin operation that is an n8n workflow, and refuses
+      # one without this key in the header x-ob1-dispatch. 32 printable ASCII
+      # characters at least (openssl rand -hex 32). Unset, it listens for no
+      # run, as before. The api is not handed the key yet: nothing there
+      # sends a request until the operation kind that opens a run is built
+      # (SMD-5503), which forwards it to the api too.
+      # Beside it, read where it is set: the trigger key the coordinator
+      # starts a plugin workflow's Webhook trigger with, the value
+      # provisioning gave n8n; its `coordinate` key, the key itself, with
+      # which it reports a run's late end to the REST core (minted by keygen.ts
+      # --scope coordinate, whose line goes in MCP_ACCESS_KEYS); and the
+      # plugins the brain runs, whose declared workflows it reads at its start
+      # and starts no other. The coordinator's alone: no pass is handed one.
+      OB1_DISPATCH_KEY: ${OB1_DISPATCH_KEY:-}
+      OB1_TRIGGER_KEY: ${OB1_TRIGGER_KEY:-}
+      OB1_COORDINATE_KEY: ${OB1_COORDINATE_KEY:-}
+      OB1_PLUGINS: ${OB1_PLUGINS:-}
+      # How many calls the coordinator's own fetch makes at once: Bun's 256
+      # unless set. Past it a trigger's call waits its turn inside the
+      # process while its run's deadline runs (measured, SMD-5504 review
+      # pass 1: with 300 runs waiting 4 s on n8n, one more reached n8n 3.9 s
+      # late; at 1024, 1 ms). The dispatch's caps are to stay under this
+      # figure (SMD-5504 PR 2). The coordinator's own: no pass is handed it.
+      BUN_CONFIG_MAX_HTTP_REQUESTS: "1024"
     # The server's host alias (SMD-1875): the passes dial OB1_LLM_BASE_URL
     # too, and on Linux Docker Option B's name exists only through this entry.
     extra_hosts: *host-alias
     # Postgres on `data`; the model provider and Linear's API on `egress`
     # (SMD-2583). The api reaches its slot relay on `data` (coordinator:8096,
     # SMD-3379 PR 3b-2), which listens on both networks: published nowhere,
-    # and refused without OB1_SLOT_RELAY_KEY.
+    # and refused without OB1_SLOT_RELAY_KEY. The dispatch listens the same
+    # way (coordinator:8097, SMD-5504), refused without OB1_DISPATCH_KEY, and
+    # reaches n8n on `egress` (n8n:5678), and the api's /v1/run-end for an
+    # end its answer did not carry and for its start's ask about its key.
     networks: [data, egress]
     # Its own, not the server image's HEALTHCHECK, which asks :8000/health,
     # which this serves not (podman's OCI builds drop that instruction, so it

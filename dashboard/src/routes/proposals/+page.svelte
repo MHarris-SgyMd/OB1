@@ -34,7 +34,13 @@
 	const actionOf = (name: 'accept' | 'reject') => `?/${name}${data.filters ? `&${data.filters}` : ''}`;
 	/** A proposal as a button's label names it: its id's first eight characters, enough to tell the page's rows apart (review pass 3: the whole id read on every button). */
 	const short = (id: string) => id.slice(0, 8);
-	/** A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it. */
+	/**
+	 * A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it and the row still
+	 * takes an accept. That button is the row's own form's (SMD-5414, as the settled parts page's is since its review
+	 * pass 1: it was a form of its own, which posted the note of the refused decision while the row's field beside it,
+	 * filled with that note, could be changed, so a reason typed after the refusal was dropped). It posts the note as
+	 * the field holds it, with force, and the side the refused accept named.
+	 */
 	const refusalOf = (p: Proposal) => (form?.id === p.id ? form : null);
 	/**
 	 * A refusal said beside no row — none named, or one the page no longer lists (gone, decided since, moved to another
@@ -42,6 +48,14 @@
 	 * (review pass 1: it was dropped, the page looking as if nothing was asked).
 	 */
 	const unplaced = $derived(form?.error && !data.proposals.some((p) => p.id === form?.id) ? form : null);
+	/**
+	 * The proposal a refusal stands beside, for the line at the top that points to it (SMD-5414, as the settled parts
+	 * page's). The answer to a refused decision is a new document, which opens at its top: on a list of up to 200 rows
+	 * a refusal beside a row far down was out of view, and the page looked as if the decision had been made.
+	 */
+	const placed = $derived(form?.error && form.id && !unplaced ? form : null);
+	/** The side a refused accept named (an undirected verdict's), which its "Accept anyway" posts as its force value and names. */
+	const anywaySide = (r: NonNullable<typeof form>) => (r.direction ? `: ${r.direction} stands` : '');
 </script>
 
 <svelte:head><title>Proposals · Daemonic Brain</title></svelte:head>
@@ -58,6 +72,8 @@
 		<!-- Where to look, but for a proposal gone: no filter lists that one (review pass 2). The list is paged (SMD-3303). -->
 		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(proposal <span class="font-mono">{unplaced.id}</span> is not on this page: it may be on another page of this list, or under another status; Status “all” lists every proposal, most confident first, a page at a time){/if}</p>
 		{#if unplaced.id && unplaced.forceable}
+			<!-- "Accept anyway" for a proposal this page does not list: no row's form can carry it, so the decision as it
+			     was posted, the side and the note with it, and force. No field beside it holds the note. -->
 			<form method="POST" action={actionOf('accept')} data-testid="force">
 				<input type="hidden" name="id" value={unplaced.id} />
 				{#if unplaced.direction}<input type="hidden" name="direction" value={unplaced.direction} />{/if}
@@ -66,6 +82,12 @@
 				<button type="submit" class="button text-xs" aria-label="Accept anyway, proposal {short(unplaced.id)}">Accept anyway</button>
 			</form>
 		{/if}
+	{/if}
+	{#if placed?.id}
+		<!-- Where the refusal is (SMD-5414, as the settled parts page's line): the row's own line is the alert, and this
+		     one the way to it from the top of the page. A decision the brain did not confirm is said as one that may have
+		     been made; of every other, that this post changed nothing, and the row says why. -->
+		<p class="text-sm text-amber-300" data-testid="review-refused">{placed.unsure ? 'That decision may have been made, though the brain did not confirm it' : 'That post changed nothing'}: <a href="#proposal-{placed.id}" class="underline hover:text-primary-light">the row of proposal <span class="font-mono">{short(placed.id)}</span></a> says {placed.unsure ? 'what is known' : 'why'}.</p>
 	{/if}
 
 	<!-- A GET form: its fields are the address, and a new filter starts at the first page (no cursor rides it, SMD-3303). -->
@@ -126,6 +148,11 @@
 							Proposal <span class="font-mono">{p.id}</span> — judged by {p.judgeKey} {when(p.judgedAt)} · {p.status}{p.reviewedAt ? ` ${when(p.reviewedAt)}` : ''}{p.reviewNote ? `: ${p.reviewNote}` : ''}
 						</div>
 						{#if data.reviewersRead && decided(p)}<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="decided-by">Decided by {p.decidedBy}</div>{/if}
+						{#if refused}
+							<!-- Before the form, so the words are read before its buttons, "Accept anyway" among them (SMD-5414), and
+							     described on them too, so a reader Tabbing back to them hears why (review pass 3). -->
+							<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error" id="refusal-{p.id}">{refused.error}</p>
+						{/if}
 						{#if data.canReview}
 							<!-- One form, a button per decision (SMD-3322 PR 4): the clicked button's formaction, the page's filters in it,
 							     and, on an undirected verdict, its side. -->
@@ -147,20 +174,11 @@
 									{/if}
 								{/if}
 								<button type="submit" formaction={actionOf('reject')} class="button text-xs" aria-label="{rejectWords(p)}, proposal {short(p.id)}" aria-describedby={refused ? `refusal-${p.id}` : undefined}>{rejectWords(p)}</button>
+								<!-- After a refusal force waives, where the row still takes an accept (SMD-5414): the same form, so the note
+								     as its field holds it now, and force by the button's own name. Its value is the side the refused accept
+								     named, where it named one (an undirected verdict's), which the button's words say; `1` where it named none. -->
+								{#if refused?.forceable && p.status !== 'accepted'}<button type="submit" formaction={actionOf('accept')} name="force" value={refused.direction ?? '1'} class="button text-xs" data-testid="anyway" aria-label="Accept anyway{anywaySide(refused)}, proposal {short(p.id)}" aria-describedby="refusal-{p.id}">Accept anyway{anywaySide(refused)}</button>{/if}
 							</form>
-						{/if}
-						{#if refused}
-							<!-- Described on the row's buttons too, so a reader Tabbing back to them hears why (review pass 3). -->
-							<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error" id="refusal-{p.id}">{refused.error}</p>
-							{#if refused.forceable}
-								<form method="POST" action={actionOf('accept')} data-testid="force">
-									<input type="hidden" name="id" value={p.id} />
-									{#if refused.direction}<input type="hidden" name="direction" value={refused.direction} />{/if}
-									<input type="hidden" name="note" value={refused.note ?? ''} />
-									<input type="hidden" name="force" value="1" />
-									<button type="submit" class="button text-xs" aria-label="Accept anyway, proposal {short(p.id)}" aria-describedby="refusal-{p.id}">Accept anyway</button>
-								</form>
-							{/if}
 						{/if}
 					</li>
 				{/each}
