@@ -1838,7 +1838,8 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
     `the table's findings rows: the counts, none (before 084, why), ? when not read, no table (${[readText, quiet, staleOnly, lostFindings, noTables, pre084].map((t) => `${line(t, "Proposals")} + ${line(t, "Relations")}`).join(" / ")})`);
   // The Settled parts row (SMD-4446 PR 3a-3), under the Proposals row: the queue in the words preflight's row has, the
   // record carrying the counts; no table before 151; `?` and a Not read entry where the read did not answer.
-  const partsInfo = await brainInfo(server, async () => planted(163, { settledParts: { pending: 3, stale: 1, oldestPendingS: 172805 } }), 1000);
+  // The subject repository's fact holds a value too, as every fact added since the floor release does here (SMD-4780, below).
+  const partsInfo = await brainInfo(server, async () => planted(163, { settledParts: { pending: 3, stale: 1, oldestPendingS: 172805 }, subjectRepo: { repo: "acme/app", setAt: "2026-11-24T10:00:00.000Z", setBy: "op-key", refused: null, links: true } }), 1000);
   const partsTable = renderBrainInfo(partsInfo).split("\n");
   const partsLost = renderBrainInfo(await brainInfo(server, async () => planted(163, { settledParts: null, unread: { settledParts: { reason: "refused", message: "permission denied for table settled_parts" } } }), 1000));
   const partsAt = partsTable.findIndex((l) => l.startsWith("Settled parts:"));
@@ -1868,23 +1869,60 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   const oneLess = [recordLess("settledParts"), recordLess("subjectRepo")];
   assert(partsTable.some((l) => l.startsWith("Subject repository:")) && oneLess[0].join("\n") === less("Settled parts:") && oneLess[1].join("\n") === less("Subject repository:"),
     `a record with no settled parts fact gives the table without that row and every other row as it was, and so one with no subject repository's fact (${oneLess.map((t) => t.length).join(" and ")} of ${partsTable.length} lines; ${oneLess[0][0].slice(0, 60)})`);
-  // Review pass 3. The record v2.2.0 sends is cut by what that release's record holds, its twenty-one keys, and not
-  // by deleting the two keys this row knows of. (The keys are DatabaseFacts' at the v2.2.0 tag, `ledger` as the
-  // summary has it, and `tasks`.) The table from that record is this tree's less the rows of every fact added
-  // since: a fact added later has its row's name added to this list, which is where its guard is asked for.
-  // Review pass 5: what fails here is a later fact's row that throws for an absent key, or prints another line for
-  // one than for a null. A row that reads its key through `??` prints one table for both and passes with no guard:
-  // SMD-4780 has that miss. (The row above compared the table less both keys too, which this record is, key for
-  // key, while the record holds no fact but those two past v2.2.0's.)
-  const V220_KEYS = ["postgres", "pgvector", "schemaVersion", "embedding", "ledger", "highestMigration", "counts", "databaseBytes", "vectorless", "boardSync", "workers", "proposals", "relations", "threads",
-    "priorityWeights", "workClaimCap", "priorityFindings", "findings", "hnsw", "unread", "tasks"];
-  const from220 = (() => {
-    const db = Object.fromEntries(Object.entries(partsInfo.database as Record<string, unknown>).filter(([k]) => V220_KEYS.includes(k)));
-    try { return renderBrainInfo({ ...partsInfo, database: db } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
+  // Review pass 3. The record the floor release (v2.2.0) sends is cut by what that release's record holds, and not by
+  // deleting the two keys this row knows of. SMD-4780: the keys are brain-info.ts's RECORD_FLOOR_KEYS and
+  // RECORD_FLOOR_DATABASE_KEYS, the one list the client's type (BrainRecord) holds present, every other key optional,
+  // so a row that reads a later fact unguarded fails the typecheck. What the type does not refuse is a row that reads
+  // a later key through `??`, printing its null's words for an absent key ("no table", "not applied"), which an older
+  // core's record does not say; a floor key is never absent, so its rows' `??` (Board sync's, Schema version's) are
+  // right. So every later fact holds a value here, not null, and each is cut alone: its row left out, or it has none,
+  // and every other line as it was. A row that prints another line for the absent key, or throws, fails, as does a
+  // later fact planted null (plant it a value). The floor's cut is the table less the rows those cuts left out.
+  // A key of the brain's own added since the floor (beside `database`, as `provider` is) is optional in BrainRecord
+  // too, so it is cut alone and held to a value the same way (review pass 1: only the database's were, so such a
+  // key's row, rightly left out of the floor's table, failed the row). The two rows named last are those of the
+  // facts v2.3.0 added: a floor raised past v2.3.0 types them present, and this row and the one below change with it.
+  const { RECORD_FLOOR, RECORD_FLOOR_KEYS, RECORD_FLOOR_DATABASE_KEYS } = await import("./brain-info.ts");
+  const fullInfo = partsInfo as unknown as Record<string, unknown>;
+  const fullDb = partsInfo.database as Record<string, unknown>;
+  const floorInfo: readonly string[] = RECORD_FLOOR_KEYS;
+  const floorDb: readonly string[] = RECORD_FLOOR_DATABASE_KEYS;
+  const infoLess = (key: string) => {
+    try { return renderBrainInfo(Object.fromEntries(Object.entries(fullInfo).filter(([k]) => k !== key)) as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
+  };
+  const laterKeys = [...Object.keys(fullInfo).filter((k) => k !== "database" && !floorInfo.includes(k)).map((k) => ({ k, value: fullInfo[k], cut: () => infoLess(k) })),
+    ...Object.keys(fullDb).filter((k) => !floorDb.includes(k)).map((k) => ({ k: `database.${k}`, value: fullDb[k], cut: () => recordLess(k) }))];
+  const laterNull = laterKeys.filter((c) => c.value === null || c.value === undefined).map((c) => c.k);
+  const leftOut = laterKeys.map(({ k, cut: cutOf }) => {
+    const cut = cutOf();
+    const gone = partsTable.filter((l) => !cut.includes(l));
+    return { k, gone, kept: gone.length <= 1 && cut.join("\n") === partsTable.filter((l) => !gone.includes(l)).join("\n") };
+  });
+  const fromFloor = (() => {
+    const info = Object.fromEntries(Object.entries(fullInfo).filter(([k]) => k === "database" || floorInfo.includes(k)));
+    const db = Object.fromEntries(Object.entries(fullDb).filter(([k]) => floorDb.includes(k)));
+    try { return renderBrainInfo({ ...info, database: db } as never).split("\n"); } catch (e) { return [`threw: ${(e as Error).message}`]; }
   })();
-  const SINCE_220 = ["Settled parts:", "Subject repository:"];
-  assert(V220_KEYS.every((k) => k in (partsInfo.database as Record<string, unknown>)) && from220.join("\n") === less(...SINCE_220),
-    `the record the last release sends, cut to that release's ${V220_KEYS.length} keys, gives the table without the rows of the facts added since and every other row as it was (${from220.length} of ${partsTable.length} lines; ${from220[0].slice(0, 80)})`);
+  const floorGone = leftOut.flatMap((c) => c.gone);
+  assert(floorDb.every((k) => k in fullDb) && floorInfo.every((k) => k === "provider" || k in fullInfo) && laterNull.length === 0 && leftOut.every((c) => c.kept)
+      && fromFloor.join("\n") === partsTable.filter((l) => !floorGone.includes(l)).join("\n") && floorGone.some((l) => l.startsWith("Settled parts:")) && floorGone.some((l) => l.startsWith("Subject repository:")),
+    `the record the floor release (v${RECORD_FLOOR}) sends, cut to that release's ${floorInfo.length} keys and ${floorDb.length} database keys, gives the table without the rows of the facts added since, each cut alone leaving out its own row and no other, every later fact holding a value so a row that reads its absence as a null's words fails (${laterNull.length ? `planted null, plant each a value: ${laterNull.join(", ")}; ` : ""}${leftOut.map((c) => `${c.k}: ${c.kept ? c.gone.map((l) => l.slice(0, 20)).join("") || "no row" : "NOT LEFT OUT"}`).join("; ")}; ${fromFloor.length} of ${partsTable.length} lines; ${fromFloor[0].slice(0, 80)})`);
+  // SMD-4780. The same, held by the typecheck: off the record a client reads, a later fact's line read without
+  // carriesFact is a type error, and with it none. Never called: each @ts-expect-error left with no error to expect
+  // fails tsc, so a later fact typed present again fails here. A floor raised past v2.3.0 fails here too, and in
+  // brainInfoRows, where carriesFact refuses a floor key: the guards go, and these lines with them.
+  {
+    const { carriesFact, settledPartsLine, subjectRepoLine } = await import("./brain-info.ts");
+    const unguarded = (db: import("./brain-info.ts").DatabaseRecord) => [
+      // @ts-expect-error the settled parts' fact may be absent from an older core's record
+      settledPartsLine(db),
+      // @ts-expect-error so may the subject repository's
+      subjectRepoLine(db),
+      carriesFact(db, "settledParts") ? settledPartsLine(db) : null,
+      carriesFact(db, "subjectRepo") ? subjectRepoLine(db) : null,
+    ];
+    void unguarded;
+  }
   // The tables the read asks after are one list (SMD-4674): the catalog statement is sent KNOWN_TABLES as its one bound
   // value, which it splits on commas, and both its answers read that. It replaces a row that held two lists typed into
   // the statement to the constant by reading the statement's text: a name commented out, moved into a second object or
@@ -15271,6 +15309,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   const { partsCursor } = await import("./core/list-cursor.ts");
   const { SAID_BY } = await import("./core/filter.ts");
   const { SPECS } = await import("./core/schemas.ts");
+  const { PROPOSAL_STATUS_WORDS } = await import("./store.ts");
   const { z } = await import("zod");
   const gui = await import("../dashboard/src/lib/parts.ts");
   // A row as migration 163's listing gives it: [38]'s, the suite's one fixture (review pass 2: a copy stood here, and
@@ -15578,8 +15617,13 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   const wholeRow = (over: Record<string, unknown>) => ({ whole_id: W, whole_status: "pending", whole_verdict: "newer_supersedes_older", whole_superseding_id: null, ...over });
   assert(WHOLES.every((over) => blockLines(wholeRow(over)).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, ${whole(over)?.said} — proposal ${W}`)
       && WHOLES.map((over) => whole(over)?.listedUnder).join() === "pending,accepted,accepted,accepted,rejected,stale,pending,pending,rejected"
-      && whole({ whole_status: "a status\nfrom a later core" })?.listedUnder === "all" && whole({ whole_status: "constructor" })?.listedUnder === "all" && whole({ whole_status: "all" })?.listedUnder === "all",
-    `a pair's whole-thought proposal is said in the listing's own words, for each status, each verdict, the side an accept made stand and the pass's own settle, and is listed under its own status where the page knows it, else under all (${WHOLES.length} cases)`);
+      && whole({ whole_status: "a status\nfrom a later core" })?.listedUnder === "all" && whole({ whole_status: "constructor" })?.listedUnder === "all" && whole({ whole_status: "all" })?.listedUnder === "all"
+      // SMD-4787: the statuses the page knows a whole-thought proposal by are the store's own, in its order, and each is
+      // listed under itself and said as itself. They were a part's own statuses, and a status added to the store's list
+      // alone passed this row and the page's test, said to be one the page does not know.
+      && gui.WHOLE_STATUSES.join() === PROPOSAL_STATUS_WORDS.join()
+      && PROPOSAL_STATUS_WORDS.every((st) => whole({ whole_status: st })?.listedUnder === st && whole({ whole_status: st })?.said === `${st} (the newer thought supersedes the older)`),
+    `a pair's whole-thought proposal is said in the listing's own words, for each status, each verdict, the side an accept made stand and the pass's own settle, and is listed under its own status where the page knows it, else under all; the statuses the page knows are the store's (${WHOLES.length} cases; ${gui.WHOLE_STATUSES.join()})`);
   assert(JSON.stringify(whole({})) === JSON.stringify({ id: W, listedUnder: "pending", said: "pending (the newer thought supersedes the older)", settleNote: null })
       && whole({ whole_status: "accepted", whole_superseding_id: N })?.said === "accepted, the newer thought standing" && whole({ whole_status: "accepted", whole_superseding_id: O })?.said === "accepted, the older thought standing"
       && whole({ whole_status: "accepted", whole_superseding_id: W })?.said === "accepted (the newer thought supersedes the older)"
@@ -15866,11 +15910,18 @@ console.log("\n[40c] The GUI's proposals page says a verdict and who decided as 
   // Who decided, as the proposals page says it: a kind then, else now, only where it is one of the registry's words.
   const by = (r: Record<string, unknown> | null) => gui.decidedBy(r as never, "proposal");
   const R = { name: "op-key", agentRecorded: true, kind: "operator", kindNow: "operator" };
+  // The registry's words, the browse page's copy of them and words of neither (SMD-4787).
+  const { TRUST_WORDS } = await import("../dashboard/src/lib/browse.ts");
+  const KIND_WORDS = [...new Set<string>([...SAID_BY, ...TRUST_WORDS, "wizard", "reviewer", "service", "Operator", "constructor"])];
   const longName = `op\nkey ${"k".repeat(200)}`;
   assert(by({ ...R, kind: "wizard", kindNow: "wizard" }) === "op-key (a kind this page does not know)"
       && by({ ...R, kind: null, kindNow: "wizard" }) === "op-key (a kind this page does not know — classified after it decided)"
       && by({ ...R, kind: "constructor", kindNow: null }) === "op-key (a kind this page does not know)" && gui.KIND_UNKNOWN === "a kind this page does not know"
       && SAID_BY.every((k) => by({ ...R, kind: k }) === `op-key (${k})`)
+      // SMD-4787: a kind is one the page knows exactly where it is one of the registry's words, then and now. It read
+      // the browse page's copy of them (TRUST_WORDS), and a word added to that copy alone passed every row.
+      && KIND_WORDS.every((k) => (by({ ...R, kind: k }) === `op-key (${k})`) === SAID_BY.includes(k as never)
+        && (by({ ...R, kind: null, kindNow: k }) === `op-key (${k} — classified after it decided)`) === SAID_BY.includes(k as never))
       && by({ ...R, kind: null, kindNow: "agent" }) === "op-key (agent — classified after it decided)" && by({ ...R, kind: null, kindNow: null }) === "op-key (kind not classified)"
       && by({ name: null, agentRecorded: true, kind: "wizard", kindNow: null }) === "an agent with no name (a kind this page does not know)"
       && by({ ...R, agentRecorded: false }) === "op-key, no agent id recorded"
@@ -15880,7 +15931,7 @@ console.log("\n[40c] The GUI's proposals page says a verdict and who decided as 
       && by({ ...R, name: longName }) === `${`op key ${"k".repeat(200)}`.slice(0, 79)}… (operator)` && by({ ...R, name: `${ch(0x202e)}op${ch(0x1b)}-key` }) === "op-key (operator)"
       && by({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` }) === `${ch(0xab)}op${ch(0xbb)} (operator)` && gui.decidedBy({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` } as never, "part") === `${ch(0x2039)}op${ch(0x203a)} (operator)`
       && /decidedBy: decidedBy\(p\.reviewer, 'proposal'\),/.test(load) && /Decided by \{p\.decidedBy\}/.test(page) && !/r\.kindNow|p\.reviewer\b|Proposal\['reviewer'\]|decidedBy\(/.test(page),
-    `who decided a proposal: its key's kind then, else now, said so, only where it is one of the registry's words, and wizard or constructor "a kind this page does not know", then and now; a name with no agent, an agent with no name, and nobody; the name on one line and cut; the proposals page's load prints it through the shared function and the page prints that (${by({ ...R, kind: "wizard", kindNow: "wizard" })}; ${by({ ...R, kind: null, kindNow: "wizard" })})`);
+    `who decided a proposal: its key's kind then, else now, said so, only where it is one of the registry's words, and wizard or constructor "a kind this page does not know", then and now; of ${KIND_WORDS.length} words, the registry's, the browse page's and others, a kind known exactly where it is one of the registry's; a name with no agent, an agent with no name, and nobody; the name on one line and cut; the proposals page's load prints it through the shared function and the page prints that (${by({ ...R, kind: "wizard", kindNow: "wizard" })}; ${by({ ...R, kind: null, kindNow: "wizard" })})`);
 }
 
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
