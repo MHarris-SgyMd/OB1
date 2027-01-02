@@ -6622,7 +6622,8 @@ it the script takes docker wherever docker's CLI is on `PATH`, and on a Mac
 whose stack runs on podman that run fails. It needs bash, perl (for its lock)
 and the runtime. The copy off the machine also needs `age`, the `aws` CLI and,
 on macOS, `security`; the brain's item (step 8), `curl` and perl's
-`JSON::PP` (core on macOS; `perl-JSON-PP` on Fedora).
+`JSON::PP` and `Encode` (core on macOS; `perl-JSON-PP` and `perl-Encode` on
+Fedora).
 
 **What a run does.**
 - **The lock.** Each brain has one lock, an `flock` the kernel drops when
@@ -6915,12 +6916,12 @@ where `status` names it with what is failing now.
   a due time or more words, is then yours to close.
 - **Closing it.** A run that exits 0 closes the item as done once nothing is
   failing or stale, by the status file, whatever the brain heard at the
-  time. The backup is failing while its last failure (a failed step, or a run
-  stopped on something unforeseen) is no older than the last backup taken (a
-  dump and its copy, or a copy owed uploaded); the restore test, where one is
-  set up, while its last failure is no older than its last pass. A test
-  stopped by a signal or killed changes neither, so a failure before it
-  stands. So a run at login that skips the dump (`--if-due`),
+  time, and by the order of its records, not the clock. A failed step, or a
+  run stopped on something unforeseen, marks the backup failing until a backup
+  is taken (a dump and its copy, or a copy owed uploaded); a failed test marks
+  the restore test failing, where one is set up, until a test passes. A test
+  stopped by a signal or killed marks and clears nothing, so a failure before
+  it stands, and `status` still names that failure's reason. So a run at login that skips the dump (`--if-due`),
   or a `restore-test` by hand, closes no item while the backup's failure
   stands, and nothing closes one while a test's failure stands, until a test
   passes. Every run that exits 0 asks again, so a close the brain didn't take
