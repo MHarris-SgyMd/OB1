@@ -86,6 +86,9 @@ const runHook = (input, env = {}, args = [], raw = false) => spawnScript(args, {
 //   [[registry-away]]    the server could not attribute the key while its registry is away: SUPERSEDES_UNJUDGED, kept
 //   [[ownership-old]]    a server from before SMD-2473 refusing a supersedes the key did not write: REFUSED_SUPERSEDES_OWNERSHIP, mended
 //   [[refuse-derived-at:N]]  the first attempt is refused naming position N of derived_from, as the server does
+//   [[derived-shape]]    derived_from held to the server's shape: while an entry is no thought id, refused
+//                        REFUSED_DERIVED_FROM_SHAPE naming every such entry's position, as the server does since SMD-2470
+//   [[derived-shape-old]] the same refusal as a server from before SMD-2470 words it: the code, no position
 //   [[slow]]             the answer is held until the case lets it through (the slow gate below) — a synchronous
 //                        post would bust the SessionEnd budget
 //   [[slow-down]]        held the same, then the store's "Failed to connect"
@@ -163,6 +166,16 @@ const fake = Bun.serve({
       if (/\[\[refuse-derived-old\]\]/.test(content) && args.derived_from && !refusedOnce.has(content)) {
         refusedOnce.add(content); // names no position — the code with no positions, as a capture key's refusal is (existence-oracle rule)
         return err("Refused: a `derived_from` id names no thought — (in [\"…\"]). Each must be an existing thought id (the ID: line of a search result).", { code: "DERIVED_FROM_MISSING", retryable: false });
+      }
+      // The shape rule as the server holds it (SMD-2470): refused on every attempt that still carries a malformed entry,
+      // so a retry lands only once the hook has dropped each one — and keeps the valid sources only if it dropped no more.
+      const shapeBad = /\[\[derived-shape(?:-old)?\]\]/.test(content) && Array.isArray(args.derived_from)
+        ? args.derived_from.flatMap((d, i) => (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d) ? [] : [i])) : [];
+      if (shapeBad.length) {
+        const lead = `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${args.derived_from[shapeBad[0]]}"`;
+        if (/\[\[derived-shape-old\]\]/.test(content)) return err(`${lead}.`, { code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false });
+        const [first, ...rest] = shapeBad.map((p) => `derived_from[${p}]`);
+        return err(`${lead} (${first})${rest.length ? `, nor what ${rest.length > 1 ? `${rest.slice(0, -1).join(", ")} and ${rest.at(-1)}` : rest[0]} hold${rest.length > 1 ? "" : "s"}` : ""}.`, { code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, positions: shapeBad });
       }
       if (/\[\[refuse-supersedes\]\]/.test(content) && args.supersedes) {
         return err("Refused: no thought with the id given as supersedes. Pass the id of an existing thought — the ID: line of a search result.", { code: "REFUSED_SUPERSEDES_UNKNOWN", retryable: false });
@@ -2154,6 +2167,33 @@ console.log("\n[6] The background half posts over MCP, records the id, retries a
   const r5 = await postCapture(cfg, { text: "[[refuse-derived-at:1]] summary with three sources", harness: "codex", derived_from: [uuid(70), uuid(71), uuid(72)] });
   assert(r5.id && /1 source id\(s\) dropped/.test(r5.note) && received.at(-1).args.derived_from.join() === [uuid(70), uuid(72)].join(),
     `a positional refusal drops that position alone and keeps the other sources (${received.at(-1).args.derived_from?.length} kept)`);
+  // A malformed entry among valid ones (SMD-2470): the server names its position on REFUSED_DERIVED_FROM_SHAPE, to this
+  // capture key too (a shape says nothing of what exists), and the hook drops that entry alone, the retry carrying the
+  // two valid ids — where a refusal naming no position cost the summary every source for one bad id.
+  {
+    const sent = [uuid(75), "nope", uuid(76)];
+    const before = received.length;
+    const r7 = await postCapture(cfg, { text: "[[derived-shape]] summary with a malformed source", harness: "codex", derived_from: [...sent] });
+    const [first, retry] = received.slice(before).map((p) => p.args.derived_from);
+    assert(r7.id && /1 source id\(s\) dropped/.test(r7.note) && received.length === before + 2 && first?.join() === sent.join() && retry?.join() === [uuid(75), uuid(76)].join(),
+      `a REFUSED_DERIVED_FROM_SHAPE naming position 1 drops index 1 alone, and the retry carries the two valid ids (${JSON.stringify(retry)}; ${r7.note?.slice(0, 80)})`);
+    // Every malformed entry is named at once: one retry, the valid ids kept.
+    const before2 = received.length;
+    const r8 = await postCapture(cfg, { text: "[[derived-shape]] summary with two malformed sources", harness: "codex", derived_from: ["nah", uuid(77), "nope", uuid(78)] });
+    assert(r8.id && /2 source id\(s\) dropped/.test(r8.note) && received.length === before2 + 2 && received.at(-1).args.derived_from?.join() === [uuid(77), uuid(78)].join(),
+      `…two malformed entries, both named, dropped in one retry, the valid ids kept (${JSON.stringify(received.at(-1).args.derived_from)})`);
+    // A server answering in prose alone names the position in its words, and the hook reads it there the same.
+    scOn = false;
+    const before3 = received.length;
+    const r9 = await postCapture(cfg, { text: "[[derived-shape]] summary with a malformed source, prose alone", harness: "codex", derived_from: [...sent] });
+    scOn = true;
+    assert(r9.id && received.length === before3 + 2 && received.at(-1).args.derived_from?.join() === [uuid(75), uuid(76)].join(),
+      `…and from the prose alone, derived_from[1] named, index 1 is dropped the same (${JSON.stringify(received.at(-1).args.derived_from)})`);
+    // A server from before SMD-2470 names no position: the whole list goes, as it always did.
+    const r10 = await postCapture(cfg, { text: "[[derived-shape-old]] summary with a malformed source", harness: "codex", derived_from: [...sent] });
+    assert(r10.id && /provenance dropped/.test(r10.note) && received.at(-1).args.derived_from === undefined,
+      `…while a server from before SMD-2470, naming no position, costs the summary every source (${r10.note?.slice(0, 60)})`);
+  }
   // A wrong url — a proxy, a page, not the endpoint — answers 4xx: dead at once and said with the url; a 5xx is kept (fifth review pass).
   const wrong = prepare({ session_id: "s-wrong-url", transcript_path: CODEX_T, hook_event_name: "SessionEnd" });
   const [wo] = await postPending({ url: `${URL_}not-the-endpoint`, key: "cap-key" }, wrong.payloadPath);
@@ -3142,6 +3182,8 @@ console.log("\n[7] As a hook: JSON on stdin, exit codes, and what reaches the en
     const vp = (text) => verdictOf({ isError: true }, text);
     const vD = vc({ code: "DERIVED_FROM_MISSING", retryable: false, positions: [2] }, "any prose at all");
     assert(vD.mend === "derived" && vD.retryable === false && vD.positions.join() === "2", "verdictOf reads DERIVED_FROM_MISSING and its positions from the code, whatever the prose");
+    const vSh = vc({ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, positions: [1, 3] }, "any prose at all");
+    assert(vSh.mend === "derived" && vSh.retryable === false && vSh.positions.join() === "1,3", "…and REFUSED_DERIVED_FROM_SHAPE's positions as it does DERIVED_FROM_MISSING's (SMD-2470)");
     // The provider's own words may say "metadata" (OpenRouter's upstream errors carry a `metadata` field): no mend of
     // the capture's metadata for that, which would drop it and post again for nothing (SMD-2892 review pass 1).
     const vE = vc({ code: "EMBEDDING_PROVIDER_ERROR", retryable: false, status: 401 }, 'Refused: … It said: {"error":{"metadata":{"provider_name":"OpenAI"}}}');
@@ -3162,6 +3204,10 @@ console.log("\n[7] As a hook: JSON on stdin, exit codes, and what reaches the en
     // codes changes nothing the hook does. The texts are the server's own.
     const coded = [
       [{ code: "REFUSED_SUPERSEDES_SHAPE", retryable: false }, 'Refused: `supersedes` must be a thought id (the ID: line of a search result), not "not-an-id".'],
+      // The server's since SMD-2470: the malformed entries' positions, in the value and the words alike.
+      [{ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, positions: [1] }, 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope" (derived_from[1]).'],
+      [{ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false, positions: [0, 2, 5] }, 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope" (derived_from[0]), nor what derived_from[2] and derived_from[5] hold.'],
+      // And one from before it, naming none: the whole list, from the code and the prose alike.
       [{ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false }, 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope".'],
       [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "reserved_key", key: "trust" }, "Refused: `metadata.trust` is set by the server, not the caller — use the `source` argument for the origin label; drop the rest."],
       [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "too_many_keys" }, "Refused: `metadata` carries 33 keys — at most 32."],

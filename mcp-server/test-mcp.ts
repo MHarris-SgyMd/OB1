@@ -277,6 +277,23 @@ console.log("\n[4] A fault is the tool's fault words: FAILED, capture's STORE_UN
   assert(read.isError && /^Error: fetch failed: connection refused/.test(read.text), `…and mid-read: the read's fault words (${read.text})`);
 }
 
+/** A listed tool's JSON Schema, as much of it as `sample` reads. */
+type Schema = { type?: string | string[]; enum?: unknown[]; const?: unknown; anyOf?: Schema[]; oneOf?: Schema[]; format?: string; minLength?: number; minimum?: number; exclusiveMinimum?: number; minItems?: number; items?: Schema; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: unknown };
+/** A value each required field of a listed tool's JSON Schema takes, so the SDK passes the call on and the argument a row varies alone decides it. */
+const sample = (s: Schema | undefined): unknown => {
+  if (!s) return null;
+  if (s.const !== undefined) return s.const;
+  if (s.enum) return s.enum[0];
+  if (s.anyOf ?? s.oneOf) return sample((s.anyOf ?? s.oneOf)![0]);
+  const type = Array.isArray(s.type) ? s.type[0] : s.type;
+  if (type === "string") return s.format === "uuid" ? "00000000-0000-4000-8000-000000000001" : "x".repeat(Math.max(1, s.minLength ?? 1));
+  if (type === "integer" || type === "number") return s.minimum ?? (s.exclusiveMinimum !== undefined ? s.exclusiveMinimum + 1 : 1);
+  if (type === "boolean") return true;
+  if (type === "array") return Array.from({ length: s.minItems ?? 0 }, () => sample(s.items));
+  if (type === "object") return Object.fromEntries((s.required ?? []).map((k) => [k, sample(s.properties?.[k])]));
+  return null;
+};
+
 console.log("\n[4b] An id no URL path carries (`\"\"`, `.`, `..`) is an input refusal, nothing sent, on every tool whose route has one in its path (SMD-5316)");
 {
   const { useRequestLog } = await import("../server-portable/telemetry.ts");
@@ -296,21 +313,6 @@ console.log("\n[4b] An id no URL path carries (`\"\"`, `.`, `..`) is an input re
   const callOn = async (name: string, args: Record<string, unknown>): Promise<Reply> => {
     const result = ((await rpc("tools/call", { name, arguments: args }, "write-raw", { app: counting })).body?.result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
     return { text: (result.content ?? []).map((c) => c.text).join("\n"), sc: result.structuredContent ?? {}, isError: result.isError === true };
-  };
-  /** A value each required field of a listed tool's JSON Schema takes, so the SDK passes the call on and the path field alone decides it. */
-  type Schema = { type?: string | string[]; enum?: unknown[]; const?: unknown; anyOf?: Schema[]; oneOf?: Schema[]; format?: string; minLength?: number; minimum?: number; exclusiveMinimum?: number; minItems?: number; items?: Schema; properties?: Record<string, Schema>; required?: string[] };
-  const sample = (s: Schema | undefined): unknown => {
-    if (!s) return null;
-    if (s.const !== undefined) return s.const;
-    if (s.enum) return s.enum[0];
-    if (s.anyOf ?? s.oneOf) return sample((s.anyOf ?? s.oneOf)![0]);
-    const type = Array.isArray(s.type) ? s.type[0] : s.type;
-    if (type === "string") return s.format === "uuid" ? "00000000-0000-4000-8000-000000000001" : "x".repeat(Math.max(1, s.minLength ?? 1));
-    if (type === "integer" || type === "number") return s.minimum ?? (s.exclusiveMinimum !== undefined ? s.exclusiveMinimum + 1 : 1);
-    if (type === "boolean") return true;
-    if (type === "array") return Array.from({ length: s.minItems ?? 0 }, () => sample(s.items));
-    if (type === "object") return Object.fromEntries((s.required ?? []).map((k) => [k, sample(s.properties?.[k])]));
-    return null;
   };
   try {
     // The tools the list names whose REST route has a field in its path: read from the list and the REST client's routes, never typed here.
@@ -360,6 +362,80 @@ console.log("\n[4b] An id no URL path carries (`\"\"`, `.`, `..`) is an input re
     answer = () => ok({});
     useRequestLog(before);
   }
+}
+
+console.log("\n[4c] An argument a tool's schema does not name is refused, naming it, on every tool, as the REST core refuses the same input (SMD-5564)");
+{
+  // What reaches the REST core past the caller's check, and the core behind it: a call the schema refused reaches neither.
+  const sentPaths: string[] = [];
+  const counting = createMcpApp({
+    rest: createRestClient({ baseUrl: "http://api.ob1.internal", forwarderKey: "fwd-raw", fetch: async (req) => {
+      const path = new URL(req.url).pathname;
+      if (path !== "/v1/whoami") sentPaths.push(`${req.method} ${path}`);
+      return restApp.fetch(req);
+    } }),
+    edge: () => ({ configured: false, origin: null }),
+    warn: () => {},
+  });
+  // The REST core as a client reaches it, with no forwarder: the same input, and the REST core's own answer to it.
+  const direct = createRestClient({ baseUrl: "http://api.ob1.internal", fetch: async (req) => restApp.fetch(req) });
+  const callOn = async (name: string, args: Record<string, unknown>, modern = false): Promise<Reply> =>
+    replyIn((await rpc("tools/call", { name, arguments: args }, "write-raw", { app: counting, modern })).body);
+  const restRefusal = async (name: string, args: Record<string, unknown>) => {
+    const a = await direct.call(name as never, args as never, { key: "write-raw" });
+    const body = (a.body ?? {}) as { code?: unknown; issues?: { path: string; message: string }[] };
+    return { status: a.status, sent: a.sent, code: body.code, messages: (body.issues ?? []).map((i) => i.message) };
+  };
+  const unrecognized = (...keys: string[]) => `Unrecognized key${keys.length > 1 ? "s" : ""}: ${keys.map((k) => JSON.stringify(k)).join(", ")}`;
+  /** An MCP reply that is the SDK's input refusal naming `keys`, with nothing sent past the caller's check and the core not called. */
+  const refusedNaming = (got: Reply, ...keys: string[]) => got.isError && /Input validation error/.test(got.text) && got.text.includes(unrecognized(...keys)) && sentPaths.length === 0 && calls.length === 0;
+  const listed = ((await rpc("tools/list", {}, "write-raw", { app: counting })).body?.result as { tools?: { name: string; inputSchema?: Schema }[] } | undefined)?.tools ?? [];
+  // Every tool a write key lists, read from the list, never typed here: its required arguments and one it does not name.
+  const wrong: string[] = [];
+  for (const t of listed) {
+    const base = sample(t.inputSchema) as Record<string, unknown>;
+    sentPaths.length = 0;
+    calls.length = 0;
+    const got = await callOn(t.name, { ...base, extra: 1 });
+    const viaMcp = refusedNaming(got, "extra");
+    const viaRest = await restRefusal(t.name, { ...base, extra: 1 });
+    const restNames = viaRest.sent && viaRest.status === 400 && viaRest.code === "REFUSED_INPUT" && viaRest.messages.includes(unrecognized("extra"));
+    // The list says so too, as the REST core's OpenAPI document does: no property but those named.
+    const listedClosed = t.inputSchema?.additionalProperties === false;
+    if (!(viaMcp && restNames && listedClosed)) wrong.push(`${t.name}: MCP ${viaMcp ? "refused" : `${got.isError ? "error" : "ok"} ${got.text.slice(0, 90)}${sentPaths.length ? ` (sent ${sentPaths.join(", ")})` : ""}${calls.length ? ` (core ${calls[0].name})` : ""}`}; REST ${restNames ? "refused" : `${viaRest.status} ${String(viaRest.code)} ${viaRest.messages.join("; ").slice(0, 60)}`}; listed ${listedClosed ? "closed" : "open"}`);
+  }
+  const everyTool = same(listed.map((t) => t.name).sort(), [...visibleToolNames({ scope: "write" })].sort());
+  assert(wrong.length === 0 && everyTool && listed.length > 60,
+    `each of the ${listed.length} tools a write key lists, given its required arguments and \`extra\`: refused, the SDK's input refusal naming it (Unrecognized key: "extra"), nothing sent and the core not called; the REST core refuses the same input 400 REFUSED_INPUT in the same words; and the list's schema names no other property (${wrong.slice(0, 3).join(" | ") || "every tool"})`);
+
+  // The cases the ticket was seen by (SMD-5564): an argument of another tool's, a pin misspelt, a filter misspelt.
+  const approve = sample(listed.find((t) => t.name === "approve_ticket")?.inputSchema) as Record<string, unknown>;
+  const cases: [string, Record<string, unknown>, string[]][] = [
+    ["approve_ticket", { ...approve, extra: 1 }, ["extra"]],
+    ["approve_ticket", { ...approve, before_seq: 3 }, ["before_seq"]],
+    ["approve_ticket", { ...approve, title_hash: "0".repeat(64) }, ["title_hash"]],
+    ["list_thoughts", { tpye: "task" }, ["tpye"]],
+    ["list_thoughts", { tpye: "task", topc: "rest" }, ["tpye", "topc"]],
+  ];
+  for (const [name, args, keys] of cases) {
+    sentPaths.length = 0;
+    calls.length = 0;
+    const got = await callOn(name, args);
+    const overRest = await restRefusal(name, args);
+    assert(refusedNaming(got, ...keys) && overRest.status === 400 && overRest.code === "REFUSED_INPUT" && overRest.messages.includes(unrecognized(...keys)),
+      `${name} with ${keys.join(" and ")}: refused, naming ${keys.length > 1 ? "each" : "it"}, nothing approved or read; the REST core's refusal of the same input names the same (${got.text.slice(0, 120)})`);
+  }
+  // On the 2026-07-28 revision too: its server is built by the same registration.
+  sentPaths.length = 0;
+  calls.length = 0;
+  const modern = await callOn("list_thoughts", { tpye: "task" }, true);
+  assert(refusedNaming(modern, "tpye"), `a 2026-07-28 request: the same refusal (${modern.text.slice(0, 120)})`);
+  // …and an argument the tool does name is still taken, and reaches the core as it was sent.
+  answer = () => ok({ thoughts: [], cursor: null });
+  calls.length = 0;
+  await callOn("list_thoughts", { type: "task" });
+  answer = () => ok({});
+  assert(calls[0]?.name === "listThoughts" && (calls[0].input as { type?: unknown }).type === "task", `list_thoughts with \`type\`, which it names: taken and sent on (${JSON.stringify(calls[0]?.input)})`);
 }
 
 console.log("\n[5] A scan's job links sit under the endpoint the call came to, as server-portable's do");
@@ -892,6 +968,22 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
     assert(wrong.length === 0 && pathTools.some((t) => t.name === "probe_kit_item"),
       `a plugin tool with an id in its route's path, given "", "." or "..": REFUSED_INPUT naming the argument, not FAILED, nothing sent (${wrong.slice(0, 3).join(" | ") || pathTools.map((t) => t.name).join(",")})`);
   }
+  // A stray argument, one the manifest's shape does not name, in a POST's body and a GET's query: refused, the SDK's
+  // input refusal naming it, nothing sent, as the REST core refuses the same input (SMD-5564: it was dropped).
+  {
+    const direct = createRestClient({ baseUrl: "http://api.ob1.internal", fetch: async (req) => restWithPlugins.fetch(req) });
+    for (const [key, args] of [["shape", { n: 1, flag: "yes", word: "a", stray: "an argument the schema does not name" }], ["seek", { n: 1, flag: "true", stray: "x" }]] as const) {
+      const op = ops.find((o) => o.key === key)!;
+      sentPaths.length = 0;
+      got = await callTool(`probe_kit_${key}`, args);
+      const sent = sentPaths.filter((p) => !p.endsWith("/whoami"));
+      const overRest = await direct.callPath(op.method, op.path, args, { key: "read-raw" });
+      const restBody = (overRest.body ?? {}) as { code?: unknown; issues?: { message: string }[] };
+      assert(got.isError && /Input validation error/.test(got.text) && got.text.includes('Unrecognized key: "stray"') && sent.length === 0
+        && overRest.status === 400 && restBody.code === "REFUSED_INPUT" && (restBody.issues ?? []).some((i) => i.message === 'Unrecognized key: "stray"'),
+        `${key} with a stray argument: refused, naming it, nothing sent; the REST core refuses the same input in the same words (${got.text.slice(0, 120)}${sent.length ? `; sent ${sent.join(", ")}` : ""}; REST ${overRest.status})`);
+    }
+  }
   // A body behind two byte-order marks, over HTTP as a client sends it, which the SDK's decoder reads: its arguments
   // read too, the steps' value once, never the SDK's parse in their place (review pass 4: it was parsed again).
   const bomJson = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "probe_kit_shape", arguments: { n: 1, flag: "yes", word: "a" } } });
@@ -910,9 +1002,9 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   const bomMessage = firstMessage(bomText);
   assert(!(bomMessage?.result as { content?: unknown } | undefined)?.content || expectReply(replyIn(bomMessage), await inProcess("shape", { n: 1, flag: "yes", word: "a" })),
     `over HTTP behind two byte-order marks: refused as a body, or the client's arguments with the steps' value once — never their value twice (${bomText.replace(/\s+/g, " ").slice(0, 160)})`);
-  for (const [key, args] of [["shape", { n: 1, flag: "yes", word: "a", stray: "an argument the schema does not name" }], ["seek", { n: 1, flag: "true" }]] as const) {
+  for (const [key, args] of [["shape", { n: 1, flag: "yes", word: "a" }], ["seek", { n: 1, flag: "true" }]] as const) {
     got = await callTool(`probe_kit_${key}`, args);
-    assert(expectReply(got, await inProcess(key, args)) && !got.isError, `${key}: a preprocess, a codec and an overwrite run once, as in process; a stray argument dropped as the SDK drops it (${got.text})`);
+    assert(expectReply(got, await inProcess(key, args)) && !got.isError, `${key}: a preprocess, a codec and an overwrite run once, as in process (${got.text})`);
   }
   got = await callTool("probe_kit_vet", { s: "ok" });
   assert(expectReply(got, await inProcess("vet", { s: "ok" })) && !got.isError, `an async refinement: parsed and run, as in process (review pass 3: the REST core's sync parse threw) (${got.text})`);
@@ -1197,7 +1289,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
   const trades = { COMPOSE_PROFILES: "auth", OB1_PUBLIC_ORIGIN: "https://brain.example.test", OB1_AUTH_SECRET_MCP: "c0de".repeat(16) };
   /** The spans the collector has been sent for listen requests, by count. */
   const listenSpans = () => exported.flatMap((t) => (JSON.parse(t) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }).resourceSpans).flatMap((r) => r.scopeSpans).flatMap((x) => x.spans).filter((x) => /subscriptions\/listen/.test(x.name)).length;
-  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_LISTEN_OFF" && k !== "OB1_TEST_METRIC_FLOOR_MS" && k !== "OB1_TEST_GRANTS_UNANSWERED_S" && k !== "OB1_TEST_GRANTED_STREAMS" && !TRADING.includes(k))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
+  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_LISTEN_OFF" && k !== "OB1_TEST_LISTEN_CLOSE" && k !== "OB1_TEST_METRIC_FLOOR_MS" && k !== "OB1_TEST_GRANTS_UNANSWERED_S" && k !== "OB1_TEST_GRANTED_STREAMS" && !TRADING.includes(k))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
   /**
    * A holding entry's metrics every 250 ms, under the floor the preload lowers for the suite where a second is the
    * server's shortest (SMD-4715): a row that waits on an export waits a quarter of a second.
@@ -1215,9 +1307,12 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
    * under the suite's preload (test-listen-on.ts), which gives the streams' module one last line, a check of its
    * own reading of it, and changes no other line until a row names one of the suite's other words. `false` is the entry
    * made to hold no listen stream, by the preload's one word, as every entry was until SMD-4347's last pull request.
+   * `"close hangs"` and `"close throws"` are the entry as it ships under a preload of their own (test-listen-close.ts),
+   * its streams' close made to do that (SMD-4482).
    */
-  const start = async (holding: boolean | "as it ships", collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
-    const entry = Bun.spawn(holding === "as it ships" ? ["bun", "index.ts"] : ["bun", "--preload", "./test-listen-on.ts", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...(holding === false ? { OB1_TEST_LISTEN_OFF: "1" } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
+  const start = async (holding: boolean | "as it ships" | "close hangs" | "close throws", collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
+    const closing = holding === "close hangs" ? "hangs" : holding === "close throws" ? "throws" : undefined;
+    const entry = Bun.spawn(holding === "as it ships" ? ["bun", "index.ts"] : closing ? ["bun", "--preload", "./test-listen-close.ts", "index.ts"] : ["bun", "--preload", "./test-listen-on.ts", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...(holding === false ? { OB1_TEST_LISTEN_OFF: "1" } : {}), ...(closing ? { OB1_TEST_LISTEN_CLOSE: closing } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
     const { port, stdout } = await childPort(entry, 20_000);
     const errs = watchStream(entry.stderr);
     // Not warmed: no request is sent it, its health probe neither, so it has yet to learn its server (it does from its first request).
@@ -1458,6 +1553,35 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     assert(aloneEnds.length === 1 && Object.keys(aloneEnds[0]).join() === "ts,door,event,agent,end,held_ms" && aloneEnds[0].door === "mcp" && aloneEnds[0].agent === "laptop" && aloneEnds[0].end === "stop"
       && (aloneEnds[0].held_ms as number) >= 190 && (aloneEnds[0].held_ms as number) < 2_000 && endAt > aloneOut.findIndex((l) => /SIGTERM: no longer accepting/.test(l)) && endAt < aloneOut.findIndex((l) => /SIGTERM: stopped in/.test(l)),
       `…and one line for its end: \`listen_end\`, the stop's, with about the 200 ms it was held, between the stop's two lines; no outcome, no status (${JSON.stringify(aloneEnds)})`);
+
+    // A close that does not finish (SMD-4482): the entry as it ships, its streams' close made to hang or to throw by a
+    // preload of its own, two streams held, after a drain that finished and at a cut (a call that never ends, under the
+    // short grace's drain of half a second). No frame is written, and closing the connections gives back each stream's
+    // place: the stop counts what its close left open before it closes them, and says the two were dropped, not that
+    // they were closed and only their frames not seen to leave.
+    const unclosed: string[] = [];
+    for (const close of ["hangs", "throws"] as const) {
+      for (const cut of [false, true]) {
+        answer = (n) => (cut && n === "thoughtStats" ? new Promise(() => {}) : ok({}));
+        const closing = await start(`close ${close}`, null, true, shortGrace);
+        const opened = await Promise.all([0, 1].map(() => closing.send("subscriptions/listen", listenParams)));
+        const ends = opened.map((r) => toEnd(r));
+        const never = cut ? closing.send("tools/call", { name: "thought_stats", arguments: {} }).then((r) => r.text()).catch(() => "") : Promise.resolve("");
+        await Bun.sleep(200);
+        const closingStopped = await closing.stop();
+        await never;
+        const texts = await Promise.all(ends.map((x) => x.text));
+        const framed = texts.filter((t) => t.includes('"resultType":"complete"')).length;
+        const code = cut ? 1 : 0;
+        const last = closingStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ");
+        if (!(closing.up && opened.every((r) => r.status === 200) && closingStopped.code === code && framed === 0 && (!cut || /closed unfinished/.test(closingStopped.out))
+          && new RegExp(`SIGTERM: stopped in .*; 2 held streams not closed in time, dropped; exit ${code}`).test(closingStopped.out))) {
+          unclosed.push(`a close that ${close}, ${cut ? "cut" : "finished"}: up ${closing.up}, ${opened.map((r) => r.status).join()}; ${framed} of 2 frames read; exit ${closingStopped.code}; ${last}`);
+        }
+      }
+    }
+    answer = () => ok({});
+    assert(unclosed.length === 0, `a stop whose streams' close hangs or throws, after a drain that finished and at a cut: no frame read, and each of the four says its two streams were not closed in time, dropped (${unclosed.join(" || ") || "all four"})`);
 
     // A stream open and a call that ends inside the bound: the call is waited on and answered in full, and the stream closed after it.
     answer = (n) => (n === "thoughtStats" ? Bun.sleep(600).then(() => ok(counted)) : ok({}));

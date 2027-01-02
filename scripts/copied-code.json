@@ -1,15 +1,14 @@
 {
   "comment": "For each file of our own code that holds a copy: how many of its code lines a copy touches, then a print of each (its text, white space folded, hashed), sorted (SMD-5386). Written by `bun scripts/check-copies.ts --write`; that check fails while the tree differs from it.",
   "files": {
-    "db/bio-profile.ts": "27 | 03d9aba635 03d9aba635 084522a5d8 0bf37874b7 1983de8c3b 26559190aa 4903bb33de 56282e4cce 56282e4cce 6084c6f341 6c23cb228f 6c5be06386 6ca328a0e9 7ed2d9c773 7f563aed96 9aa9ae2945 b266afb5ef c8dc3acbfa ce31c8e720 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 fbdea2af18 fe94a2a245",
+    "db/bio-profile.ts": "9 | 03d9aba635 1983de8c3b 4903bb33de 56282e4cce 6c5be06386 6ca328a0e9 d10b36aa74 fbdea2af18 fe94a2a245",
     "db/consolidate-review.ts": "7 | 5afd9312ca 6dec6ce7c7 a675854608 aab8dd4b13 af2c0a22a6 ce95ec1fa9 df3982fd61",
     "db/consolidate.ts": "28 | 025d6d786c 1724dde65e 21c9a51d95 29576b54e2 2c11645c0c 30653f42e3 38dec439c4 39607e0c3b 403d8c1c09 43305d8d5e 444d38516e 455cf4b750 51955e61fc 58213790d1 58c10615c4 62a446bc36 669f4a479d 94cf7b90b0 be86efb249 d10b36aa74 d10b36aa74 d99471347c d99471347c de2c597270 df3982fd61 e52a1813c4 fbbdefa2c6 fbbdefa2c6",
     "db/extract-entities.ts": "26 | 025d6d786c 21c9a51d95 29576b54e2 38dec439c4 39607e0c3b 403d8c1c09 43305d8d5e 444d38516e 455cf4b750 514ca24b6a 58213790d1 58c10615c4 62a446bc36 669f4a479d 94cf7b90b0 a2491c3960 afbb96dcb7 b378f6259d be86efb249 d10b36aa74 d10b36aa74 d99471347c de2c597270 df3982fd61 e52a1813c4 fbbdefa2c6",
-    "db/metadata-norm.ts": "27 | 03d9aba635 03d9aba635 0bf37874b7 0f75586836 1983de8c3b 26559190aa 2f4d7453a6 4903bb33de 56282e4cce 56282e4cce 6c23cb228f 6c5be06386 6ca328a0e9 7ed2d9c773 7f563aed96 9aa9ae2945 b266afb5ef c80411fbdc c8dc3acbfa ce31c8e720 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 fbdea2af18",
+    "db/metadata-norm.ts": "9 | 03d9aba635 0f75586836 1983de8c3b 4903bb33de 56282e4cce 6c5be06386 6ca328a0e9 d10b36aa74 fbdea2af18",
     "db/rebuild.ts": "12 | 35e38faa52 47ac655b04 4903bb33de 4903bb33de 64bfc14039 7d20c6d1d2 9932d3a27d a553710d98 c961355947 d10b36aa74 d10b36aa74 feb5a610e8",
     "db/retag.ts": "12 | 21c9a51d95 2c11645c0c 43305d8d5e 43a2855835 455cf4b750 62a446bc36 7d8b8ae130 be86efb249 de2c597270 df3982fd61 e52a1813c4 fbbdefa2c6",
     "db/threads.ts": "19 | 0b00ffeb75 17081ef026 35e38faa52 4903bb33de 4903bb33de 5afd9312ca 64bfc14039 6dec6ce7c7 7d20c6d1d2 96c4cd55a5 9932d3a27d a553710d98 a675854608 af2c0a22a6 ce95ec1fa9 d10b36aa74 d10b36aa74 df3982fd61 feb5a610e8",
-    "db/weekly-digest.ts": "16 | 03d9aba635 0bf37874b7 26559190aa 56282e4cce 6c23cb228f 7ed2d9c773 7f563aed96 9aa9ae2945 b266afb5ef c8dc3acbfa ce31c8e720 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74 d10b36aa74",
     "deploy/auth/limits.ts": "7 | 0e517ba842 10c37e3521 431373fba1 48bf1696a3 75a04c1b55 df3982fd61 e83f86880a",
     "deploy/auth/provision.ts": "7 | 0e517ba842 10c37e3521 431373fba1 75a04c1b55 c0985deeb6 df3982fd61 e83f86880a",
     "deploy/auth/target.ts": "8 | 0e517ba842 10c37e3521 431373fba1 75a04c1b55 d5d4fa6e84 df3982fd61 df3982fd61 e83f86880a",
